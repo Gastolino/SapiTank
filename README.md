@@ -28,6 +28,12 @@ npm run build
 
 The build writes a static site to `dist/` with relative paths, so any static host can serve it.
 
+```bash
+npm run build:single
+```
+
+This writes the whole tank as one self-contained file, `dist/single/index.html`, which runs inside sandboxed viewers. Where a browser refuses local storage, the tank still runs but forgets itself when the page closes.
+
 ## What you can do
 
 - **Feed.** Press FEED, then tap the water where the food should fall. Each tap drops a pinch, so you can overfeed, and uneaten food rots into ammonia.
