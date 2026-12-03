@@ -141,10 +141,13 @@ export interface Ledger {
   bucketHour: number;
   /** Feeding times by hour of day, decaying over about a week. */
   feedHours: number[];
+  /** Where the owner usually drops food, as a fraction of the width. */
+  feedFx: number;
   dayIndex: number;
   pearlMealsToday: number;
   gamesToday: number;
   lastWaterReward: number;
+  lastMealReward: number;
   lastAutoFeedSlot: number;
   lastAutoWaterDay: number;
 }

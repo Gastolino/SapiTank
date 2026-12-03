@@ -167,10 +167,12 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
       buckets: emptyBuckets(),
       bucketHour: Math.floor(nowMs / 3_600_000),
       feedHours: new Array(24).fill(0),
+      feedFx: 0.5,
       dayIndex: 0,
       pearlMealsToday: 0,
       gamesToday: 0,
       lastWaterReward: -1e15,
+      lastMealReward: -1e15,
       lastAutoFeedSlot: -1,
       lastAutoWaterDay: -1,
     },
@@ -463,12 +465,18 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   const illAfter = ill.ich > 0.3 || ill.finrot > 0.3 || ill.swimBladder > 0.3;
   if (illAfter && !illBefore) emit(s, 'ill', `${label(fish)} LOOKS UNWELL.`);
 
-  if (fish.health <= 0) {
-    fish.alive = false;
-    fish.diedAt = s.simTime;
-    emit(s, 'death', `${label(fish)} DIED.`);
-  }
+  if (fish.health <= 0) killFish(s);
   return waste;
+};
+
+/** Ends the fish's life; its body dissolves and leaves an egg. */
+export const killFish = (s: WorldState): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  fish.health = 0;
+  fish.alive = false;
+  fish.diedAt = s.simTime;
+  emit(s, 'death', `${label(fish)} DIED.`);
 };
 
 const label = (fish: FishState): string => (fish.name ? fish.name.toUpperCase() : 'YOUR FISH');
@@ -695,10 +703,13 @@ export const dropFood = (s: WorldState, fx: number): string | null => {
     });
   }
   recordFeedTime(s);
+  s.ledger.feedFx = s.ledger.feedFx * 0.7 + clamp(fx, 0, 1) * 0.3;
   if (s.fish?.alive) {
     const hungry = s.fish.stomach < capacity(s.fish.growth) * 0.55;
-    if (hungry && s.ledger.pearlMealsToday < 3) {
+    const spaced = s.simTime - s.ledger.lastMealReward > 3 * 3_600_000;
+    if (hungry && spaced && s.ledger.pearlMealsToday < 3) {
       s.ledger.pearlMealsToday += 1;
+      s.ledger.lastMealReward = s.simTime;
       s.pearls += 1;
       return 'A WELL-TIMED MEAL. +1 PEARL.';
     }

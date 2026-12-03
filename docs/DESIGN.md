@@ -169,7 +169,7 @@ Code keeps every number. Claude never holds the record of how hungry the fish is
 
 ## Build order
 
-1. Body and world in the browser, with no Claude: the segmented body, burst-and-glide swimming, scored behaviours and the nitrogen cycle. This stage succeeds when the fish holds an observer's attention for ten minutes.
+1. Body and world in the browser, with no Claude: the segmented body, burst-and-glide swimming, scored behaviours and the nitrogen cycle. This stage succeeds when the fish holds an observer's attention for ten minutes. The first prototype of this step, with Bubble Tap as its first mini-game, was built on 3 December 2026; the README describes it.
 2. The server, with the catch-up simulation and accounts.
 3. The mind and the bottles, including the privacy layers.
 4. The iPhone shell and its integrations.
@@ -180,3 +180,4 @@ Code keeps every number. Claude never holds the record of how hungry the fish is
 - The product's name.
 - The price of the subscription and the terms for linked API keys.
 - The growth numbers above are a first calibration. They need testing against how often owners visit in practice.
+- Mini-games: Bubble Tap is the first. Owners will later teach the fish games of their own, which needs the mind layer.
