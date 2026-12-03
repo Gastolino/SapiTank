@@ -11,7 +11,7 @@ An owner raises a single fish from an egg in a 1-bit pixel tank that runs in the
 ### The creature
 
 - Every owner hatches the same species. The quality of care decides which adult form the fish becomes, and every adult form should look beautiful in its own way, so that no owner feels pushed to start again.
-- The fish grows from egg to fry, juvenile, adult and finally a behemoth that fills the screen. Under good care this takes several weeks. The size of the tank limits growth: a fish that outgrows its tank coils against the glass and suffers stress until the owner upgrades the tank.
+- The fish grows from egg to fry, juvenile, adult and finally a behemoth that fills the screen. Care decides how fast it grows: an owner who feeds it consistently and enriches its life reaches the behemoth in about three and a half weeks, and an owner who only feeds it reaches the same point in about six (see "Growth" below). The size of the tank limits growth: a fish that outgrows its tank coils against the glass and suffers stress until the owner upgrades the tank.
 - Death is permanent. A dead fish leaves an egg that inherits some of its traits and memories, so the owner continues a family line.
 - The owner names the fish at hatching. If the fish dislikes that name, it may later reveal a private name of its own in a bottle.
 
@@ -83,6 +83,73 @@ Adults aged 18 and over.
 
 Under 20 US dollars a month for Claude API calls during testing. The mind therefore wakes rarely: when the owner visits, when a significant event happens, and on a slow daily clock. A small, fast Claude model handles routine decisions, and a larger model writes bottles only once the fish can write. The fish's stable context (personality, long-term memory) sits in a cached prompt prefix so that each waking costs less.
 
+## Growth
+
+The fish grows along two tracks. Its body grows from food, clean water and enrichment, and its mind grows from what the owner says to it and teaches it. Both tracks count points, never days, so care decides the pace.
+
+### Body growth
+
+Each day the world computes the fish's growth from three factors:
+
+```
+growth = nutrition × health × (1 + enrichment)
+```
+
+- **Nutrition** (0 to 1) measures whether the fish ate what it needed and whether it ate at regular times. It equals the share of the day's need that the fish ate, multiplied by a regularity factor between 0.8 and 1.0. Need grows with the body, so a behemoth eats far more than a fry. Food beyond the need adds nothing to growth; it rots, raises ammonia, and leads to illness.
+- **Health** (0 to 1) falls with dirty water, disease, cramped space and stress.
+- **Enrichment** (0 to 0.8) adds up to eighty per cent on top of the base growth. It comes from the channels in the table below. Each channel follows a curve of diminishing returns, `weight × (1 − e^(−amount / k))`, so the first steps or the first kind words of the day count for much more than the hundredth. The weights sum to 1.2 against a cap of 0.8, which means an owner can reach full enrichment by several different routes and no single integration is required. An owner who declines access to Apple Health loses nothing that cannot be made up elsewhere.
+
+| Channel | Weight | Amount that gives about 80 per cent of the weight | Who judges it |
+| --- | --- | --- | --- |
+| Time spent with the fish | 0.20 | 16 minutes in the day | Code |
+| Teaching | 0.20 | 2 lessons | Claude |
+| Comfort of the tank (decoration, plant cover, space for the fish's size, cleanliness) | 0.20 | A comfort score of 0.8, read from the tank's state | Code |
+| Kind words | 0.15 | 3 sincere messages | Claude |
+| Steps | 0.15 | 8,000 steps | Code, from Apple Health |
+| Jokes and play | 0.10 | 2 jokes or games | Claude |
+| Time outdoors | 0.10 | 40 minutes | Code, from location or daylight |
+| Music the fish likes | 0.10 | 48 minutes | Claude judges taste, code counts minutes |
+
+Claude reads the owner's messages when the mind wakes and sorts them into kind words, jokes, lessons, ordinary talk and unkind words. It scores each for sincerity and novelty against what the owner has said before, so that a pasted compliment repeated ten times counts once. The fish's own taste also matters: a fish that does not find a joke funny gains little from it. Unkind words add stress, and stress lowers health.
+
+### Stage thresholds
+
+| Stage | Growth points to leave the stage | Ideal care (1.8 a day) | Feeding and clean water only (1.0 a day) |
+| --- | --- | --- | --- |
+| Egg | Hatches after 48 hours in clean, warm water; dirty or cold water delays hatching | 2 days | 2 days |
+| Fry | 6 | 3.3 days | 6 days |
+| Juvenile | 10 more (16 in total) | 5.6 days | 10 days |
+| Adult | 24 more (40 in total) | 13.3 days | 24 days |
+| Behemoth | Keeps growing in length for as long as care and the tank allow | | |
+| Total time to the behemoth | | about 24 days | about 42 days |
+
+A neglected fish, fed irregularly in mediocre water with little enrichment, grows at around 0.4 a day and would need more than three months to reach the behemoth. Illness and starvation usually end that path first. A fish that receives less than half its need for several days shrinks, and prolonged starvation kills it.
+
+### Too much and too little
+
+- **Overfeeding** adds no growth and fouls the water, which leads to ammonia poisoning and swim bladder trouble.
+- **Underfeeding** stalls growth and, if prolonged, shrinks and kills the fish.
+- **Overtraining**: more than three lessons in a day add stress instead of enrichment.
+- **Undertraining**: a fish that is never taught keeps a simple mind, however large its body grows.
+
+### Mind growth
+
+The mind gathers its own points from time together, kind words, jokes and teaching, judged as above. These points set the complexity of the bottles:
+
+| Mind stage | What the bottles contain |
+| --- | --- |
+| Silent | Nothing. No bottles arrive. |
+| Marks | Small drawings and symbols, generated by code. |
+| Words | Single words and short fragments. |
+| Sentences | Short notes in full sentences. |
+| Letters | Long letters, stories and reflections. |
+
+The mind can never run ahead of the body, because a fry cannot write a letter however much its owner teaches it. Points earned early are kept, and they take effect as the body catches up. The mind can, however, lag behind: a behemoth whose owner never talked to it writes like a juvenile.
+
+### Adult form
+
+During the juvenile stage the world records which channels dominated the fish's care, and that profile decides its adult form. Walking and time outdoors produce a long, muscular body with a broad tail. Music produces long fins and ornate dithered patterns. Teaching and talk produce large eyes and an expressive head. A lush tank produces camouflage markings. Play produces barbels and a restless manner. Neglect produces a gaunt body, scars and darker dithering. Code draws every form, and most fish combine several of these traits.
+
 ## Architecture
 
 The creature has three layers, which run at very different speeds.
@@ -112,4 +179,4 @@ Code keeps every number. Claude never holds the record of how hungry the fish is
 
 - The product's name.
 - The price of the subscription and the terms for linked API keys.
-- The exact timing of each growth stage within the several-week span.
+- The growth numbers above are a first calibration. They need testing against how often owners visit in practice.
