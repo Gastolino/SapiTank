@@ -1,0 +1,879 @@
+/**
+ * The world simulation. Everything here is deterministic and free of the DOM,
+ * so the same code can later run on a server as the authority over the tank.
+ * Time is simulated: advance() moves the clock forward by any amount, and the
+ * catch-up after an absence is the same call with a larger number.
+ */
+import { approach, clamp, clamp01 } from '../util/math';
+import { chance, int, makeRng, range } from '../util/rng';
+import type { RngState } from '../util/rng';
+import {
+  CHANNEL_KEYS,
+  CHANNELS,
+  CORPSE_MINUTES,
+  EGG_HOURS,
+  LIGHT_OFF_HOUR,
+  LIGHT_ON_HOUR,
+  MIND_CAP_BY_STAGE,
+  MIND_THRESHOLDS,
+  SHOP_ITEMS,
+  STAGES,
+  TANK_TIERS,
+} from './constants';
+import type { Channel, ShopId, Stage } from './constants';
+import {
+  capacity,
+  channelSaturation,
+  crampFor,
+  eatingLimit,
+  enrichmentOf,
+  massFor,
+  mealSize,
+  mindRateOf,
+  needDaily,
+  nutritionOf,
+  stageFor,
+  tankTier,
+} from './biology';
+import type {
+  AdultForm,
+  CareProfile,
+  EggState,
+  FishState,
+  Genes,
+  Plant,
+  PlantSpecies,
+  StepContext,
+  Traits,
+  WorldEvent,
+  WorldState,
+} from './types';
+
+const MAX_STEP_S = 60;
+const PELLET_ROT_MS = 30 * 60 * 1000;
+
+// ---------------------------------------------------------------- clock
+
+export const hourOfDay = (s: WorldState): number =>
+  (((s.simTime / 3_600_000 + s.tzOffsetMin / 60) % 24) + 24) % 24;
+
+export const dayIndexOf = (s: WorldState): number => Math.floor((s.simTime + s.tzOffsetMin * 60_000) / 86_400_000);
+
+export const isLightOn = (s: WorldState): boolean => {
+  const h = hourOfDay(s);
+  return h >= LIGHT_ON_HOUR && h < LIGHT_OFF_HOUR;
+};
+
+/** 0 in full day, 1 in deep night, with an hour of dusk and dawn. */
+export const nightness = (s: WorldState): number => {
+  const h = hourOfDay(s);
+  if (h >= LIGHT_ON_HOUR + 1 && h < LIGHT_OFF_HOUR - 1) return 0;
+  if (h >= LIGHT_OFF_HOUR || h < LIGHT_ON_HOUR) return 1;
+  if (h < LIGHT_ON_HOUR + 1) return 1 - (h - LIGHT_ON_HOUR);
+  return h - (LIGHT_OFF_HOUR - 1);
+};
+
+// ---------------------------------------------------------------- events
+
+const emit = (s: WorldState, type: WorldEvent['type'], text: string): void => {
+  s.eventSeq += 1;
+  s.events.push({ seq: s.eventSeq, t: s.simTime, type, text });
+  if (s.events.length > 60) s.events.splice(0, s.events.length - 60);
+};
+
+export const eventsSince = (s: WorldState, seq: number): WorldEvent[] => s.events.filter((e) => e.seq > seq);
+
+// ---------------------------------------------------------------- creation
+
+const randomTraits = (rng: RngState): Traits => ({
+  boldness: range(rng, 0.15, 0.85),
+  activity: range(rng, 0.2, 0.85),
+  curiosity: range(rng, 0.2, 0.9),
+  sociability: range(rng, 0.2, 0.9),
+  playfulness: range(rng, 0.2, 0.9),
+  greed: range(rng, 0.1, 0.8),
+  depth: range(rng, 0.2, 0.8),
+});
+
+const emptyCare = (): CareProfile => ({
+  presence: 0,
+  teach: 0,
+  kind: 0,
+  steps: 0,
+  play: 0,
+  outdoors: 0,
+  music: 0,
+  comfort: 0,
+  neglect: 0,
+});
+
+const emptyBuckets = (): Record<Channel, number[]> => {
+  const b = {} as Record<Channel, number[]>;
+  for (const ch of CHANNEL_KEYS) b[ch] = new Array(24).fill(0);
+  return b;
+};
+
+const newId = (s: WorldState): number => {
+  s.nextId += 1;
+  return s.nextId;
+};
+
+const addPlant = (s: WorldState, species: PlantSpecies, fx: number, growth: number, front?: boolean): Plant => {
+  const p: Plant = {
+    id: newId(s),
+    species,
+    fx: clamp(fx, 0.03, 0.97),
+    seed: int(s.rng, 1, 1e9),
+    growth,
+    health: 1,
+    front: front ?? chance(s.rng, 0.3),
+  };
+  s.plants.push(p);
+  return p;
+};
+
+const addSnail = (s: WorldState, p: number, size: number, food: number): void => {
+  s.snails.push({ id: newId(s), p, dir: chance(s.rng, 0.5) ? 1 : -1, size, food, starving: 0, pauseUntil: 0 });
+};
+
+export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): WorldState => {
+  const rng = makeRng(seed);
+  const s: WorldState = {
+    version: 1,
+    seed,
+    rng,
+    simTime: nowMs,
+    tzOffsetMin,
+    tankTier: 0,
+    water: {
+      ammonia: 0,
+      nitrite: 0,
+      nitrate: 5,
+      aob: 0.03,
+      nob: 0.03,
+      detritus: 0,
+      algae: 0.02,
+      temperature: 25,
+    },
+    fish: null,
+    egg: null,
+    plants: [],
+    snails: [],
+    decor: [],
+    pellets: [],
+    pearls: 10,
+    nextId: 0,
+    ledger: {
+      buckets: emptyBuckets(),
+      bucketHour: Math.floor(nowMs / 3_600_000),
+      feedHours: new Array(24).fill(0),
+      dayIndex: 0,
+      pearlMealsToday: 0,
+      gamesToday: 0,
+      lastWaterReward: -1e15,
+      lastAutoFeedSlot: -1,
+      lastAutoWaterDay: -1,
+    },
+    owner: { lastPresentAt: nowMs, lastVisitDay: 0 },
+    events: [],
+    eventSeq: 0,
+    generation: 1,
+    warnings: { ammonia: false, nitrite: false, nitrate: false, algae: false },
+    debug: { enrichmentOverride: null, autoCare: null },
+  };
+  s.ledger.dayIndex = dayIndexOf(s);
+  s.owner.lastVisitDay = s.ledger.dayIndex;
+  s.egg = {
+    genes: { seed: int(rng, 1, 1e9), traits: randomTraits(rng), generation: 1, parentName: null },
+    progress: 0,
+    fx: 0.5,
+    laidAt: nowMs,
+  };
+  addPlant(s, 'stem', 0.14, 0.7, false);
+  addPlant(s, 'sword', 0.74, 0.55, true);
+  addPlant(s, 'carpet', 0.42, 0.5, false);
+  addPlant(s, 'carpet', 0.9, 0.4, true);
+  s.decor.push({ id: newId(s), kind: 'rock', fx: 0.3, seed: int(rng, 1, 1e9), scale: 1 });
+  addSnail(s, 0.4, 0.7, 0.6);
+  addSnail(s, 0.62, 0.5, 0.6);
+  emit(s, 'info', 'A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
+  return s;
+};
+
+const newFish = (s: WorldState, egg: EggState): FishState => ({
+  name: '',
+  genes: egg.genes,
+  traits: { ...egg.genes.traits },
+  bornAt: s.simTime,
+  growth: 0,
+  mind: 0,
+  stomach: 0,
+  // A newly hatched fry lives on its yolk sac for its first day.
+  digestedRolling: needDaily(0),
+  needRolling: needDaily(0),
+  health: 1,
+  stress: 0.1,
+  acuteStress: 0,
+  bond: 0.15,
+  illness: { ich: 0, finrot: 0, swimBladder: 0 },
+  care: emptyCare(),
+  form: null,
+  alive: true,
+  diedAt: null,
+  stage: 'fry',
+  lastFx: egg.fx,
+});
+
+// ---------------------------------------------------------------- derived values
+
+export const plantWidth: Record<PlantSpecies, number> = { stem: 0.05, sword: 0.1, carpet: 0.06 };
+const plantMass: Record<PlantSpecies, number> = { stem: 1.2, sword: 1, carpet: 0.6 };
+
+export const plantCover = (s: WorldState): number =>
+  s.plants.reduce((a, p) => a + plantWidth[p.species] * Math.min(p.growth, 1.6) * p.health, 0) /
+  (1 + 0.35 * s.tankTier);
+
+export const dirtOf = (s: WorldState): number => {
+  const v = tankTier(s).volume;
+  return clamp01(s.water.algae * 1.2 + s.water.detritus / (v * 0.03) + s.water.nitrate / 100);
+};
+
+export const comfortOf = (s: WorldState): number => {
+  const cover = plantCover(s);
+  const plantScore = cover < 0.25 ? cover / 0.25 : cover <= 0.6 ? 1 : clamp01(1 - (cover - 0.6) / 0.6);
+  const decorScore = clamp01(s.decor.length / 2);
+  const clean = 1 - dirtOf(s);
+  const space = s.fish ? clamp01(1 - crampFor(s.fish.growth, tankTier(s).short) * 2) : 1;
+  return 0.35 * plantScore + 0.2 * decorScore + 0.3 * clean + 0.15 * space;
+};
+
+export const mindStageOf = (fish: FishState): number => {
+  let byPoints = 0;
+  for (let i = 0; i < MIND_THRESHOLDS.length; i++) if (fish.mind >= MIND_THRESHOLDS[i]) byPoints = i;
+  return Math.min(byPoints, MIND_CAP_BY_STAGE[fish.stage]);
+};
+
+export const effectiveStress = (fish: FishState): number => clamp01(fish.stress + fish.acuteStress);
+
+export const hoursSinceOwner = (s: WorldState): number => (s.simTime - s.owner.lastPresentAt) / 3_600_000;
+
+// ---------------------------------------------------------------- stepping
+
+export const advance = (s: WorldState, dtSec: number, ctx: StepContext): void => {
+  let remaining = Math.max(0, dtSec);
+  while (remaining > 1e-9) {
+    const dt = Math.min(remaining, MAX_STEP_S);
+    step(s, dt, ctx);
+    remaining -= dt;
+  }
+};
+
+const step = (s: WorldState, dt: number, ctx: StepContext): void => {
+  s.simTime += dt * 1000;
+  const h = dt / 3600;
+  rollLedger(s, h);
+  if (ctx.ownerPresent) notePresence(s, dt);
+  runAutoCare(s);
+  stepPellets(s, dt);
+  const waste = stepFish(s, h, ctx);
+  stepChemistry(s, h, waste);
+  checkWarnings(s);
+  stepPlants(s, h);
+  stepSnails(s, dt, h);
+  stepEgg(s, h);
+};
+
+const rollLedger = (s: WorldState, h: number): void => {
+  const L = s.ledger;
+  const hourNow = Math.floor(s.simTime / 3_600_000);
+  if (hourNow !== L.bucketHour) {
+    const steps = Math.min(24, hourNow - L.bucketHour);
+    for (let k = 1; k <= steps; k++) {
+      const idx = (((L.bucketHour + k) % 24) + 24) % 24;
+      for (const ch of CHANNEL_KEYS) L.buckets[ch][idx] = 0;
+    }
+    L.bucketHour = hourNow;
+  }
+  const decay = Math.exp(-h / (7 * 24));
+  for (let i = 0; i < 24; i++) L.feedHours[i] *= decay;
+  const day = dayIndexOf(s);
+  if (day !== L.dayIndex) {
+    L.dayIndex = day;
+    L.pearlMealsToday = 0;
+    L.gamesToday = 0;
+  }
+};
+
+/** Adds an amount to an enrichment channel in the current hour's bucket. */
+export const addToChannel = (s: WorldState, ch: Channel, amount: number): void => {
+  const L = s.ledger;
+  const idx = ((L.bucketHour % 24) + 24) % 24;
+  L.buckets[ch][idx] += amount;
+};
+
+const notePresence = (s: WorldState, dt: number): void => {
+  addToChannel(s, 'presence', dt / 60);
+  s.owner.lastPresentAt = s.simTime;
+  const day = dayIndexOf(s);
+  if (day !== s.owner.lastVisitDay) {
+    s.owner.lastVisitDay = day;
+    s.pearls += 1;
+    emit(s, 'pearls', 'DAILY VISIT. +1 PEARL.');
+  }
+};
+
+const runAutoCare = (s: WorldState): void => {
+  const auto = s.debug.autoCare;
+  if (!auto) return;
+  const hour = hourOfDay(s);
+  const day = dayIndexOf(s);
+  if (auto.feed && s.fish?.alive) {
+    const slot = hour >= 19 ? day * 2 + 1 : hour >= 8 ? day * 2 : day * 2 - 1;
+    if (slot > s.ledger.lastAutoFeedSlot) {
+      s.ledger.lastAutoFeedSlot = slot;
+      recordFeedTime(s);
+      feedDirect(s, mealSize(s.fish.growth));
+    }
+  }
+  if (auto.waterChangeEveryDays > 0 && hour >= 10 && day - s.ledger.lastAutoWaterDay >= auto.waterChangeEveryDays) {
+    s.ledger.lastAutoWaterDay = day;
+    waterChange(s);
+    vacuumGravel(s);
+    wipeGlass(s);
+  }
+};
+
+const stepPellets = (s: WorldState, dt: number): void => {
+  const keep = [];
+  for (const p of s.pellets) {
+    if (s.simTime < p.floatUntil) {
+      p.fx = clamp(p.fx + Math.sin(s.simTime / 1700 + p.id) * 0.0006 * Math.min(dt, 2), 0.02, 0.98);
+      keep.push(p);
+      continue;
+    }
+    if (p.settledAt === null) {
+      p.fy += p.vy * dt;
+      if (p.fy >= 1) {
+        p.fy = 1;
+        p.settledAt = s.simTime;
+      }
+      keep.push(p);
+      continue;
+    }
+    if (s.simTime - p.settledAt > PELLET_ROT_MS) {
+      s.water.detritus += p.value;
+      continue;
+    }
+    keep.push(p);
+  }
+  s.pellets = keep;
+};
+
+/** Returns the ammonia-producing waste, in waste units, released this step. */
+const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
+  const fish = s.fish;
+  if (!fish) return 0;
+  if (!fish.alive) {
+    if (fish.diedAt !== null && s.simTime - fish.diedAt > CORPSE_MINUTES * 60_000) layEggFrom(s, fish);
+    return 0;
+  }
+  const w = s.water;
+  const tier = tankTier(s);
+
+  // Digestion.
+  const digest = fish.stomach * (1 - Math.exp(-h / 4));
+  fish.stomach -= digest;
+  const keep = Math.exp(-h / 24);
+  fish.digestedRolling = fish.digestedRolling * keep + digest;
+  fish.needRolling = fish.needRolling * keep + (needDaily(fish.growth) * h) / 24;
+  w.detritus += digest * 0.03;
+  const waste = digest * 2 + massFor(fish.growth) * 0.08 * h;
+
+  // Growth.
+  const nutrition = nutritionOf(fish, s.ledger);
+  const comfort = comfortOf(s);
+  const enrichment = enrichmentOf(s, comfort).total;
+  const cramp = crampFor(fish.growth, tier.short);
+  const growFactor = clamp01(1 - 2 * cramp);
+  const rate = nutrition * fish.health * (1 + enrichment) * growFactor - 2 * Math.max(0, 0.5 - nutrition);
+  fish.growth = Math.max(0, fish.growth + (rate * h) / 24);
+  fish.mind += (mindRateOf(s.ledger) * h) / 24;
+
+  // Stress moves slowly towards a target; acute stress from taps fades fast.
+  const sinceOwner = hoursSinceOwner(s);
+  const waterStress =
+    clamp01((w.ammonia - 0.1) / 0.6) * 0.6 + clamp01((w.nitrite - 0.2) / 0.8) * 0.5 + clamp01((w.nitrate - 30) / 50) * 0.4;
+  const ill = fish.illness;
+  const target = clamp01(
+    0.05 +
+      waterStress +
+      0.3 * (ill.ich + ill.finrot + ill.swimBladder) +
+      clamp01(cramp * 1.5) * 0.5 +
+      clamp01((sinceOwner - 24) / 72) * 0.3 * fish.traits.sociability +
+      clamp01(0.6 - nutrition) * 0.5,
+  );
+  fish.stress += (target - fish.stress) * approach(h, 6);
+  fish.acuteStress *= Math.exp(-h / 0.5);
+  const eff = effectiveStress(fish);
+
+  // Illness.
+  const illBefore = ill.ich > 0.3 || ill.finrot > 0.3 || ill.swimBladder > 0.3;
+  if (eff > 0.55) ill.ich = clamp01(ill.ich + h * 0.02 * (eff - 0.55));
+  else ill.ich = clamp01(ill.ich - h * 0.008 * (1 - eff));
+  const dirt = clamp01(
+    w.ammonia / 0.8 + w.nitrite / 1.5 + Math.max(0, w.nitrate - 40) / 60 + w.detritus / (tier.volume * 0.04),
+  );
+  if (dirt > 0.35) ill.finrot = clamp01(ill.finrot + h * 0.015 * (dirt - 0.35));
+  else ill.finrot = clamp01(ill.finrot - h * 0.006);
+  if (fish.stomach < capacity(fish.growth) * 0.25) ill.swimBladder = clamp01(ill.swimBladder - h * 0.01);
+
+  // Health.
+  const damage =
+    0.03 * Math.max(0, w.ammonia - 0.25) +
+    0.025 * Math.max(0, w.nitrite - 0.5) +
+    0.0003 * Math.max(0, w.nitrate - 50) +
+    0.025 * Math.max(0, 0.45 - nutrition) +
+    0.012 * Math.max(0, ill.ich - 0.3) +
+    0.01 * Math.max(0, ill.finrot - 0.3) +
+    0.006 * Math.max(0, ill.swimBladder - 0.4) +
+    0.003 * clamp01(cramp);
+  const recover = damage < 0.001 && nutrition > 0.6 ? 0.012 * (1 - eff * 0.7) : 0;
+  fish.health = clamp01(fish.health + (recover - damage) * h);
+
+  // Bond.
+  if (ctx.ownerPresent) fish.bond = clamp01(fish.bond + 0.03 * h * (1 - fish.bond));
+  else if (sinceOwner > 24) fish.bond = clamp01(fish.bond - 0.004 * h);
+
+  // The juvenile's care decides the adult form.
+  if (fish.stage === 'juvenile') {
+    for (const ch of CHANNEL_KEYS) fish.care[ch] += CHANNELS[ch].weight * channelSaturation(s.ledger, ch) * h;
+    fish.care.comfort += 0.2 * comfort * h;
+    fish.care.neglect += 0.3 * (Math.max(0, 0.7 - nutrition) + Math.max(0, 0.7 - fish.health) + dirt * 0.5) * h;
+  }
+
+  // Stages never regress, although a starving fish shrinks.
+  const st = stageFor(fish.growth);
+  if (STAGES.indexOf(st) > STAGES.indexOf(fish.stage)) {
+    fish.stage = st;
+    if (st === 'adult' && !fish.form) fish.form = formFrom(fish.care);
+    const article = st === 'adult' ? 'AN' : 'A';
+    emit(s, 'stage', `${label(fish)} IS NOW ${article} ${st.toUpperCase()}.`);
+  }
+
+  const illAfter = ill.ich > 0.3 || ill.finrot > 0.3 || ill.swimBladder > 0.3;
+  if (illAfter && !illBefore) emit(s, 'ill', `${label(fish)} LOOKS UNWELL.`);
+
+  if (fish.health <= 0) {
+    fish.alive = false;
+    fish.diedAt = s.simTime;
+    emit(s, 'death', `${label(fish)} DIED.`);
+  }
+  return waste;
+};
+
+const label = (fish: FishState): string => (fish.name ? fish.name.toUpperCase() : 'YOUR FISH');
+
+const formFrom = (care: CareProfile): AdultForm => {
+  const total = Object.values(care).reduce((a, b) => a + b, 0) || 1;
+  const share = (k: keyof CareProfile) => care[k] / total;
+  return {
+    eyeScale: 1 + 0.8 * (share('presence') + share('teach') + share('kind')),
+    finScale: 1 + 1.2 * share('music'),
+    tailScale: 1 + share('steps') + share('outdoors'),
+    barbels: clamp01(share('play') * 4),
+    blotches: clamp01(share('comfort') * 2.2 - 0.3),
+    scars: clamp01(share('neglect') * 3),
+  };
+};
+
+const mutate = (s: WorldState, traits: Traits): Traits => {
+  const t = { ...traits };
+  for (const k of Object.keys(t) as (keyof Traits)[]) t[k] = clamp(t[k] + range(s.rng, -0.1, 0.1), 0.05, 0.95);
+  return t;
+};
+
+const layEggFrom = (s: WorldState, fish: FishState): void => {
+  const genes: Genes = {
+    seed: int(s.rng, 1, 1e9),
+    traits: mutate(s, fish.traits),
+    generation: fish.genes.generation + 1,
+    parentName: fish.name || null,
+  };
+  s.fish = null;
+  s.generation = genes.generation;
+  s.egg = { genes, progress: 0, fx: clamp(fish.lastFx, 0.1, 0.9), laidAt: s.simTime };
+  emit(s, 'egg', 'AN EGG REMAINS WHERE IT RESTED.');
+};
+
+const stepEgg = (s: WorldState, h: number): void => {
+  const egg = s.egg;
+  if (!egg) return;
+  const ok = s.water.ammonia < 0.5 && s.water.nitrite < 1;
+  egg.progress = Math.min(1, egg.progress + (h / EGG_HOURS) * (ok ? 1 : 0.4));
+  if (egg.progress >= 1) {
+    s.fish = newFish(s, egg);
+    s.egg = null;
+    emit(s, 'hatch', 'THE EGG HATCHED.');
+  }
+};
+
+const stepChemistry = (s: WorldState, h: number, fishWaste: number): void => {
+  const w = s.water;
+  const V = tankTier(s).volume;
+  const light = isLightOn(s) ? 1 : 0;
+
+  const rot = w.detritus * (1 - Math.exp(-h / 10));
+  w.detritus -= rot;
+  w.ammonia += (fishWaste + rot * 8) / V;
+
+  const fA = w.ammonia / (0.15 + w.ammonia);
+  const convA = Math.min(w.ammonia, w.aob * 0.15 * fA * h);
+  w.ammonia -= convA;
+  w.nitrite += convA;
+  w.aob = clamp(w.aob + w.aob * (0.12 * fA - 0.03) * h, 0.01, 6);
+
+  const fN = w.nitrite / (0.15 + w.nitrite);
+  const convN = Math.min(w.nitrite, w.nob * 0.15 * fN * h);
+  w.nitrite -= convN;
+  w.nitrate += convN;
+  w.nob = clamp(w.nob + w.nob * (0.12 * fN - 0.03) * h, 0.01, 6);
+
+  const biomass = s.plants.reduce((a, p) => a + Math.min(p.growth, 1.6) * p.health * plantMass[p.species], 0);
+  const scale = 40 / V;
+  w.nitrate -= Math.min(w.nitrate, 0.012 * biomass * light * (w.nitrate / (w.nitrate + 5)) * scale * h);
+  w.ammonia -= Math.min(w.ammonia, 0.004 * biomass * light * (w.ammonia / (w.ammonia + 0.5)) * scale * h);
+
+  const cover = plantCover(s);
+  const snailSize = s.snails.reduce((a, n) => a + n.size, 0);
+  // Algae thrives on nitrate beyond what the plants use, and plants shade it out.
+  const grow = 0.03 * light * clamp((w.nitrate - 10) / 40, 0, 1.5) * (1.4 - 0.8 * clamp01(cover / 0.5));
+  const graze = 0.0006 * snailSize;
+  w.algae = clamp(w.algae + w.algae * (grow - 0.004 - graze) * h, 0.01, 1);
+};
+
+/** Warns the owner once when a reading crosses into harm, and again only after it has recovered. */
+const checkWarnings = (s: WorldState): void => {
+  const w = s.water;
+  const warn = s.warnings;
+  const rules: { key: keyof WorldState['warnings']; on: boolean; off: boolean; text: string }[] = [
+    { key: 'ammonia', on: w.ammonia > 0.25, off: w.ammonia < 0.12, text: 'AMMONIA IS RISING. THE WATER NEEDS CHANGING.' },
+    { key: 'nitrite', on: w.nitrite > 0.5, off: w.nitrite < 0.25, text: 'NITRITE IS HIGH. THE FILTER IS STRUGGLING.' },
+    { key: 'nitrate', on: w.nitrate > 40, off: w.nitrate < 25, text: 'THE WATER IS GROWING STALE. CHANGE SOME OF IT.' },
+    { key: 'algae', on: w.algae > 0.3, off: w.algae < 0.15, text: 'ALGAE IS CLOUDING THE GLASS.' },
+  ];
+  for (const r of rules) {
+    if (!warn[r.key] && r.on) {
+      warn[r.key] = true;
+      emit(s, 'care', r.text);
+    } else if (warn[r.key] && r.off) warn[r.key] = false;
+  }
+};
+
+const stepPlants = (s: WorldState, h: number): void => {
+  const w = s.water;
+  const light = isLightOn(s) ? 1 : 0;
+  // The substrate feeds the roots a little even when the water holds no nitrate.
+  const nutrient = clamp(0.4 + w.nitrate / 12, 0, 1.6);
+  const cover = plantCover(s);
+  const tier = tankTier(s);
+  const rate: Record<PlantSpecies, number> = { stem: 1.3, sword: 0.8, carpet: 1 };
+  const born: Plant[] = [];
+  const dead: number[] = [];
+  for (const p of s.plants) {
+    p.growth = Math.min(1.6, p.growth + 0.006 * light * nutrient * p.health * rate[p.species] * h);
+    // Plants decline when crowded or smothered by algae.
+    const decline = (cover > 1 ? 0.003 : 0) + (w.algae > 0.45 ? 0.006 * (w.algae - 0.45) * 4 : 0);
+    p.health = clamp01(p.health + (decline > 0 ? -decline : 0.003) * h);
+    if (p.health <= 0) {
+      dead.push(p.id);
+      continue;
+    }
+    if (s.plants.length + born.length >= tier.maxPlants) continue;
+    if (p.species === 'carpet' && p.growth > 0.8 && chance(s.rng, 0.01 * h * nutrient)) {
+      born.push(spawnNear(s, 'carpet', p.fx + (chance(s.rng, 0.5) ? 1 : -1) * range(s.rng, 0.03, 0.07)));
+    } else if (p.species === 'stem' && p.growth > 1.2 && chance(s.rng, 0.004 * h * nutrient)) {
+      born.push(spawnNear(s, 'stem', range(s.rng, 0.05, 0.95)));
+    } else if (p.species === 'sword' && p.growth > 1.1 && chance(s.rng, 0.002 * h * nutrient)) {
+      born.push(spawnNear(s, 'sword', p.fx + range(s.rng, -0.08, 0.08)));
+    }
+  }
+  if (dead.length) {
+    for (const id of dead) {
+      const p = s.plants.find((q) => q.id === id);
+      if (p) w.detritus += p.growth * 0.4;
+    }
+    s.plants = s.plants.filter((p) => !dead.includes(p.id));
+    emit(s, 'plant', dead.length > 1 ? `${dead.length} PLANTS DIED.` : 'A PLANT DIED.');
+  }
+  if (born.length) {
+    s.plants.push(...born);
+    emit(s, 'plant', born.length > 1 ? 'NEW PLANTS TOOK ROOT.' : 'A NEW PLANT TOOK ROOT.');
+  }
+};
+
+const spawnNear = (s: WorldState, species: PlantSpecies, fx: number): Plant => ({
+  id: newId(s),
+  species,
+  fx: clamp(fx, 0.03, 0.97),
+  seed: int(s.rng, 1, 1e9),
+  growth: 0.12,
+  health: 1,
+  front: chance(s.rng, 0.3),
+});
+
+const stepSnails = (s: WorldState, dt: number, h: number): void => {
+  const w = s.water;
+  const tier = tankTier(s);
+  const total = s.snails.reduce((a, n) => a + n.size, 0) || 1;
+  const algaeEaten = w.algae * 0.0006 * total * h;
+  const detritusEaten = Math.min(w.detritus, 0.004 * total * h);
+  w.detritus -= detritusEaten;
+  const babies: number[] = [];
+  const dead: number[] = [];
+  for (const n of s.snails) {
+    const share = n.size / total;
+    n.food = clamp01(n.food + (algaeEaten * 300 + detritusEaten * 4) * share - 0.003 * h);
+    n.starving = n.food <= 0.001 ? n.starving + h : Math.max(0, n.starving - h);
+    if (n.starving > 72) {
+      dead.push(n.id);
+      continue;
+    }
+    n.size = Math.min(1, n.size + 0.004 * n.food * h);
+    if (n.food > 0.6 && n.size > 0.6 && s.snails.length + babies.length < tier.maxSnails && chance(s.rng, 0.004 * h)) {
+      n.food -= 0.25;
+      babies.push(n.p);
+    }
+    if (s.simTime < n.pauseUntil) continue;
+    n.p += n.dir * 0.00006 * dt;
+    if (n.p < 0) {
+      n.p = 0;
+      n.dir = 1;
+    } else if (n.p > 1) {
+      n.p = 1;
+      n.dir = -1;
+    }
+    if (chance(s.rng, 0.0008 * dt)) {
+      n.pauseUntil = s.simTime + range(s.rng, 30, 300) * 1000;
+      if (chance(s.rng, 0.5)) n.dir = n.dir === 1 ? -1 : 1;
+    }
+  }
+  if (dead.length) {
+    w.detritus += 0.05 * dead.length;
+    s.snails = s.snails.filter((n) => !dead.includes(n.id));
+    emit(s, 'snail', 'A SNAIL DIED.');
+  }
+  for (const p of babies) {
+    addSnail(s, clamp(p + range(s.rng, -0.02, 0.02), 0, 1), 0.25, 0.3);
+    emit(s, 'snail', 'A BABY SNAIL APPEARED.');
+  }
+};
+
+// ---------------------------------------------------------------- owner actions
+
+const recordFeedTime = (s: WorldState): void => {
+  const b = Math.floor(hourOfDay(s)) % 24;
+  s.ledger.feedHours[b] += 1;
+  s.ledger.feedHours[(b + 1) % 24] += 0.25;
+  s.ledger.feedHours[(b + 23) % 24] += 0.25;
+};
+
+/** The owner drops a pinch of food at a horizontal position. */
+export const dropFood = (s: WorldState, fx: number): string | null => {
+  const growth = s.fish?.growth ?? 0;
+  const stageIdx = s.fish ? STAGES.indexOf(s.fish.stage) : 0;
+  const count = 3 + stageIdx;
+  const value = mealSize(growth) / count;
+  for (let i = 0; i < count; i++) {
+    s.pellets.push({
+      id: newId(s),
+      fx: clamp(fx + range(s.rng, -0.035, 0.035), 0.03, 0.97),
+      fy: 0,
+      vy: range(s.rng, 0.025, 0.045),
+      value,
+      floatUntil: s.simTime + range(s.rng, 2000, 9000),
+      settledAt: null,
+    });
+  }
+  recordFeedTime(s);
+  if (s.fish?.alive) {
+    const hungry = s.fish.stomach < capacity(s.fish.growth) * 0.55;
+    if (hungry && s.ledger.pearlMealsToday < 3) {
+      s.ledger.pearlMealsToday += 1;
+      s.pearls += 1;
+      return 'A WELL-TIMED MEAL. +1 PEARL.';
+    }
+  }
+  return null;
+};
+
+/** The fish's body reports that it reached a pellet; returns whether it ate it. */
+export const eatPellet = (s: WorldState, id: number): boolean => {
+  const fish = s.fish;
+  if (!fish?.alive) return false;
+  const i = s.pellets.findIndex((p) => p.id === id);
+  if (i < 0) return false;
+  if (fish.stomach >= eatingLimit(fish)) return false;
+  const pellet = s.pellets[i];
+  s.pellets.splice(i, 1);
+  eat(fish, pellet.value);
+  return true;
+};
+
+const eat = (fish: FishState, amount: number): void => {
+  const cap = capacity(fish.growth);
+  const before = fish.stomach;
+  fish.stomach += amount;
+  const over = Math.max(0, fish.stomach - Math.max(cap, before));
+  if (over > 0) fish.illness.swimBladder = clamp01(fish.illness.swimBladder + (over / mealSize(fish.growth)) * 0.25);
+  fish.bond = clamp01(fish.bond + 0.004);
+};
+
+/** Food that reaches the stomach directly; used by automatic care and tests. */
+export const feedDirect = (s: WorldState, amount: number): void => {
+  if (s.fish?.alive) eat(s.fish, amount);
+};
+
+export const wantsFood = (s: WorldState): boolean => !!s.fish?.alive && s.fish.stomach < eatingLimit(s.fish);
+
+export const waterChange = (s: WorldState): string => {
+  const w = s.water;
+  const dirty = w.nitrate > 15 || w.ammonia > 0.25 || w.nitrite > 0.4;
+  w.ammonia *= 0.7;
+  w.nitrite *= 0.7;
+  w.nitrate *= 0.7;
+  w.detritus *= 0.9;
+  if (s.fish?.alive) s.fish.acuteStress = clamp01(s.fish.acuteStress + 0.05);
+  if (dirty && s.simTime - s.ledger.lastWaterReward > 2 * 86_400_000) {
+    s.ledger.lastWaterReward = s.simTime;
+    s.pearls += 2;
+    return 'CHANGED 30% OF THE WATER. +2 PEARLS.';
+  }
+  return 'CHANGED 30% OF THE WATER.';
+};
+
+export const vacuumGravel = (s: WorldState): string => {
+  const w = s.water;
+  const settled = s.pellets.filter((p) => p.settledAt !== null);
+  const removed = settled.reduce((a, p) => a + p.value, 0);
+  s.pellets = s.pellets.filter((p) => p.settledAt === null);
+  const worth = w.detritus + removed > 0.5;
+  w.detritus *= 0.25;
+  if (worth) {
+    s.pearls += 1;
+    return 'VACUUMED THE GRAVEL. +1 PEARL.';
+  }
+  return 'VACUUMED THE GRAVEL.';
+};
+
+export const wipeGlass = (s: WorldState): string => {
+  const worth = s.water.algae > 0.15;
+  s.water.algae = Math.max(0.01, s.water.algae * 0.35);
+  if (worth) {
+    s.pearls += 1;
+    return 'WIPED THE ALGAE OFF THE GLASS. +1 PEARL.';
+  }
+  return 'WIPED THE GLASS.';
+};
+
+export const trimPlant = (s: WorldState, id: number): string | null => {
+  const p = s.plants.find((q) => q.id === id);
+  if (!p) return null;
+  if (p.growth <= 0.65) return 'THAT PLANT IS SHORT ALREADY.';
+  const cut = p.growth - 0.65;
+  p.growth = 0.65;
+  s.water.detritus += cut * 0.3;
+  if (cut > 0.35) {
+    s.pearls += 1;
+    return 'TRIMMED AN OVERGROWN PLANT. +1 PEARL.';
+  }
+  return 'TRIMMED A PLANT.';
+};
+
+export const nextTankPrice = (s: WorldState): number | null => TANK_TIERS[s.tankTier + 1]?.price ?? null;
+
+export const priceOf = (s: WorldState, id: ShopId): number | null => {
+  if (id === 'tank') return nextTankPrice(s);
+  return SHOP_ITEMS.find((i) => i.id === id)?.price ?? null;
+};
+
+export const buy = (s: WorldState, id: ShopId, fx = 0.5): { ok: boolean; text: string } => {
+  const price = priceOf(s, id);
+  if (price === null) return { ok: false, text: 'NOT AVAILABLE.' };
+  if (s.pearls < price) return { ok: false, text: `YOU NEED ${price} PEARLS.` };
+  const tier = tankTier(s);
+  switch (id) {
+    case 'seed-stem':
+    case 'seed-sword':
+    case 'seed-carpet': {
+      if (s.plants.length >= tier.maxPlants) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE PLANTS.' };
+      addPlant(s, id.slice(5) as PlantSpecies, fx, 0.15);
+      s.pearls -= price;
+      return { ok: true, text: 'PLANTED.' };
+    }
+    case 'rock': {
+      if (s.decor.length >= 4 + s.tankTier) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE ROCKS.' };
+      s.decor.push({ id: newId(s), kind: 'rock', fx: clamp(fx, 0.08, 0.92), seed: int(s.rng, 1, 1e9), scale: range(s.rng, 0.8, 1.3) });
+      s.pearls -= price;
+      return { ok: true, text: 'PLACED A ROCK.' };
+    }
+    case 'snail': {
+      if (s.snails.length >= tier.maxSnails) return { ok: false, text: 'THE TANK HAS ENOUGH SNAILS.' };
+      addSnail(s, range(s.rng, 0.3, 0.7), 0.5, 0.6);
+      s.pearls -= price;
+      return { ok: true, text: 'A SNAIL JOINED THE TANK.' };
+    }
+    case 'medicine': {
+      const fish = s.fish;
+      if (!fish?.alive) return { ok: false, text: 'THERE IS NO FISH TO TREAT.' };
+      fish.illness.ich *= 0.3;
+      fish.illness.finrot *= 0.4;
+      s.pearls -= price;
+      return { ok: true, text: 'MEDICINE ADDED TO THE WATER.' };
+    }
+    case 'tank': {
+      const oldV = tier.volume;
+      s.tankTier += 1;
+      const newV = tankTier(s).volume;
+      const f = oldV / newV;
+      s.water.ammonia *= f;
+      s.water.nitrite *= f;
+      s.water.nitrate *= f;
+      s.pearls -= price;
+      emit(s, 'care', `MOVED INTO THE ${tankTier(s).name} TANK.`);
+      return { ok: true, text: `THE TANK IS NOW ${tankTier(s).name}.` };
+    }
+  }
+};
+
+/** Records a finished mini-game and returns the pearls it earned. */
+export const recordGame = (s: WorldState, score: number): number => {
+  const L = s.ledger;
+  const pearls = L.gamesToday < 3 ? Math.min(5, Math.floor(score / 8)) : Math.min(1, Math.floor(score / 16));
+  L.gamesToday += 1;
+  s.pearls += pearls;
+  addToChannel(s, 'play', 1);
+  if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
+  return pearls;
+};
+
+export const recordTap = (s: WorldState, startled: boolean): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  fish.acuteStress = clamp01(fish.acuteStress + (startled ? 0.04 : 0.01));
+};
+
+export const reportFishPosition = (s: WorldState, fx: number): void => {
+  if (s.fish) s.fish.lastFx = clamp01(fx);
+};
+
+export const nameFish = (s: WorldState, name: string): void => {
+  if (!s.fish) return;
+  s.fish.name = name.trim().slice(0, 12);
+  emit(s, 'info', `YOU NAMED YOUR FISH ${s.fish.name.toUpperCase()}.`);
+};
+
+export const stageIndex = (stage: Stage): number => STAGES.indexOf(stage);
+
+/** A short random number for seeding a new world. */
+export const freshSeed = (): number => Math.floor(Math.random() * 1e9) + 1;
+
