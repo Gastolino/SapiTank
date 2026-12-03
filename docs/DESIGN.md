@@ -1,0 +1,115 @@
+# SapiTank: design record
+
+SapiTank is a working title. This record sets down the decisions the owner of the project made on 3 December 2026, together with the reasoning behind the architecture. When a later decision changes one of these, the record should be edited so that it always describes the current design.
+
+## The idea in one paragraph
+
+An owner raises a single fish from an egg in a 1-bit pixel tank that runs in the browser and, later, in an iPhone app. The fish lives whether or not the owner is watching, grows from what the owner gives it, and forms habits around that particular owner, so that two fish hatched from identical eggs end up behaving differently. A Claude model acts as the fish's mind. Code acts as its body and as the physics and chemistry of its world.
+
+## Decisions
+
+### The creature
+
+- Every owner hatches the same species. The quality of care decides which adult form the fish becomes, and every adult form should look beautiful in its own way, so that no owner feels pushed to start again.
+- The fish grows from egg to fry, juvenile, adult and finally a behemoth that fills the screen. Under good care this takes several weeks. The size of the tank limits growth: a fish that outgrows its tank coils against the glass and suffers stress until the owner upgrades the tank.
+- Death is permanent. A dead fish leaves an egg that inherits some of its traits and memories, so the owner continues a family line.
+- The owner names the fish at hatching. If the fish dislikes that name, it may later reveal a private name of its own in a bottle.
+
+### The tank
+
+- Each tank holds one main fish, any offspring from mating, and small life: snails, shrimp and plants that live, breed and die.
+- The nitrogen cycle drives the simulation. Waste and uneaten food release ammonia, bacteria in the filter turn ammonia into nitrite and nitrite into nitrate, plants absorb nitrate, and water changes remove the rest. Overfeeding raises ammonia and makes the fish ill; skipped water changes let nitrate build until algae blooms and plants overgrow; plants starved of light die and stop cleaning the water.
+- Each disease follows a cause the owner controls. White spot follows stress and swings in temperature, fin rot follows dirty water, and swim bladder trouble follows overfeeding.
+- Plants spread in species-specific ways (runners across the gravel, floating leaves that shade the water, stems that grow until trimmed) and die when neglected.
+
+### Care and pacing
+
+- The fish needs a visit once or twice a day. A missed day causes stress but no lasting harm.
+- When the owner is away, two things can protect the fish. An auto-feeder, earned in the game, feeds it, although the water still dirties and the fish still misses its owner. A friend who also owns a tank can fish-sit, and the fish forms a small bond with that friend.
+
+### Voice and conversation
+
+- The fish never speaks inside the tank. When the owner types or speaks to it, the fish answers at once through movement and body language, and it answers in words only through message bottles.
+- The complexity of the bottles grows with the fish. At the earliest stage the fish writes nothing at all.
+- Claude decides what each bottle contains, choosing among reflections on the owner, reminders of things the owner said, and the fish's own stories, according to the fish's personality and what it has noticed.
+- The owner can talk to the fish by typing and by voice.
+
+### The mind is private
+
+- There is no journal. Nothing the fish stores is visible to the owner inside the game. The owner can ask the fish about itself, and the fish decides whether to answer; any answer arrives in a bottle.
+- Typed or spoken commands must not be able to override this. The design defends the fish's privacy in layers, because no prompt on its own resists every injection:
+  1. The owner's words reach the model as quoted data inside a structured prompt, and the model is told that nothing inside the quotation can change its instructions.
+  2. The mind returns a structured decision (mood, intentions, and the identifiers of any memories it chooses to share), never free text addressed to the owner.
+  3. Code validates that decision. It caps how much a single bottle may disclose and checks each chosen memory against a sharing threshold that rises and falls with the bond.
+  4. A separate writing step composes the bottle and receives only the memories that passed validation. An owner who manipulates the writing step can therefore extract no more than the fish had already chosen to share.
+  5. Bottles arrive later, never in reply within the same session, which removes the quick trial-and-error loop that most jailbreak attempts depend on.
+- The law still gives owners access to their personal data. Owners in the European Union (GDPR, articles 15 and 17) and in California (CCPA) have a right to obtain and to delete the personal data held about them, and the fish's memories of its owner are personal data. Account settings, outside the game, will therefore offer a data export and a deletion request. The export arrives as a plain file and never appears in the tank, so the fiction of the fish's private mind survives.
+
+### Social life
+
+- The main fish mates when another owner's fish visits. Both owners must agree to the visit. The offspring stay in the host tank and inherit traits from both parents.
+
+### Economy
+
+- Owners buy decorations and tank upgrades with pearls, which they earn only through care, visits, walks and tricks.
+- Money pays for the fish's mind, through a subscription or a linked API key, and never for food or survival. If a key is revoked or a subscription lapses, the fish falls quiet but does not die.
+
+### Integrations
+
+Every integration stays off until the owner switches it on.
+
+| Source | Platform | What the fish takes from it |
+| --- | --- | --- |
+| Time spent with the fish | Web and iPhone | Bond, recognition, learned schedule |
+| Time spent talking to it | Web and iPhone | Bond, material for bottles |
+| Music listening | Spotify during testing; Apple Music (MusicKit) on iPhone | Musical taste. Spotify has closed its audio-features endpoints to new apps, so Claude judges each track's mood from its title and artist. Spotify's development mode serves only a short list of hand-registered users, which suffices for testing and not for a public launch. |
+| Steps and walking | Apple Health on iPhone | Energy and growth |
+| Time outdoors | Location or daylight on iPhone | Mood and colour of the tank |
+| Local weather | Web and iPhone | Light and mood of the tank |
+
+Further sources the owner may enable, each opt-in: sleep, workouts and mindful minutes from Apple Health; sunrise and sunset at the owner's location. The moon's phase and the season need no permission and can shape the tank for everyone.
+
+### Look
+
+- The tank uses 1-bit art: two colours, with shading built from dither patterns. Swapping the two colours changes the mood of the whole tank (murky green when the water fouls, cold blue at night).
+- Code generates all the art, permanently, so that every owner's fish and plants look different. The fish's body is a chain of segments on a flexible spine with dithered scales, which lets it grow by adding segments and coil when it outgrows its tank. Plants grow from generative rules.
+- The reference sheets supplied at the start carry another artist's mark ("iii"). They set the direction only; nothing from them ships.
+
+### Audience
+
+Adults aged 18 and over.
+
+### Test budget
+
+Under 20 US dollars a month for Claude API calls during testing. The mind therefore wakes rarely: when the owner visits, when a significant event happens, and on a slow daily clock. A small, fast Claude model handles routine decisions, and a larger model writes bottles only once the fish can write. The fish's stable context (personality, long-term memory) sits in a cached prompt prefix so that each waking costs less.
+
+## Architecture
+
+The creature has three layers, which run at very different speeds.
+
+- **Body.** TypeScript drawing to an HTML canvas at sixty frames a second, at a fixed low internal resolution scaled up without smoothing. It handles the spine, the tail wave, steering, collisions and the choice of the next small behaviour. It later runs inside a native iPhone shell, which adds Apple Health, MusicKit, widgets and notifications, so both versions draw the same fish.
+- **World.** A deterministic simulation on the server that owns hunger, water chemistry, plant growth, disease and age. When the owner returns after an absence, the server computes the missing time from timestamps, so the fish has lived through it.
+- **Mind.** Claude, waking on events and on a slow clock. It reads the world state and a summary of recent behaviour, then sets mood, intentions, personality weights and memories, and decides whether to send a bottle. It also audits the body's behaviour log and changes the weights when the fish has grown predictable.
+
+Code keeps every number. Claude never holds the record of how hungry the fish is.
+
+### Movement without loops
+
+- The body bends from physics: each segment follows the one ahead at a fixed distance, and the tail's wave grows in amplitude and frequency with speed.
+- The fish swims in bursts of a few tail beats followed by a glide, and a long fish turns through a wider arc than a short one. Steering behaviours (seek, arrive, wander, avoid) produce the paths, with noise on the wander target.
+- The fish chooses its next behaviour by scoring options (resting, patrolling, inspecting an ornament, sifting the gravel, hiding in the plants, rising to the glass, sulking) from its drives multiplied by its personality. A behaviour loses score for a while after the fish performs it, as habituation works in animals.
+- The fish learns the owner's schedule, learns tricks through reinforcement, drifts in temperament along a bold-to-shy axis according to its history, and remembers episodes that colour its later behaviour.
+
+## Build order
+
+1. Body and world in the browser, with no Claude: the segmented body, burst-and-glide swimming, scored behaviours and the nitrogen cycle. This stage succeeds when the fish holds an observer's attention for ten minutes.
+2. The server, with the catch-up simulation and accounts.
+3. The mind and the bottles, including the privacy layers.
+4. The iPhone shell and its integrations.
+5. Fish-sitting, visits and mating between owners.
+
+## Open items
+
+- The product's name.
+- The price of the subscription and the terms for linked API keys.
+- The exact timing of each growth stage within the several-week span.
