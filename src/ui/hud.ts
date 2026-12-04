@@ -117,6 +117,8 @@ export interface HudContext {
   mind: {
     label: string;
     live: boolean;
+    /** The page is still finding out whether Claude can answer: the "?" keeps its place, blank, so nothing moves when it lights. */
+    waiting: boolean;
     canAsk: boolean;
     why: string;
     pending: { page: WishKind | null } | null;
@@ -170,6 +172,9 @@ export class Hud {
   forgetting = false;
   /** The next panel opened shows its "?" page. */
   private openAtWish = false;
+  /** The panel open now, and whether asking showed when it opened: a panel opened before asking showed keeps its pages until reopened. */
+  private livePanel: PanelId = 'none';
+  private openedLive = false;
   toasts: { text: string; until: number }[] = [];
   result: (GameResult & { pearls: number }) | null = null;
   away: { seconds: number; events: string[] } | null = null;
@@ -337,13 +342,23 @@ export class Hud {
     this.panelTop = null;
     r.clear();
     if (this.feedMode && this.time > this.feedModeUntil) this.feedMode = false;
+    // The "?" tab closes when it has nothing left to show and its button has gone: asking went off, and nothing is wished.
+    if (this.panel === 'wish' && !c.mind.live && !c.world.wishes.length) {
+      this.panel = 'none';
+      this.forgetting = false;
+    }
+    if (this.panel !== this.livePanel) {
+      this.livePanel = this.panel;
+      this.openedLive = c.mind.live;
+    }
     this.drawTop(r, c);
     if (c.game) this.drawGameBar(r, c.game, c);
     else this.drawToolbar(r, c);
     this.drawBanner(r, c);
     // Over an open panel, toasts are drawn last and inverted, so a panel never hides them.
     if (this.panel !== 'none') {
-      this.drawPanel(r, c);
+      // A panel opened before asking showed does not grow a "?" page under the owner's finger when it lights.
+      this.drawPanel(r, c.mind.live && !this.openedLive ? { ...c, mind: { ...c.mind, live: false, canAsk: false, want: null } } : c);
       this.drawToasts(r, c, true);
     } else this.drawToasts(r, c, false);
   }
@@ -415,7 +430,7 @@ export class Hud {
   // ------------------------------------------------------------ toolbar
 
   private drawToolbar(r: Raster, c: HudContext): void {
-    const items: { icon: string; label: string; active: boolean; fn: () => void; iconOnly?: boolean }[] = [
+    const items: { icon: string; label: string; active: boolean; fn: () => void; iconOnly?: boolean; blank?: boolean }[] = [
       {
         icon: 'feed',
         label: 'FEED',
@@ -434,7 +449,9 @@ export class Hud {
       { icon: 'kit', label: 'KIT', active: this.panel === 'kit', fn: () => this.toggle('kit') },
     ];
     // The "?" tab shows where Claude can answer, and elsewhere only while the fish has wished things to keep or forget.
+    // While the page finds out, its place is kept blank, so the other buttons stay put when it lights.
     if (c.mind.live || c.world.wishes.length) items.push({ icon: 'wish', label: '?', active: this.panel === 'wish', fn: () => this.toggle('wish'), iconOnly: true });
+    else if (c.mind.waiting) items.push({ icon: 'wish', label: '?', active: false, fn: () => undefined, iconOnly: true, blank: true });
     const bh = 22;
     const gap = 2;
     const roomy = items.length * 22 + (items.length - 1) * gap + 4 <= r.w;
@@ -445,6 +462,10 @@ export class Hud {
     const y = r.h - c.safeBottom - bh - 3;
     items.forEach((it, i) => {
       const bw = widths[i];
+      if (it.blank) {
+        x += bw + gap;
+        return;
+      }
       this.button(
         r,
         x,
@@ -486,12 +507,13 @@ export class Hud {
       .filter((w) => w.kind === 'food')
       .sort((a, b) => (b.lastUsed ?? b.t) - (a.lastUsed ?? a.t))
       .slice(0, 5);
-    const chips: { look: number | null; sprite?: string[]; label: string; page?: boolean }[] = [
+    const chips: { look: number | null; sprite?: string[]; label: string; page?: boolean; blank?: boolean }[] = [
       { look: null, label: 'chip:flakes' },
       ...foods.map((w) => ({ look: w.id, sprite: w.sprite, label: `chip:${w.name}` })),
     ];
     // The "?" chip opens the FEED "?" page, which shows where asking does or the fish has wished foods.
     if (c.mind.live || foods.length) chips.push({ look: null, label: 'chip:?', page: true });
+    else if (c.mind.waiting) chips.push({ look: null, label: 'chip:?', page: true, blank: true });
     const S = 13;
     const G = 2;
     const stripW = chips.length * S + (chips.length - 1) * G;
@@ -500,6 +522,10 @@ export class Hud {
     // The strip and the gaps around its chips take presses, so a tap that misses a chip drops no food.
     this.hit(x - 2, y - 2, stripW + 4, toolbarY - (y - 2), () => undefined);
     for (const chip of chips) {
+      if (chip.blank) {
+        x += S + G;
+        continue;
+      }
       const fn = chip.page
         ? () => {
             this.clearModes();
@@ -621,17 +647,27 @@ export class Hud {
       // Over a panel, toasts sit in the top bar, newest first, above the panel's title and CLOSE; an older one
       // shows there only where it fits, and the rest wait until the panel closes, so nothing the owner uses is hidden.
       const top = this.panelTop ?? c.safeTop + 21;
+      const step = CHAR_H + 3;
+      const block = (lines: string[], from: number): number => {
+        let y = from;
+        for (const line of lines) {
+          const x = Math.floor((r.w - textWidth(line)) / 2);
+          r.fillRect(x - 2, y - 2, textWidth(line) + 4, step, INK);
+          drawText(r, line, x, y, PAPER);
+          y += step;
+        }
+        return y + 1;
+      };
       let y = c.safeTop + 3;
       for (let i = this.toasts.length - 1; i >= 0; i--) {
         const lines = wrap(this.toasts[i].text, r.w - 12);
-        if (i < this.toasts.length - 1 && y + lines.length * (CHAR_H + 3) - 2 > top) break;
-        for (const line of lines) {
-          const x = Math.floor((r.w - textWidth(line)) / 2);
-          r.fillRect(x - 2, y - 2, textWidth(line) + 4, CHAR_H + 3, INK);
-          drawText(r, line, x, y, PAPER);
-          y += CHAR_H + 3;
+        if (y + lines.length * step - 2 > top) {
+          // The newest toast, too long for the room above a tall panel, sits over the toolbar instead, so the
+          // panel's title and CLOSE stay in view; older ones wait until the panel closes.
+          if (i === this.toasts.length - 1) block(lines, r.h - c.safeBottom - 1 - lines.length * step);
+          break;
         }
-        y += 1;
+        y = block(lines, y);
       }
       return;
     }

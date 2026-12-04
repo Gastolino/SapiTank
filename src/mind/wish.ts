@@ -6,6 +6,8 @@
  * Claude judges what the offer is and how much a fish like this one would
  * care for it, and draws it; the world decides the yes or no and names the
  * thing from the owner's own words, so nothing Claude writes is shown as words.
+ * Claude's plain word for the thing only tells the world when two offers are
+ * the same thing.
  */
 import type { WishKind } from '../world/types';
 import { SPRITE_MAX } from '../world/wishes';
@@ -71,11 +73,12 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     '- kind: "food" (something to eat), "decor" (something that stands in the tank, such as a home or an ornament), "game" (something to play with), or "thing" (anything else, such as a screen or a sign, hung on the back glass).',
     '- appeal: 0, 1, 2 or 3, for how much a fish like this one would care for it, from not at all to very much. Greedy fish care for food, playful fish for toys and games, shy fish for hiding places and homes, curious fish for new and strange things. A fish cares less for what it already has.',
     '- name: one to three words for the thing, taken from the offer.',
+    '- base: the thing itself in one or two plain everyday words, singular, without size, number, colour or other describing words: "HOT DOG" for "two big hot dogs". It is never shown; the game uses it to tell when two offers are the same thing.',
     `- sprite: rows of equal length using only "#" (a lit pixel) and "." (empty). Food at most ${size('food')}, a game ${size('game')}, a decor ${size('decor')}, a thing ${size('thing')}. Use at least 6 "#". Draw a recognisable outline or silhouette and nothing else: no letters, digits or words.`,
     '- For a decor the fish could swim into, such as a home, mark one opening as a solid rectangle of "o" cells at least 3 wide and 3 tall, with "#" above it and on both sides.',
     '- frame2, only for a thing that moves, such as a screen: a second sprite of exactly the same size.',
     '',
     'Answer with JSON only, for example:',
-    '{"understood": true, "safe": true, "kind": "food", "appeal": 2, "name": "HOT DOG", "sprite": [".###.", "#####", ".###."]}',
+    '{"understood": true, "safe": true, "kind": "food", "appeal": 2, "name": "HOT DOG", "base": "HOT DOG", "sprite": [".###.", "#####", ".###."]}',
   ].join('\n');
 };

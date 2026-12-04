@@ -150,6 +150,14 @@ const mind = new MindLink(
   mindParam === 'none' ? undefined : (window as unknown as { claude?: ClaudeRuntime }).claude,
   mindParam !== 'none' && (import.meta.env.DEV || mindParam === 'stub') ? stubSample : null,
 );
+/** A rest after Claude said it had been asked too much, kept across reloads so a reload asks nothing meanwhile. */
+const REST_KEY = 'sapitank.mind.rest';
+try {
+  const rest = JSON.parse(storage.getItem(REST_KEY) ?? 'null') as { until?: unknown; usage?: unknown } | null;
+  if (rest && typeof rest.until === 'number') mind.restFrom(rest.until, rest.usage === true, Date.now());
+} catch {
+  storage.removeItem(REST_KEY);
+}
 /** The question out to the mind, if any: what was offered, from which page, to which fish in which tank. */
 let pendingAsk: { world: WorldState; bornAt: number; words: string; page: WishKind | null } | null = null;
 /** Whether the fish is drawn behind the front layer, changed only where it overlaps nothing there. */
@@ -365,6 +373,7 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
       hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
       return;
     case 'resting':
+      storage.setItem(REST_KEY, JSON.stringify({ until: reply.until, usage: reply.usage }));
       hud.toast(restText(reply.usage, name), 6);
       return;
     case 'cancelled':
@@ -956,8 +965,9 @@ const frame = (now: number): void => {
     if (game.over) finishGame();
   }
   const pv = pointerView();
-  // The fish asks for what it wants only where the owner can answer, and it goes to the glass by the "?" button.
-  creature.askable = mind.gate === 'open';
+  // The fish asks for what it wants only where and while the owner can answer, and it goes to the glass by the "?" button.
+  const resting = mind.restingAt(Date.now()) !== null;
+  creature.askable = mind.gate === 'open' && !resting;
   const q = hud.hitAt('?');
   creature.askX = q ? (q.x * uiScale) / tankScale : null;
   const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
@@ -1003,14 +1013,15 @@ const frame = (now: number): void => {
         label: mind.label,
         // Asking shows only where Claude can answer: hidden while the page waits to know, and for good where it cannot.
         live: mind.gate === 'open',
+        waiting: mind.gate === 'waiting',
         canAsk: mind.gate === 'open' && wishesOpen(world),
         why:
           storageMode === 'memory' && world.fish?.alive
             ? `THIS PAGE CANNOT SAVE, SO ${world.fish.name ? world.fish.name.toUpperCase() : 'THE FISH'} CANNOT GROW A MIND HERE. DEV > WISHES BEFORE THE MIND WAKES LETS YOU TRY IT.`
             : wishesClosedReason(world),
         pending: pendingAsk ? { page: pendingAsk.page } : null,
-        // A want the owner cannot answer in this view gets no mark.
-        want: mind.gate === 'open' && wishesOpen(world) ? world.want?.kind ?? null : null,
+        // A want the owner cannot answer in this view, or until Claude can answer again, gets no mark.
+        want: mind.gate === 'open' && !resting && wishesOpen(world) ? world.want?.kind ?? null : null,
         full: world.wishes.length >= WISH_LIMIT,
       },
     },

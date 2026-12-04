@@ -137,6 +137,14 @@ describe('names come from the owner, never from the mind', () => {
     expect(nameFor('something nice', 'STRAWBERRY', 'food')).toBe('TREAT');
     expect(nameFor('something', 'CASTLE', 'decor', true)).toBe('HOME');
   });
+
+  it('drops articles and numbers in front of a name, so no message reads THE THE HOT DOG', () => {
+    expect(nameFor('the tasty hot dog', 'THE HOT DOG', 'food')).toBe('HOT DOG');
+    expect(nameFor('a treat', 'A TREAT', 'food')).toBe('TREAT');
+    expect(offerName('two hot dogs')).toBe('HOT DOGS');
+    expect(offerName('a few worms')).toBe('WORMS');
+    expect(nameFor('the', 'THE', 'food')).toBe('TREAT');
+  });
 });
 
 describe('the question put to Claude', () => {
@@ -177,7 +185,7 @@ describe('judging an answer', () => {
     const j = judge({ ...judged({ kind: 'decor', sprite: ['#####', '#ooo#', '#ooo#', '#ooo#', '#####'] }), price: 2, name: 'HOME', note: 'x' }, 'a home');
     expect(j.ok).toBe(true);
     if (!j.ok) return;
-    expect(Object.keys(j.j).sort()).toEqual(['appeal', 'kind', 'name', 'sprite']);
+    expect(Object.keys(j.j).sort()).toEqual(['appeal', 'ident', 'kind', 'name', 'sprite']);
     expect(priceFor(j.j.kind, j.j.sprite)).toBeGreaterThan(2);
   });
 
@@ -211,6 +219,54 @@ describe('the fish decides, with numbers that stay on the page', () => {
       expect(s.wishLog.every((e) => e.named === 'HOT DOG')).toBe(true);
     }
     expect(checked).toBe(5);
+  });
+
+  it('keeps a no however the thing is spelled or described: HOTDOG, BIG HOT DOG, a base word for it', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 600 && checked < 6; seed++) {
+      const s = open(seed);
+      if (recordWish(s, 'a hot dog', judged({ appeal: 1 }), 'claude').answer !== 'no') continue;
+      checked++;
+      const again: [string, Record<string, unknown>][] = [
+        ['a hotdog', { name: 'HOTDOG' }],
+        ['hotdogs', { name: 'HOTDOGS' }],
+        ['a big hot dog', { name: 'BIG HOT DOG' }],
+        ['the tasty hot dog', { name: 'THE HOT DOG' }],
+        ['a frankfurter', { name: 'FRANKFURTER', base: 'HOT DOG' }],
+        ['a big hotdog', { name: 'BIG HOTDOG' }],
+      ];
+      for (const [words, over] of again) expect(recordWish(s, words, judged({ appeal: 3, ...over }), 'claude').answer).toBe('no');
+      expect(s.wishes).toHaveLength(0);
+    }
+    expect(checked).toBe(6);
+  });
+
+  it('rolls the same for one thing, however its name is spelled', () => {
+    for (let seed = 1; seed < 60; seed++) {
+      const s = open(seed);
+      const a = decideWish(s, food(2), false);
+      expect(decideWish(s, { ...food(2), name: 'HOTDOG' }, false)).toBe(a);
+      const j = judge(judged({ appeal: 2, name: 'FRANKFURTER', base: 'hot dogs' }), 'a frankfurter');
+      expect(j.ok && decideWish(s, j.j, false)).toBe(a);
+    }
+  });
+
+  it('keeps things named only by their kind apart, so a vague no does not block what the fish wants', () => {
+    let refused = 0;
+    let taken = 0;
+    for (let seed = 1; seed < 300; seed++) {
+      const s = open(seed);
+      s.fish!.traits.greed = 0;
+      const vague = recordWish(s, 'something sweet', judged({ appeal: 0, name: 'CANDY' }), 'claude');
+      if (vague.answer !== 'no') continue;
+      expect(s.wishLog[s.wishLog.length - 1].named).toBe('SOMETHING SWEET');
+      refused++;
+      s.want = { kind: 'food', since: s.simTime };
+      expect(wantOffer(s, 'food')).toBe('a treat');
+      if (recordWish(s, 'a treat', judged({ appeal: 1, name: 'TREAT' }), 'claude').answer === 'yes') taken++;
+    }
+    expect(refused).toBeGreaterThan(20);
+    expect(taken / refused).toBeGreaterThan(0.6);
   });
 
   it('wants more of what suits it, and less when it has said yes a lot today', () => {
@@ -375,6 +431,18 @@ describe('wishes in the world', () => {
     expect(wantOffer(s, 'game')).toBe('a toy');
   });
 
+  it('drops the empty offer when the fish has the thing under another name, or turned it down today', () => {
+    const s = open();
+    // The default words were judged and named by a word of the owner's own, such as NEW.
+    s.wishes.push({ id: 811, kind: 'thing', name: 'NEW', sprite: ['####', '#..#', '####'], price: 3, asked: 'something new to look at', t: 0, source: 'claude' });
+    expect(wantOffer(s, 'thing')).toBeNull();
+    // A treat turned down today is not offered again until tomorrow.
+    s.wishLog.push({ t: s.simTime, asked: 'a treat', accepted: false, wishId: null, source: 'claude', answer: 'no', kind: 'food', named: 'TREAT' });
+    expect(wantOffer(s, 'food')).toBeNull();
+    s.simTime += 86_400_000 + 1;
+    expect(wantOffer(s, 'food')).toBe('a treat');
+  });
+
   it('sells a wished thing once: one waiting in the shop is placed from there, free', () => {
     const s = open();
     s.pearls = 100;
@@ -456,6 +524,19 @@ describe('the link to Claude', () => {
     expect(await spent.ask(ask('a ball'), 60_000)).toEqual({ kind: 'resting', until: 3_600_000, usage: true });
     expect(spent.restingAt(60_000)).toEqual({ usage: true });
     expect(spent.restingAt(3_600_000)).toBeNull();
+  });
+
+  it('carries a rest over a reload, but believes none more than an hour ahead', async () => {
+    const calls: string[] = [];
+    const reloaded = new MindLink(runtime(async (input) => (calls.push(String(input)), judged())));
+    await reloaded.ready;
+    reloaded.restFrom(3_600_000, true, 60_000);
+    expect(reloaded.restingAt(60_000)).toEqual({ usage: true });
+    expect(await reloaded.ask(ask('a ball'), 60_000)).toEqual({ kind: 'resting', until: 3_600_000, usage: true });
+    expect(calls).toHaveLength(0);
+    const odd = new MindLink(runtime(async () => judged()));
+    odd.restFrom(60_000 + 7_200_000, true, 60_000);
+    expect(odd.restingAt(60_000)).toBeNull();
   });
 
   it('reads a refusal as the fish turning away, and an unreadable answer as not understood', async () => {

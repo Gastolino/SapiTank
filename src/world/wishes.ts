@@ -49,6 +49,8 @@ export interface Judgement {
   /** How much a fish like this one would care for it, 0 to 3. */
   appeal: number;
   name: string;
+  /** What the thing is, for comparing it with other offers whatever their words; never shown. */
+  ident?: string;
   sprite: string[];
   frame2?: string[];
 }
@@ -210,7 +212,10 @@ const FRAMING = [
   /^(?:here\s+is|heres|i\s+(?:have|got|brought|made)(?:\s+you)?)\s+/,
   /^(?:want|fancy|try|have|take)\s+/,
 ];
-const DETERMINER = /^(?:a|an|the|some|this|that|these|those|your|my|our|another|one)\s+/;
+const DETERMINER =
+  /^(?:a|an|the|some|this|that|these|those|your|my|our|another|one|two|three|four|five|six|seven|eight|nine|ten|\d+|few|several|many|lots\s+of|lot\s+of|plenty\s+of)\s+/;
+/** Words in front of a name that do not change what the thing is: articles, numbers and amounts. */
+const LEAD = new Set(['A', 'AN', 'THE', 'SOME', 'THIS', 'THAT', 'THESE', 'THOSE', 'YOUR', 'MY', 'OUR', 'ANOTHER', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'FEW', 'SEVERAL', 'MANY', 'LOTS', 'LOT', 'PLENTY', 'OF']);
 const TAIL = /\s+(?:as|for|to|with|that|which|so|because|please|from|if|when|in|on|at|into)\b.*$/;
 const VAGUE = new Set(['SOMETHING', 'ANYTHING', 'THING', 'STUFF', 'IT', 'THIS', 'THAT']);
 
@@ -228,18 +233,41 @@ const plain = (s: string): string =>
 export const offerName = (offer: string): string | null => {
   let t = plain(offer);
   for (const f of FRAMING) t = t.replace(f, '');
-  for (let i = 0; i < 2; i++) t = t.replace(DETERMINER, '');
+  for (let i = 0; i < 3; i++) t = t.replace(DETERMINER, '');
   t = t.replace(TAIL, '');
   const name = cleanName(t.split(' ').filter(Boolean).slice(0, 3).join(' '));
   // "Something nice" names nothing: the kind of thing will name it.
-  return name && !VAGUE.has(name.split(' ')[0]) ? name : null;
+  return name && !VAGUE.has(name.split(' ')[0]) && !LEAD.has(name.split(' ')[0]) ? name : null;
 };
 
 const stem = (w: string): string => (w.length > 3 ? w.replace(/(?:es|s)$/i, '') : w);
-const key = (name: string): string => name.split(' ').map(stem).join(' ');
+
+/** The words of a name without the articles and numbers in front: THE HOT DOG is HOT DOG. */
+const bare = (name: string): string[] => {
+  const words = name.split(' ').filter(Boolean);
+  let i = 0;
+  while (i < words.length - 1 && (LEAD.has(words[i]) || /^\d+$/.test(words[i]))) i++;
+  return words.slice(i);
+};
+
+/** A name as names are compared: no articles or numbers in front, and each word without its plural. */
+const core = (name: string): string => bare(plain(name).toUpperCase()).map(stem).join(' ').slice(0, 40);
+
+/** Whether two keys name the same thing, spaces aside, so HOTDOG is HOT DOG. */
+const sameKey = (a: string, b: string): boolean => !!a && a.replace(/ /g, '') === b.replace(/ /g, '');
+
+/** Whether a no to one thing covers another: the same thing, or the same thing with words in front, as BIG HOT DOG after HOT DOG. */
+const covers = (no: string, k: string): boolean => {
+  const words = k.split(' ');
+  for (let i = 0; i < words.length; i++) if (sameKey(no, words.slice(i).join(' '))) return true;
+  return false;
+};
+
+/** What a judged or wished thing is, for comparing it with other offers. */
+const identOf = (j: { name: string; ident?: string }): string => j.ident || core(j.name);
 
 /** The key two offers share when they ask for the same thing. */
-export const offerKey = (offer: string): string => key(offerName(offer) ?? plain(offer).toUpperCase());
+export const offerKey = (offer: string): string => core(offerName(offer) ?? plain(offer).toUpperCase());
 
 const FALLBACK: Record<WishKind, string> = { food: 'TREAT', decor: 'ORNAMENT', game: 'TOY', thing: 'THING' };
 
@@ -251,8 +279,9 @@ export const nameFor = (offer: string, proposed: unknown, kind: WishKind, home =
   const offered = new Set(plain(offer).toUpperCase().split(' ').map(stem));
   const p = cleanName(proposed);
   if (p) {
-    const words = p.split(' ');
-    if (words.length <= 3 && words.every((w) => offered.has(stem(w))) && !VAGUE.has(words[0])) return p;
+    // THE HOT DOG is named HOT DOG, so no message reads THE THE HOT DOG.
+    const words = bare(p);
+    if (words.length <= 3 && words.every((w) => offered.has(stem(w))) && !VAGUE.has(words[0]) && !LEAD.has(words[0])) return words.join(' ');
   }
   return offerName(offer) ?? (home ? 'HOME' : FALLBACK[kind]);
 };
@@ -271,9 +300,18 @@ export const judge = (raw: unknown, offer: string): Judged => {
   if (!frames) return { ok: false, why: 'unclear' };
   const appeal = typeof o.appeal === 'number' && Number.isFinite(o.appeal) ? clamp(Math.round(o.appeal), 0, 3) : 1;
   const home = kind === 'decor' && frames.sprite.some((r) => r.includes('o'));
+  const name = nameFor(offer, o.name, kind, home);
+  // The mind's plain word for the thing tells offers of it apart from their wording: "a hotdog",
+  // "two big hot dogs" and "a frankfurter" are all a HOT DOG. It is compared, never shown. Without
+  // one, the name stands for the thing, or the owner's own words where the name fell back to the
+  // kind of thing, so that "something sweet" and "a treat" stay two things.
+  const base = cleanName(o.base);
+  const useBase = !!base && !VAGUE.has(bare(base)[0]) && !LEAD.has(bare(base)[0]);
+  const fellBack = offerName(offer) === null && name === (home ? 'HOME' : FALLBACK[kind]);
+  const ident = core(useBase ? base! : fellBack ? plain(offer).toUpperCase() : name) || core(name);
   return {
     ok: true,
-    j: { kind, appeal, name: nameFor(offer, o.name, kind, home), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
+    j: { kind, appeal, name, ident, sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
   };
 };
 
@@ -314,7 +352,7 @@ export const wishChance = (s: WorldState, j: Judgement, wanted: boolean): number
  * to the owner's wording, so "a big hot dog" rolls the same as "a hot dog".
  */
 export const decideWish = (s: WorldState, j: Judgement, wanted: boolean): boolean =>
-  hash01(`${s.fish!.genes.seed}|${key(j.name)}|${j.kind}`) < wishChance(s, j, wanted);
+  hash01(`${s.fish!.genes.seed}|${identOf(j).replace(/ /g, '')}|${j.kind}`) < wishChance(s, j, wanted);
 
 // ------------------------------------------------------------ the record
 
@@ -353,12 +391,11 @@ const turnAway = (s: WorldState, asked: string, source: WishRecord['source'], an
 };
 
 /** Whether the fish turned down this thing, as judged, within the last day, however the owner worded it. */
-const turnedDown = (s: WorldState, j: Judgement): boolean => {
-  const k = key(j.name);
+const turnedDown = (s: WorldState, kind: WishKind, k: string): boolean => {
   for (let i = s.wishLog.length - 1; i >= 0; i--) {
     const e = s.wishLog[i];
     if (s.simTime - e.t > DAY_MS) break;
-    if (e.named === k && e.kind === j.kind) return e.answer === 'no';
+    if (e.kind === kind && e.named && covers(e.named, k)) return e.answer === 'no';
   }
   return false;
 };
@@ -369,12 +406,12 @@ const turnedDown = (s: WorldState, j: Judgement): boolean => {
  */
 export const knownAnswer = (s: WorldState, offer: string): WishResult | null => {
   const k = offerKey(offer);
-  const has = s.wishes.find((w) => key(w.name) === k);
+  const has = s.wishes.find((w) => sameKey(identOf(w), k) || sameKey(core(w.name), k));
   if (has) return { answer: 'has', item: has };
   for (let i = s.wishLog.length - 1; i >= 0; i--) {
     const e = s.wishLog[i];
     if (s.simTime - e.t > DAY_MS) break;
-    if (e.answer === 'unclear' || offerKey(e.asked) !== k) continue;
+    if (e.answer === 'unclear' || !(covers(offerKey(e.asked), k) || (e.named && covers(e.named, k)))) continue;
     if (e.accepted) return null;
     return { answer: 'no' };
   }
@@ -405,7 +442,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   const judged = judge(raw, asked);
   if (!judged.ok) return turnAway(s, asked, source, judged.why === 'unsafe' ? 'no' : 'unclear');
   const j = judged.j;
-  const same = s.wishes.find((w) => w.kind === j.kind && key(w.name) === key(j.name));
+  const k = identOf(j);
+  const same = s.wishes.find((w) => w.kind === j.kind && (sameKey(identOf(w), k) || sameKey(core(w.name), core(j.name))));
   if (same) return answerAgain(s, asked, { answer: 'has', item: same }, source);
   if (s.wishes.length >= WISH_LIMIT) {
     emit(s, 'info', 'THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.');
@@ -413,11 +451,12 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   }
   const wanted = s.want?.kind === j.kind;
   // A thing turned down today stays turned down, whatever words offer it again.
-  if (turnedDown(s, j) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, key(j.name));
+  if (turnedDown(s, j.kind, k) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, k);
   const item: WishItem = {
     id: newId(s),
     kind: j.kind,
     name: j.name,
+    ident: k,
     sprite: j.sprite,
     ...(j.frame2 ? { frame2: j.frame2 } : {}),
     price: priceFor(j.kind, j.sprite, j.frame2),
@@ -429,7 +468,7 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   s.wishes.push(item);
   if (wanted) s.want = null;
   emit(s, 'info', `${fishCalled(s)} WANTS IT: THE ${item.name} IS ${whereIs(item.kind)}.`);
-  logWish(s, asked, source, 'yes', item, j.kind, key(j.name));
+  logWish(s, asked, source, 'yes', item, j.kind, k);
   return { answer: 'yes', item };
 };
 
@@ -519,10 +558,13 @@ export const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a
 
 /**
  * The words an empty offer stands for when the fish wants this kind of thing,
- * or null when the fish already has what they name, so the owner types something new.
+ * or null when they would get nowhere, so the owner types something new: the
+ * fish already has what they name, whatever it was called, or turned them
+ * down within the day.
  */
 export const wantOffer = (s: WorldState, kind: WishKind): string | null => {
   const words = WANT_OFFER[kind];
-  const name = key(nameFor(words, null, kind, kind === 'decor'));
-  return s.wishes.some((w) => w.kind === kind && key(w.name) === name) ? null : words;
+  const name = core(nameFor(words, null, kind, kind === 'decor'));
+  const has = s.wishes.some((w) => w.kind === kind && (sameKey(core(w.name), name) || tidy(w.asked).toLowerCase() === words));
+  return has || knownAnswer(s, words) ? null : words;
 };

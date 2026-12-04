@@ -79,6 +79,18 @@ export class MindLink {
     return this.ctl !== null;
   }
 
+  /**
+   * Carries over a rest from before the page was reloaded, so a reload asks
+   * nothing until Claude can answer again. A rest more than an hour ahead is
+   * not believed.
+   */
+  restFrom(until: number, usage: boolean, nowMs: number): void {
+    if (Number.isFinite(until) && until > nowMs && until - nowMs <= 3_600_000) {
+      this.restUntil = until;
+      this.restUsage = usage;
+    }
+  }
+
   /** Whether asking rests now, and whether for the viewer's usage limit; the page says so before the owner types. */
   restingAt(nowMs: number): { usage: boolean } | null {
     return nowMs < this.restUntil ? { usage: this.restUsage } : null;

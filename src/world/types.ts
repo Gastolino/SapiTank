@@ -179,6 +179,8 @@ export interface WishItem {
   t: number;
   /** Who judged it: Claude, or the stand-in on a developer's computer. */
   source: 'claude' | 'offline' | 'dev';
+  /** What the thing is, for comparing later offers with it whatever their words; never shown. Old saves have none. */
+  ident?: string;
   /** When the owner last used it, which keeps it near the front of its page. */
   lastUsed?: number;
   /** The fish had shown it wanted this kind of thing before the owner offered it. */

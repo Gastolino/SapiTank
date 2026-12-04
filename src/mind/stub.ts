@@ -74,6 +74,7 @@ export const stubJudge = (prompt: string): unknown => {
     kind: found.kind,
     appeal: Math.max(0, Math.min(3, appeal)),
     name: found.name,
+    base: found.name,
     sprite: [...found.sprite],
     ...(found.frame2 ? { frame2: [...found.frame2] } : {}),
   };
