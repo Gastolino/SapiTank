@@ -353,6 +353,68 @@ describe('the fish decides, with numbers that stay on the page', () => {
     expect(offerKey('please a hot dog')).toBe(offerKey('a hot dog'));
   });
 
+  it('keys a name written as one word or two alike, and reads ONE as A when comparing', () => {
+    for (const [a, b] of [
+      ['a pirate skull', 'a pirateskull'],
+      ['an ice cream', 'an icecream'],
+      ['a teddy bear', 'a teddybear'],
+      ['a cookie jar', 'a cookiejar'],
+      ['two pirate skulls', 'a pirate skull'],
+      ['one hot dog', 'a hot dog'],
+      ['1 hot dog', 'a hot dog'],
+    ])
+      expect(offerKey(b).replace(/ /g, '')).toBe(offerKey(a).replace(/ /g, ''));
+    // A shown name keeps the owner's ONE.
+    expect(offerName('the one ring')).toBe('ONE RING');
+    expect(offerName('one hot dog')).toBe('ONE HOT DOG');
+  });
+
+  it('never shows a word the owner did not write, though the mind may make it singular', () => {
+    expect(nameFor('a hat', 'HATE', 'thing')).toBe('HAT');
+    expect(nameFor('a cookie', 'COOKY', 'food')).toBe('COOKIE');
+    expect(nameFor('a sky', 'SKI', 'thing')).toBe('SKY');
+    expect(nameFor('a pin', 'PINE', 'decor')).toBe('PIN');
+    expect(nameFor('some berries', 'BERRY', 'food')).toBe('BERRY');
+    expect(nameFor('two boxes', 'BOX', 'decor')).toBe('BOX');
+    expect(nameFor('a hat', 'HATS', 'thing')).toBe('HAT');
+  });
+
+  it('keeps a number in the mind’s plain word for a thing', () => {
+    const j = judge(judged({ kind: 'decor', name: 'DALMATIANS', base: '101 DALMATIANS', sprite: ['####', '#..#', '####'] }), 'the 101 dalmatians');
+    expect(j.ok && j.j.ident).toBe('101 DALMATIAN');
+    const k = judge(judged({ kind: 'decor', name: 'DALMATIANS', base: 'DALMATIAN', sprite: ['####', '#..#', '####'] }), 'some dalmatians');
+    expect(k.ok && k.j.ident).toBe('DALMATIAN');
+  });
+
+  it('keys an offer that mixes scripts by all of it, without its articles and please', () => {
+    expect(offerKey('a 寿司')).toBe(offerKey('寿司'));
+    expect(offerKey('寿司 please')).toBe(offerKey('寿司'));
+    expect(offerKey('a 寿司')).not.toBe(offerKey('a ラーメン'));
+    expect(offerKey('a 🌭')).not.toBe(offerKey('a 寿司'));
+    expect(offerKey('a 🌭')).not.toBe(offerKey('a hot dog'));
+    expect(offerName('寿司 please')).toBeNull();
+    expect(nameFor('寿司 please', 'SUSHI', 'food')).toBe('TREAT');
+    const j = judge(judged({ name: 'ROLL' }), 'a 寿司 roll');
+    const k = judge(judged({ name: 'ROLL' }), 'a ラーメン roll');
+    expect(j.ok && k.ok && j.j.ident !== k.j.ident).toBe(true);
+  });
+
+  it('has a thing named only by its kind only as the thing it is', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 400 && checked < 5; seed++) {
+      const s = open(seed);
+      s.fish!.traits.greed = 1;
+      if (recordWish(s, 'something sweet', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
+      checked++;
+      // The TREAT on the page is a candy: a treat is asked about, and the empty offer stays.
+      expect(knownAnswer(s, 'a treat')).toBeNull();
+      s.want = { kind: 'food', since: s.simTime };
+      expect(wantOffer(s, 'food')).toBe('a treat');
+      expect(knownAnswer(s, 'a candy')?.answer).toBe('has');
+    }
+    expect(checked).toBe(5);
+  });
+
   it('gives words the font cannot draw a key of their own, so a no to one is not a no to all of them', () => {
     let checked = 0;
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
