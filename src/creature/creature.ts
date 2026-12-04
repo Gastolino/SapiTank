@@ -24,6 +24,7 @@ import { FishBody } from './body';
 import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
+import { Telemetry } from './telemetry';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
 export const anticipationOf = (s: WorldState): number => {
@@ -42,6 +43,8 @@ export const anticipationOf = (s: WorldState): number => {
 export class Creature {
   body: FishBody | null = null;
   brain = new Brain();
+  /** What the fish has done since it hatched or since the page opened. */
+  telemetry = new Telemetry();
   private identity = '';
   private reportTimer = 0;
   time = 0;
@@ -58,6 +61,7 @@ export class Creature {
     if (id !== this.identity) {
       this.identity = id;
       this.brain = new Brain();
+      this.telemetry.reset(this.time);
       const x = toX(g, fish.lastFx);
       const y = g.gravelY - 5;
       this.body = new FishBody(x, y, lengthFor(fish.growth), -Math.PI / 2 + (Math.random() - 0.5), fish.genes.seed % 1000);
@@ -85,14 +89,33 @@ export class Creature {
     body.headDown = fish.illness.swimBladder * 0.8;
     const cmd = this.brain.think(dt, body, senses, out);
     body.update(dt, cmd, senses.bounds, this.time);
-    for (const id of out.eat) if (!eatPellet(s, id)) this.brain.full(this.time);
-    for (const x of out.ripples) scene.ripple(x);
+    if (fish.alive) this.telemetry.frame(dt, this.time, this.brain.current, body, senses.bounds, senses.night > 0.5);
+    for (const id of out.eat) {
+      if (eatPellet(s, id)) this.telemetry.event('ate');
+      else {
+        this.brain.full(this.time);
+        this.telemetry.event('refused');
+      }
+    }
+    for (const x of out.ripples) {
+      scene.ripple(x);
+      this.telemetry.event('surfaced');
+    }
+    for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
     this.reportTimer -= dt;
     if (this.reportTimer <= 0) {
       this.reportTimer = 1;
       reportFishPosition(s, fromX(g, body.x));
     }
     return out;
+  }
+
+  /** The owner tapped the glass; returns how the fish reacted. */
+  tap(p: Pt, s: WorldState, g: TankGeom, scene: TankScene, pointer: PointerView | null): 'startled' | 'curious' | 'ignored' | null {
+    if (!this.body || !s.fish?.alive) return null;
+    const reaction = this.brain.onTap(p, this.body, this.senses(s, g, scene, pointer, null));
+    this.telemetry.event(reaction);
+    return reaction;
   }
 
   senses(s: WorldState, g: TankGeom, scene: TankScene, pointer: PointerView | null, game: GameTarget[] | null): Senses {

@@ -36,6 +36,11 @@ import { Creature } from './creature/creature';
 import type { PointerView } from './creature/brain';
 import { Hud } from './ui/hud';
 import type { HudCommand } from './ui/hud';
+import { Sheet } from './ui/sheet';
+import { FlagStore, takeSnapshot } from './dev/flags';
+import { buildReport, reportToText } from './dev/report';
+import type { DevReport } from './dev/report';
+import { buildLabel } from './dev/build';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
 
@@ -100,6 +105,64 @@ const TOOLBAR_UI_HEIGHT = 27;
 const STATUS_UI_HEIGHT = 18;
 
 const hud = new Hud(handleCommand);
+const sheet = new Sheet();
+const flags = new FlagStore(storage);
+const QUICK_FLAG_KEY = 'sapitank.dev.quickflag';
+let quickFlag = storage.getItem(QUICK_FLAG_KEY) !== 'off';
+/** The recent window for behaviour statistics in the report. */
+const REPORT_WINDOW_S = 600;
+
+const makeReport = (): DevReport =>
+  buildReport({
+    world,
+    brain: creature.body ? creature.brain : null,
+    body: creature.body,
+    telemetry: creature.body ? creature.telemetry : null,
+    flags: flags.list,
+    build: buildLabel(),
+    realNow: Date.now(),
+    speed,
+    fps,
+    windowSec: REPORT_WINDOW_S,
+  });
+
+/** Captures what the fish is doing now and asks the tester what they noticed. */
+function flagMoment(): void {
+  const snap = takeSnapshot(world, creature.body ? creature.brain : null, creature.body, { w: geom.w, h: geom.h }, speed, !!game);
+  const flag = flags.add(snap, world.simTime, Date.now());
+  hud.toast(`FLAG #${flag.id} KEPT: ${snap.behaviour.toUpperCase()}.`);
+  sheet.open({
+    title: `Flag #${flag.id}: what did you notice?`,
+    input: { placeholder: 'Optional note, for example: it swam in the same circle three times' },
+    primary: {
+      label: 'Save note',
+      onClick: (value, sh) => {
+        flags.setNote(flag.id, value);
+        sh.close();
+        hud.toast(value.trim() ? `NOTE SAVED ON FLAG #${flag.id}.` : `FLAG #${flag.id} SAVED WITHOUT A NOTE.`);
+      },
+    },
+    secondary: { label: 'Skip', onClick: (sh) => sh.close() },
+    hint: 'The fish was ' + snap.behaviour + (snap.recent.length ? ', after ' + snap.recent.slice(-3).join(', ') : '') + '.',
+  });
+}
+
+function exportReport(): void {
+  const text = reportToText(makeReport(), flags.list);
+  sheet.open({
+    title: 'Developer report',
+    text,
+    primary: {
+      label: 'Copy',
+      onClick: async (_value, sh) => {
+        const ok = await sh.copyText();
+        sh.hint(ok ? 'Copied. Paste it into the chat with your feedback.' : 'Copy was blocked here: the text is selected, so copy it by hand.');
+      },
+    },
+    secondary: { label: 'Close', onClick: (sh) => sh.close() },
+    hint: `${text.split('\n').length} lines. Paste it into the chat with your feedback.`,
+  });
+}
 
 /** What the owner notices on returning: the tank's state, described without numbers. */
 function noticeLines(s: WorldState): string[] {
@@ -278,11 +341,8 @@ function tankTap(x: number, y: number): void {
     return;
   }
   scene.tap(x, y);
-  if (creature.body && world.fish?.alive) {
-    const senses = creature.senses(world, geom, scene, pointerView(), null);
-    const reaction = creature.brain.onTap({ x, y }, creature.body, senses);
-    recordTap(world, reaction === 'startled');
-  }
+  const reaction = creature.tap({ x, y }, world, geom, scene, pointerView());
+  if (reaction) recordTap(world, reaction === 'startled');
 }
 
 let hudClock = 0;
@@ -363,8 +423,38 @@ function devAction(action: string): void {
       hud.panel = 'none';
       hud.toast('A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
       break;
+    case 'flag':
+      flagMoment();
+      break;
+    case 'export':
+      exportReport();
+      break;
+    case 'clear-flags':
+      flags.clear();
+      hud.toast('ALL FLAGS CLEARED.');
+      break;
+    case 'reset-telemetry':
+      creature.telemetry.reset(creature.time);
+      hud.toast('THE BEHAVIOUR RECORD STARTS AGAIN NOW.');
+      break;
+    case 'quick-flag':
+      quickFlag = !quickFlag;
+      storage.setItem(QUICK_FLAG_KEY, quickFlag ? 'on' : 'off');
+      break;
   }
 }
+
+// Keyboard shortcuts for testers on a computer: F flags, R opens the report, E exports, arrows change section.
+window.addEventListener('keydown', (e) => {
+  if (sheet.isOpen || namePromptOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key === 'f') flagMoment();
+  else if (key === 'r') hud.panel === 'report' ? (hud.panel = 'none') : hud.openReport();
+  else if (key === 'e') exportReport();
+  else if (hud.panel === 'report' && (key === 'arrowright' || key === 'arrowleft')) hud.stepSection(key === 'arrowright' ? 1 : -1);
+  else return;
+  e.preventDefault();
+});
 
 function finishGame(): void {
   if (!game) return;
@@ -471,7 +561,23 @@ const frame = (now: number): void => {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(tankCanvas, 0, 0, tankRaster.w * tankScale, tankRaster.h * tankScale);
 
-  hud.draw(uiRaster, { world, brain: creature.body ? creature.brain : null, body: creature.body, speed, fps, game, safeTop, safeBottom }, dt);
+  hud.draw(
+    uiRaster,
+    {
+      world,
+      brain: creature.body ? creature.brain : null,
+      body: creature.body,
+      speed,
+      fps,
+      game,
+      safeTop,
+      safeBottom,
+      report: makeReport,
+      flagCount: flags.list.length,
+      quickFlag,
+    },
+    dt,
+  );
   blitToImageData(uiRaster, uiImage, palette);
   uiCtx.putImageData(uiImage, 0, 0);
   ctx.drawImage(uiCanvas, 0, 0, uiRaster.w * uiScale, uiRaster.h * uiScale);
@@ -515,5 +621,12 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     advance: (seconds: number) => advance(world, seconds, { ownerPresent: true }),
     feed: (fx: number) => dropFood(world, fx),
     tap: (x: number, y: number) => tankTap(x, y),
+    report: () => makeReport(),
+    reportText: () => reportToText(makeReport(), flags.list),
+    flag: () => flagMoment(),
+    openReport: (section?: number, page?: number) => hud.openReport(section, page),
+    get telemetry() {
+      return creature.telemetry;
+    },
   };
 }

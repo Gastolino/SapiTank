@@ -27,22 +27,28 @@ import {
   crampFor,
   eatingLimit,
   enrichmentOf,
+  hungerOf,
   massFor,
   mealSize,
   mindRateOf,
   needDaily,
   nutritionOf,
+  nutritionParts,
   stageFor,
   tankTier,
 } from './biology';
+import type { NutritionParts } from './biology';
 import type {
   AdultForm,
+  CareEntry,
+  CareKind,
   CareProfile,
   EggState,
   FishState,
   Genes,
   Plant,
   PlantSpecies,
+  Sample,
   StepContext,
   Traits,
   WorldEvent,
@@ -51,6 +57,8 @@ import type {
 
 const MAX_STEP_S = 60;
 const PELLET_ROT_MS = 30 * 60 * 1000;
+const CARE_LOG_MAX = 150;
+const HISTORY_HOURS = 72;
 
 // ---------------------------------------------------------------- clock
 
@@ -175,12 +183,18 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
       lastMealReward: -1e15,
       lastAutoFeedSlot: -1,
       lastAutoWaterDay: -1,
+      foodDropped: 0,
+      foodEaten: 0,
+      foodRotted: 0,
     },
     owner: { lastPresentAt: nowMs, lastVisitDay: 0 },
     events: [],
     eventSeq: 0,
     generation: 1,
     warnings: { ammonia: false, nitrite: false, nitrate: false, algae: false },
+    careLog: [],
+    history: [],
+    historyHour: Math.floor(nowMs / 3_600_000),
     debug: { enrichmentOverride: null, autoCare: null },
   };
   s.ledger.dayIndex = dayIndexOf(s);
@@ -259,6 +273,150 @@ export const effectiveStress = (fish: FishState): number => clamp01(fish.stress 
 
 export const hoursSinceOwner = (s: WorldState): number => (s.simTime - s.owner.lastPresentAt) / 3_600_000;
 
+// ---------------------------------------------------------------- physiology
+// The simulation and the developer report share these functions, so the
+// report always explains the numbers the simulation uses.
+
+export interface GrowthBreakdown extends NutritionParts {
+  health: number;
+  comfort: number;
+  enrichment: number;
+  /** How far the fish has outgrown its tank; 0 when it fits. */
+  cramp: number;
+  growFactor: number;
+  /** Growth points lost per day to underfeeding. */
+  shrink: number;
+  /** Growth points gained per day; negative when the fish is shrinking. */
+  ratePerDay: number;
+}
+
+export const growthOf = (s: WorldState, fish: FishState): GrowthBreakdown => {
+  const parts = nutritionParts(fish, s.ledger);
+  const comfort = comfortOf(s);
+  const enrichment = enrichmentOf(s, comfort).total;
+  const cramp = crampFor(fish.growth, tankTier(s).short);
+  const growFactor = clamp01(1 - 2 * cramp);
+  const shrink = 2 * Math.max(0, 0.5 - parts.nutrition);
+  const ratePerDay = parts.nutrition * fish.health * (1 + enrichment) * growFactor - shrink;
+  return { ...parts, health: fish.health, comfort, enrichment, cramp, growFactor, shrink, ratePerDay };
+};
+
+export interface StressBreakdown {
+  base: number;
+  water: number;
+  illness: number;
+  cramp: number;
+  lonely: number;
+  hunger: number;
+  /** The level the slow stress moves towards, with a time constant of six hours. */
+  target: number;
+}
+
+export const stressTargetOf = (s: WorldState, fish: FishState, nutrition: number, cramp: number): StressBreakdown => {
+  const w = s.water;
+  const ill = fish.illness;
+  const base = 0.05;
+  const water =
+    clamp01((w.ammonia - 0.1) / 0.6) * 0.6 + clamp01((w.nitrite - 0.2) / 0.8) * 0.5 + clamp01((w.nitrate - 30) / 50) * 0.4;
+  const illness = 0.3 * (ill.ich + ill.finrot + ill.swimBladder);
+  const crampStress = clamp01(cramp * 1.5) * 0.5;
+  const lonely = clamp01((hoursSinceOwner(s) - 24) / 72) * 0.3 * fish.traits.sociability;
+  const hunger = clamp01(0.6 - nutrition) * 0.5;
+  return {
+    base,
+    water,
+    illness,
+    cramp: crampStress,
+    lonely,
+    hunger,
+    target: clamp01(base + water + illness + crampStress + lonely + hunger),
+  };
+};
+
+/** Dirtiness that drives fin rot, in [0, 1]; fin rot grows above 0.35 and heals below 0.15. */
+export const finrotDirtOf = (s: WorldState): number => {
+  const w = s.water;
+  return clamp01(w.ammonia / 0.8 + w.nitrite / 1.5 + Math.max(0, w.nitrate - 40) / 60 + w.detritus / (tankTier(s).volume * 0.04));
+};
+
+export interface HealthFlow {
+  ammonia: number;
+  nitrite: number;
+  nitrate: number;
+  starvation: number;
+  ich: number;
+  finrot: number;
+  swimBladder: number;
+  cramp: number;
+  /** Total health lost per hour. */
+  damage: number;
+  /** Health regained per hour, which happens only while nothing does damage. */
+  recovery: number;
+  netPerHour: number;
+}
+
+export const healthFlowOf = (s: WorldState, fish: FishState, nutrition: number, cramp: number, stress: number): HealthFlow => {
+  const w = s.water;
+  const ill = fish.illness;
+  const parts = {
+    ammonia: 0.03 * Math.max(0, w.ammonia - 0.25),
+    nitrite: 0.025 * Math.max(0, w.nitrite - 0.5),
+    nitrate: 0.0003 * Math.max(0, w.nitrate - 50),
+    starvation: 0.025 * Math.max(0, 0.45 - nutrition),
+    ich: 0.012 * Math.max(0, ill.ich - 0.3),
+    finrot: 0.01 * Math.max(0, ill.finrot - 0.3),
+    swimBladder: 0.006 * Math.max(0, ill.swimBladder - 0.4),
+    cramp: 0.003 * clamp01(cramp),
+  };
+  const damage =
+    parts.ammonia + parts.nitrite + parts.nitrate + parts.starvation + parts.ich + parts.finrot + parts.swimBladder + parts.cramp;
+  const recovery = damage < 0.001 && nutrition > 0.6 ? 0.012 * (1 - stress * 0.7) : 0;
+  return { ...parts, damage, recovery, netPerHour: recovery - damage };
+};
+
+// ---------------------------------------------------------------- records
+
+const logCare = (s: WorldState, kind: CareKind, amount?: number, detail?: string): void => {
+  const entry: CareEntry = { t: s.simTime, kind };
+  if (amount !== undefined) entry.amount = Math.round(amount * 1000) / 1000;
+  if (detail) entry.detail = detail;
+  s.careLog.push(entry);
+  if (s.careLog.length > CARE_LOG_MAX) s.careLog.splice(0, s.careLog.length - CARE_LOG_MAX);
+};
+
+const r3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+/** Records one reading per simulated hour, keeping the last three days. */
+const sampleHistory = (s: WorldState): void => {
+  const hour = Math.floor(s.simTime / 3_600_000);
+  if (hour === s.historyHour) return;
+  s.historyHour = hour;
+  const w = s.water;
+  const fish = s.fish?.alive ? s.fish : null;
+  const comfort = comfortOf(s);
+  const sample: Sample = {
+    t: s.simTime,
+    ammonia: r3(w.ammonia),
+    nitrite: r3(w.nitrite),
+    nitrate: r3(w.nitrate),
+    algae: r3(w.algae),
+    detritus: r3(w.detritus),
+    foodDropped: r3(s.ledger.foodDropped),
+    foodEaten: r3(s.ledger.foodEaten),
+    foodRotted: r3(s.ledger.foodRotted),
+    growth: fish ? r3(fish.growth) : null,
+    health: fish ? r3(fish.health) : null,
+    stress: fish ? r3(effectiveStress(fish)) : null,
+    nutrition: fish ? r3(nutritionOf(fish, s.ledger)) : null,
+    hunger: fish ? r3(hungerOf(fish, s.ledger)) : null,
+    bond: fish ? r3(fish.bond) : null,
+    enrichment: fish ? r3(enrichmentOf(s, comfort).total) : null,
+    comfort: r3(comfort),
+  };
+  s.history.push(sample);
+  if (s.history.length > HISTORY_HOURS) s.history.splice(0, s.history.length - HISTORY_HOURS);
+};
+
 // ---------------------------------------------------------------- stepping
 
 export const advance = (s: WorldState, dtSec: number, ctx: StepContext): void => {
@@ -283,6 +441,7 @@ const step = (s: WorldState, dt: number, ctx: StepContext): void => {
   stepPlants(s, h);
   stepSnails(s, dt, h);
   stepEgg(s, h);
+  sampleHistory(s);
 };
 
 const rollLedger = (s: WorldState, h: number): void => {
@@ -334,14 +493,16 @@ const runAutoCare = (s: WorldState): void => {
     if (slot > s.ledger.lastAutoFeedSlot) {
       s.ledger.lastAutoFeedSlot = slot;
       recordFeedTime(s);
-      feedDirect(s, mealSize(s.fish.growth));
+      const meal = mealSize(s.fish.growth);
+      logCare(s, 'feed', meal, 'AUTO');
+      feedDirect(s, meal);
     }
   }
   if (auto.waterChangeEveryDays > 0 && hour >= 10 && day - s.ledger.lastAutoWaterDay >= auto.waterChangeEveryDays) {
     s.ledger.lastAutoWaterDay = day;
-    waterChange(s);
-    vacuumGravel(s);
-    wipeGlass(s);
+    waterChange(s, true);
+    vacuumGravel(s, true);
+    wipeGlass(s, true);
   }
 };
 
@@ -364,6 +525,7 @@ const stepPellets = (s: WorldState, dt: number): void => {
     }
     if (s.simTime - p.settledAt > PELLET_ROT_MS) {
       s.water.detritus += p.value;
+      s.ledger.foodRotted += p.value;
       continue;
     }
     keep.push(p);
@@ -380,7 +542,6 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
     return 0;
   }
   const w = s.water;
-  const tier = tankTier(s);
 
   // Digestion.
   const digest = fish.stomach * (1 - Math.exp(-h / 4));
@@ -392,28 +553,15 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   const waste = digest * 2 + massFor(fish.growth) * 0.08 * h;
 
   // Growth.
-  const nutrition = nutritionOf(fish, s.ledger);
-  const comfort = comfortOf(s);
-  const enrichment = enrichmentOf(s, comfort).total;
-  const cramp = crampFor(fish.growth, tier.short);
-  const growFactor = clamp01(1 - 2 * cramp);
-  const rate = nutrition * fish.health * (1 + enrichment) * growFactor - 2 * Math.max(0, 0.5 - nutrition);
-  fish.growth = Math.max(0, fish.growth + (rate * h) / 24);
+  const g = growthOf(s, fish);
+  const { nutrition, comfort, cramp } = g;
+  fish.growth = Math.max(0, fish.growth + (g.ratePerDay * h) / 24);
   fish.mind += (mindRateOf(s.ledger) * h) / 24;
 
   // Stress moves slowly towards a target; acute stress from taps fades fast.
   const sinceOwner = hoursSinceOwner(s);
-  const waterStress =
-    clamp01((w.ammonia - 0.1) / 0.6) * 0.6 + clamp01((w.nitrite - 0.2) / 0.8) * 0.5 + clamp01((w.nitrate - 30) / 50) * 0.4;
   const ill = fish.illness;
-  const target = clamp01(
-    0.05 +
-      waterStress +
-      0.3 * (ill.ich + ill.finrot + ill.swimBladder) +
-      clamp01(cramp * 1.5) * 0.5 +
-      clamp01((sinceOwner - 24) / 72) * 0.3 * fish.traits.sociability +
-      clamp01(0.6 - nutrition) * 0.5,
-  );
+  const target = stressTargetOf(s, fish, nutrition, cramp).target;
   fish.stress += (target - fish.stress) * approach(h, 6);
   fish.acuteStress *= Math.exp(-h / 0.5);
   const eff = effectiveStress(fish);
@@ -422,25 +570,14 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   const illBefore = ill.ich > 0.3 || ill.finrot > 0.3 || ill.swimBladder > 0.3;
   if (eff > 0.55) ill.ich = clamp01(ill.ich + h * 0.02 * (eff - 0.55));
   else ill.ich = clamp01(ill.ich - h * 0.008 * (1 - eff));
-  const dirt = clamp01(
-    w.ammonia / 0.8 + w.nitrite / 1.5 + Math.max(0, w.nitrate - 40) / 60 + w.detritus / (tier.volume * 0.04),
-  );
+  const dirt = finrotDirtOf(s);
   if (dirt > 0.35) ill.finrot = clamp01(ill.finrot + h * 0.015 * (dirt - 0.35));
   else ill.finrot = clamp01(ill.finrot - h * 0.006);
   if (fish.stomach < capacity(fish.growth) * 0.25) ill.swimBladder = clamp01(ill.swimBladder - h * 0.01);
 
   // Health.
-  const damage =
-    0.03 * Math.max(0, w.ammonia - 0.25) +
-    0.025 * Math.max(0, w.nitrite - 0.5) +
-    0.0003 * Math.max(0, w.nitrate - 50) +
-    0.025 * Math.max(0, 0.45 - nutrition) +
-    0.012 * Math.max(0, ill.ich - 0.3) +
-    0.01 * Math.max(0, ill.finrot - 0.3) +
-    0.006 * Math.max(0, ill.swimBladder - 0.4) +
-    0.003 * clamp01(cramp);
-  const recover = damage < 0.001 && nutrition > 0.6 ? 0.012 * (1 - eff * 0.7) : 0;
-  fish.health = clamp01(fish.health + (recover - damage) * h);
+  const flow = healthFlowOf(s, fish, nutrition, cramp, eff);
+  fish.health = clamp01(fish.health + flow.netPerHour * h);
 
   // Bond.
   if (ctx.ownerPresent) fish.bond = clamp01(fish.bond + 0.03 * h * (1 - fish.bond));
@@ -704,6 +841,8 @@ export const dropFood = (s: WorldState, fx: number): string | null => {
   }
   recordFeedTime(s);
   s.ledger.feedFx = s.ledger.feedFx * 0.7 + clamp(fx, 0, 1) * 0.3;
+  s.ledger.foodDropped += value * count;
+  logCare(s, 'feed', value * count);
   if (s.fish?.alive) {
     const hungry = s.fish.stomach < capacity(s.fish.growth) * 0.55;
     const spaced = s.simTime - s.ledger.lastMealReward > 3 * 3_600_000;
@@ -726,11 +865,12 @@ export const eatPellet = (s: WorldState, id: number): boolean => {
   if (fish.stomach >= eatingLimit(fish)) return false;
   const pellet = s.pellets[i];
   s.pellets.splice(i, 1);
-  eat(fish, pellet.value);
+  eat(s, fish, pellet.value);
   return true;
 };
 
-const eat = (fish: FishState, amount: number): void => {
+const eat = (s: WorldState, fish: FishState, amount: number): void => {
+  s.ledger.foodEaten += amount;
   const cap = capacity(fish.growth);
   const before = fish.stomach;
   fish.stomach += amount;
@@ -741,12 +881,15 @@ const eat = (fish: FishState, amount: number): void => {
 
 /** Food that reaches the stomach directly; used by automatic care and tests. */
 export const feedDirect = (s: WorldState, amount: number): void => {
-  if (s.fish?.alive) eat(s.fish, amount);
+  if (!s.fish?.alive) return;
+  s.ledger.foodDropped += amount;
+  eat(s, s.fish, amount);
 };
 
 export const wantsFood = (s: WorldState): boolean => !!s.fish?.alive && s.fish.stomach < eatingLimit(s.fish);
 
-export const waterChange = (s: WorldState): string => {
+export const waterChange = (s: WorldState, auto = false): string => {
+  logCare(s, 'water', undefined, auto ? 'AUTO' : undefined);
   const w = s.water;
   const dirty = w.nitrate > 15 || w.ammonia > 0.25 || w.nitrite > 0.4;
   w.ammonia *= 0.7;
@@ -762,7 +905,8 @@ export const waterChange = (s: WorldState): string => {
   return 'CHANGED 30% OF THE WATER.';
 };
 
-export const vacuumGravel = (s: WorldState): string => {
+export const vacuumGravel = (s: WorldState, auto = false): string => {
+  logCare(s, 'vacuum', undefined, auto ? 'AUTO' : undefined);
   const w = s.water;
   const settled = s.pellets.filter((p) => p.settledAt !== null);
   const removed = settled.reduce((a, p) => a + p.value, 0);
@@ -776,7 +920,8 @@ export const vacuumGravel = (s: WorldState): string => {
   return 'VACUUMED THE GRAVEL.';
 };
 
-export const wipeGlass = (s: WorldState): string => {
+export const wipeGlass = (s: WorldState, auto = false): string => {
+  logCare(s, 'wipe', undefined, auto ? 'AUTO' : undefined);
   const worth = s.water.algae > 0.15;
   s.water.algae = Math.max(0.01, s.water.algae * 0.35);
   if (worth) {
@@ -792,6 +937,7 @@ export const trimPlant = (s: WorldState, id: number): string | null => {
   if (p.growth <= 0.65) return 'THAT PLANT IS SHORT ALREADY.';
   const cut = p.growth - 0.65;
   p.growth = 0.65;
+  logCare(s, 'trim', cut, p.species.toUpperCase());
   s.water.detritus += cut * 0.3;
   if (cut > 0.35) {
     s.pearls += 1;
@@ -808,6 +954,12 @@ export const priceOf = (s: WorldState, id: ShopId): number | null => {
 };
 
 export const buy = (s: WorldState, id: ShopId, fx = 0.5): { ok: boolean; text: string } => {
+  const result = buyItem(s, id, fx);
+  if (result.ok) logCare(s, 'buy', priceOf(s, id) ?? undefined, id.toUpperCase());
+  return result;
+};
+
+const buyItem = (s: WorldState, id: ShopId, fx: number): { ok: boolean; text: string } => {
   const price = priceOf(s, id);
   if (price === null) return { ok: false, text: 'NOT AVAILABLE.' };
   if (s.pearls < price) return { ok: false, text: `YOU NEED ${price} PEARLS.` };
@@ -863,6 +1015,7 @@ export const recordGame = (s: WorldState, score: number): number => {
   L.gamesToday += 1;
   s.pearls += pearls;
   addToChannel(s, 'play', 1);
+  logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
 };
@@ -880,6 +1033,7 @@ export const reportFishPosition = (s: WorldState, fx: number): void => {
 export const nameFish = (s: WorldState, name: string): void => {
   if (!s.fish) return;
   s.fish.name = name.trim().slice(0, 12);
+  logCare(s, 'name', undefined, s.fish.name.toUpperCase());
   emit(s, 'info', `YOU NAMED YOUR FISH ${s.fish.name.toUpperCase()}.`);
 };
 

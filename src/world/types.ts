@@ -150,6 +150,42 @@ export interface Ledger {
   lastMealReward: number;
   lastAutoFeedSlot: number;
   lastAutoWaterDay: number;
+  /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */
+  foodDropped: number;
+  foodEaten: number;
+  foodRotted: number;
+}
+
+/** Something the owner did to care for the tank. */
+export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name';
+
+export interface CareEntry {
+  t: number;
+  kind: CareKind;
+  /** Food units for feeding, the score for a game, the item for a purchase. */
+  amount?: number;
+  detail?: string;
+}
+
+/** An hourly reading of the tank, kept for trends. Fish fields are null while there is no living fish. */
+export interface Sample {
+  t: number;
+  ammonia: number;
+  nitrite: number;
+  nitrate: number;
+  algae: number;
+  detritus: number;
+  foodDropped: number;
+  foodEaten: number;
+  foodRotted: number;
+  growth: number | null;
+  health: number | null;
+  stress: number | null;
+  nutrition: number | null;
+  hunger: number | null;
+  bond: number | null;
+  enrichment: number | null;
+  comfort: number;
 }
 
 export interface WorldEvent {
@@ -186,6 +222,12 @@ export interface WorldState {
   eventSeq: number;
   generation: number;
   warnings: { ammonia: boolean; nitrite: boolean; nitrate: boolean; algae: boolean };
+  /** The owner's most recent care actions, newest last. */
+  careLog: CareEntry[];
+  /** Hourly readings, newest last, covering the last three days. */
+  history: Sample[];
+  /** Hour index of the last sample. */
+  historyHour: number;
   debug: { enrichmentOverride: number | null; autoCare: AutoCare | null };
 }
 

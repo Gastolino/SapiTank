@@ -51,13 +51,25 @@ export const feedingRegularity = (ledger: Ledger): number => {
   return clamp01(covered / total);
 };
 
-/** Nutrition in [0, 1]: the share of the day's need that was digested, times a regularity factor. */
-export const nutritionOf = (fish: FishState, ledger: Ledger): number => {
+export interface NutritionParts {
+  /** Share of the recent need that was digested, in [0, 1]. */
+  share: number;
+  /** How concentrated feeding times are, in [0, 1]. */
+  regularity: number;
+  /** Multiplier from regularity, in [0.8, 1]. */
+  regularityFactor: number;
+  nutrition: number;
+}
+
+export const nutritionParts = (fish: FishState, ledger: Ledger): NutritionParts => {
   const share = clamp01(fish.digestedRolling / (Math.max(fish.needRolling, 1e-6) * 0.9));
-  const r = feedingRegularity(ledger);
-  const regularityFactor = 0.8 + 0.2 * clamp01((r - 0.35) / 0.55);
-  return share * regularityFactor;
+  const regularity = feedingRegularity(ledger);
+  const regularityFactor = 0.8 + 0.2 * clamp01((regularity - 0.35) / 0.55);
+  return { share, regularity, regularityFactor, nutrition: share * regularityFactor };
 };
+
+/** Nutrition in [0, 1]: the share of the day's need that was digested, times a regularity factor. */
+export const nutritionOf = (fish: FishState, ledger: Ledger): number => nutritionParts(fish, ledger).nutrition;
 
 export const hungerOf = (fish: FishState, ledger: Ledger): number => {
   const fill = clamp01(fish.stomach / capacity(fish.growth));
