@@ -123,6 +123,8 @@ export interface HudContext {
     why: string;
     pending: { page: WishKind | null } | null;
     want: WishKind | null;
+    /** Claude cannot answer until a rest ends: the want's mark stays where it is, dormant, and the "?" button does not blink. */
+    resting: boolean;
     full: boolean;
   };
 }
@@ -175,6 +177,15 @@ export class Hud {
   /** The panel open now, and whether asking showed when it opened: a panel opened before asking showed keeps its pages until reopened. */
   private livePanel: PanelId = 'none';
   private openedLive = false;
+  /**
+   * Whether the "?" has had a place in the toolbar, and in the food strip, on
+   * this page: once it has, the place is kept, blank when the "?" goes, so no
+   * other button moves when asking turns off or the last wished thing is forgotten.
+   */
+  private wishSlot = false;
+  private wishChip = false;
+  /** The body of the compact developer report, where a toast that fits nowhere else goes; null otherwise. */
+  private panelBody: { top: number; bottom: number } | null = null;
   toasts: { text: string; until: number }[] = [];
   result: (GameResult & { pearls: number }) | null = null;
   away: { seconds: number; events: string[] } | null = null;
@@ -272,7 +283,8 @@ export class Hud {
     const m = c.mind;
     const cells: Cell[] = [];
     const ask = () => this.onCommand({ kind: 'ask-wish', page: kind });
-    if (m.want === kind && m.canAsk && !m.pending && !m.full) cells.push({ mark: kind, locked: false, onClick: ask, label: `want:${kind}` });
+    // During a rest the mark stays, dotted, and a tap on it says when Claude can answer again.
+    if (m.want === kind && m.canAsk && !m.pending && !m.full) cells.push({ mark: kind, locked: m.resting, onClick: ask, label: `want:${kind}` });
     if (m.pending && (m.pending.page ?? 'thing') === kind) cells.push({ thinking: true, locked: false });
     const items = c.world.wishes.filter((w) => w.kind === kind).sort((a, b) => (b.lastUsed ?? b.t) - (a.lastUsed ?? a.t));
     for (const w of items) cells.push({ sprite: w.sprite, frame2: w.frame2, locked: false, onClick: () => this.useWish(w, c.world), label: `wish:${w.name}` });
@@ -340,6 +352,7 @@ export class Hud {
     this.hits = [];
     this.bannerBottom = null;
     this.panelTop = null;
+    this.panelBody = null;
     r.clear();
     if (this.feedMode && this.time > this.feedModeUntil) this.feedMode = false;
     // The "?" tab closes when it has nothing left to show and its button has gone: asking went off, and nothing is wished.
@@ -351,6 +364,8 @@ export class Hud {
       this.livePanel = this.panel;
       this.openedLive = c.mind.live;
     }
+    // A "?" tab opened before asking showed lights once what it kept has nothing left to act on, or the fish wants something.
+    if (this.panel === 'wish' && !this.openedLive && c.mind.live && (!c.world.wishes.length || c.mind.want)) this.openedLive = true;
     this.drawTop(r, c);
     if (c.game) this.drawGameBar(r, c.game, c);
     else this.drawToolbar(r, c);
@@ -449,9 +464,11 @@ export class Hud {
       { icon: 'kit', label: 'KIT', active: this.panel === 'kit', fn: () => this.toggle('kit') },
     ];
     // The "?" tab shows where Claude can answer, and elsewhere only while the fish has wished things to keep or forget.
-    // While the page finds out, its place is kept blank, so the other buttons stay put when it lights.
-    if (c.mind.live || c.world.wishes.length) items.push({ icon: 'wish', label: '?', active: this.panel === 'wish', fn: () => this.toggle('wish'), iconOnly: true });
-    else if (c.mind.waiting) items.push({ icon: 'wish', label: '?', active: false, fn: () => undefined, iconOnly: true, blank: true });
+    // While the page finds out, and after the "?" has gone, its place is kept blank, so the other buttons stay put.
+    const wishTab = c.mind.live || c.world.wishes.length > 0;
+    if (wishTab || c.mind.waiting) this.wishSlot = true;
+    if (wishTab) items.push({ icon: 'wish', label: '?', active: this.panel === 'wish', fn: () => this.toggle('wish'), iconOnly: true });
+    else if (this.wishSlot) items.push({ icon: 'wish', label: '?', active: false, fn: () => undefined, iconOnly: true, blank: true });
     const bh = 22;
     const gap = 2;
     const roomy = items.length * 22 + (items.length - 1) * gap + 4 <= r.w;
@@ -482,8 +499,8 @@ export class Hud {
             drawIcon(r, it.icon, bx + Math.floor((bw - sz.w) / 2), by + 3, fg);
             drawText(r, it.label, bx + Math.floor((bw - textWidth(it.label)) / 2), by + 14, fg);
           }
-          // A dot on "?": steady while the fish thinks an offer over, blinking while it wants something.
-          if (it.iconOnly && (c.mind.pending || (c.mind.want && Math.floor(this.time * 2) % 2 === 0))) r.fillRect(bx + bw - 5, by + 2, 3, 3, fg);
+          // A dot on "?": steady while the fish thinks an offer over, blinking while it wants something and Claude can answer.
+          if (it.iconOnly && (c.mind.pending || (c.mind.want && !c.mind.resting && Math.floor(this.time * 2) % 2 === 0))) r.fillRect(bx + bw - 5, by + 2, 3, 3, fg);
         },
         false,
         it.label,
@@ -511,9 +528,12 @@ export class Hud {
       { look: null, label: 'chip:flakes' },
       ...foods.map((w) => ({ look: w.id, sprite: w.sprite, label: `chip:${w.name}` })),
     ];
-    // The "?" chip opens the FEED "?" page, which shows where asking does or the fish has wished foods.
-    if (c.mind.live || foods.length) chips.push({ look: null, label: 'chip:?', page: true });
-    else if (c.mind.waiting) chips.push({ look: null, label: 'chip:?', page: true, blank: true });
+    // The "?" chip opens the FEED "?" page, which shows where asking does or the fish has wished foods;
+    // like the toolbar's "?", its place is kept once it has had one.
+    const feedPage = c.mind.live || foods.length > 0;
+    if (feedPage || c.mind.waiting) this.wishChip = true;
+    if (feedPage) chips.push({ look: null, label: 'chip:?', page: true });
+    else if (this.wishChip) chips.push({ look: null, label: 'chip:?', page: true, blank: true });
     const S = 13;
     const G = 2;
     const stripW = chips.length * S + (chips.length - 1) * G;
@@ -648,26 +668,35 @@ export class Hud {
       // shows there only where it fits, and the rest wait until the panel closes, so nothing the owner uses is hidden.
       const top = this.panelTop ?? c.safeTop + 21;
       const step = CHAR_H + 3;
-      const block = (lines: string[], from: number): number => {
+      // A toast drawn over controls takes the press meant for what it hides: a tap on it puts it away.
+      const block = (toast: { text: string; until: number }, lines: string[], from: number): number => {
         let y = from;
+        const w = Math.max(...lines.map((l) => textWidth(l))) + 4;
         for (const line of lines) {
           const x = Math.floor((r.w - textWidth(line)) / 2);
           r.fillRect(x - 2, y - 2, textWidth(line) + 4, step, INK);
           drawText(r, line, x, y, PAPER);
           y += step;
         }
+        this.hit(Math.floor((r.w - w) / 2), from - 2, w, y - from, () => (this.toasts = this.toasts.filter((t) => t !== toast)));
         return y + 1;
       };
       let y = c.safeTop + 3;
       for (let i = this.toasts.length - 1; i >= 0; i--) {
-        const lines = wrap(this.toasts[i].text, r.w - 12);
+        const toast = this.toasts[i];
+        const lines = wrap(toast.text, r.w - 12);
         if (y + lines.length * step - 2 > top) {
           // The newest toast, too long for the room above a tall panel, sits over the toolbar instead, so the
-          // panel's title and CLOSE stay in view; older ones wait until the panel closes.
-          if (i === this.toasts.length - 1) block(lines, r.h - c.safeBottom - 1 - lines.length * step);
+          // panel's title and CLOSE stay in view; over the compact report, which covers the toolbar, it sits in
+          // the middle of the report's body, clear of its head and MORE. Older ones wait until the panel closes.
+          if (i === this.toasts.length - 1) {
+            const body = this.panelBody;
+            const at = body ? Math.max(body.top + 2, Math.floor((body.top + body.bottom - lines.length * step) / 2)) : r.h - c.safeBottom - 1 - lines.length * step;
+            block(toast, lines, at);
+          }
           break;
         }
-        y = block(lines, y);
+        y = block(toast, lines, y);
       }
       return;
     }
@@ -1236,6 +1265,7 @@ export class Hud {
     let y = py + head;
     const x = px + 5;
     const limit = py + height - 3 - (pages.length > 1 ? footer + 1 : 0);
+    if (compact) this.panelBody = { top: py + head, bottom: limit };
     for (const b of shown) {
       if (y + b.h > limit) {
         // Only a chart taller than the whole window can fail to fit its own page.

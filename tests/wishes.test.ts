@@ -23,8 +23,10 @@ import {
   judge,
   knownAnswer,
   nameFor,
+  offerKey,
   offerName,
   priceFor,
+  recordNoJudgement,
   recordWish,
   validOpening,
   wantOffer,
@@ -267,6 +269,113 @@ describe('the fish decides, with numbers that stay on the page', () => {
     }
     expect(refused).toBeGreaterThan(20);
     expect(taken / refused).toBeGreaterThan(0.6);
+  });
+
+  it('lets a no cover only the same thing: a DOG says nothing about a HOT DOG, nor a declined BOMB about a BATH BOMB', () => {
+    const ornament = { kind: 'decor', sprite: ['.##.', '####', '#..#'] };
+    const pairs: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+      ['a dog', { ...ornament, name: 'DOG', base: 'DOG' }, 'a hot dog', { name: 'HOT DOG', base: 'HOT DOG' }],
+      ['a cake', { name: 'CAKE', base: 'CAKE' }, 'a fish cake', { name: 'FISH CAKE', base: 'FISH CAKE' }],
+      ['a ball', { kind: 'game', name: 'BALL', base: 'BALL' }, 'an 8 ball', { kind: 'game', name: '8 BALL', base: '8 BALL' }],
+    ];
+    for (const [first, j1, second, j2] of pairs) {
+      let checked = 0;
+      for (let seed = 1; seed < 400 && checked < 8; seed++) {
+        const s = open(seed);
+        if (recordWish(s, first, judged({ appeal: 1, ...j1 }), 'claude').answer !== 'no') continue;
+        checked++;
+        // The page asks again, and the fish answers as it would have without the first no.
+        expect(knownAnswer(s, second)).toBeNull();
+        const alone = open(seed);
+        expect(recordWish(s, second, judged({ appeal: 2, ...j2 }), 'claude').answer).toBe(recordWish(alone, second, judged({ appeal: 2, ...j2 }), 'claude').answer);
+      }
+      expect(checked).toBe(8);
+    }
+    const s = open();
+    recordNoJudgement(s, 'a bomb', 'claude', true);
+    expect(knownAnswer(s, 'a bomb')?.answer).toBe('no');
+    expect(knownAnswer(s, 'a bath bomb')).toBeNull();
+    expect(knownAnswer(s, 'a water gun')).toBeNull();
+  });
+
+  it('keeps a vague no through framing and a tail, and keeps vague offers with different tails apart', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 400 && checked < 5; seed++) {
+      const s = open(seed);
+      if (recordWish(s, 'something sweet', judged({ appeal: 1, name: 'CANDY' }), 'claude').answer !== 'no') continue;
+      checked++;
+      for (const words of ['something sweet please', 'something sweet to eat', 'how about something sweet', 'Something sweet?']) expect(knownAnswer(s, words)?.answer).toBe('no');
+      expect(knownAnswer(s, 'something salty')).toBeNull();
+      expect(knownAnswer(s, 'a treat')).toBeNull();
+    }
+    expect(checked).toBe(5);
+    expect(offerKey('something to eat')).not.toBe(offerKey('something to play with'));
+    expect(offerKey('something sweet to eat')).toBe(offerKey('something sweet'));
+  });
+
+  it('keeps numbers that belong to a name, and drops those that count the thing', () => {
+    expect(offerName('an 8 ball')).toBe('8 BALL');
+    expect(offerName('a 7 up')).toBe('7 UP');
+    expect(offerName('the one ring')).toBe('ONE RING');
+    expect(offerName('a 4 leaf clover')).toBe('4 LEAF CLOVER');
+    expect(offerName('two hot dogs')).toBe('HOT DOGS');
+    expect(offerName('3 big worms')).toBe('BIG WORMS');
+    expect(nameFor('an eight ball', 'EIGHT BALL', 'game')).toBe('EIGHT BALL');
+    expect(nameFor('two hot dogs', 'TWO HOT DOGS', 'food')).toBe('HOT DOGS');
+    expect(offerKey('an 8 ball')).not.toBe(offerKey('a ball'));
+    expect(offerKey('two hot dogs')).toBe(offerKey('a hot dog'));
+    const j = judge(judged({ kind: 'game', name: '8 BALL', base: '8 BALL' }), 'an 8 ball');
+    expect(j.ok && j.j.ident).toBe('8 BALL');
+  });
+
+  it('treats a plural as its singular when comparing: COOKIES, BERRIES, BOXES, GLASSES', () => {
+    for (const [a, b] of [
+      ['a cookie', 'cookies'],
+      ['a berry', 'some berries'],
+      ['a box', 'two boxes'],
+      ['a glass', 'glasses'],
+      ['a horse', 'horses'],
+      ['a toy', 'toys'],
+    ])
+      expect(offerKey(b)).toBe(offerKey(a));
+    expect(offerKey('a glass')).not.toBe(offerKey('a gla'));
+  });
+
+  it('gives words the font cannot draw a key of their own, so a no to one is not a no to all of them', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 400 && checked < 5; seed++) {
+      const s = open(seed);
+      if (recordWish(s, '寿司', judged({ appeal: 1, name: 'SUSHI' }), 'claude').answer !== 'no') continue;
+      checked++;
+      // The same words again are answered without a question, and other words get their own roll.
+      expect(knownAnswer(s, '寿司')?.answer).toBe('no');
+      expect(knownAnswer(s, 'ラーメン')).toBeNull();
+      // The no is to that food, not to every treat.
+      expect(wantOffer(s, 'food')).toBe('a treat');
+      const alone = open(seed);
+      expect(recordWish(s, 'ラーメン', judged({ appeal: 2, name: 'RAMEN' }), 'claude').answer).toBe(recordWish(alone, 'ラーメン', judged({ appeal: 2, name: 'RAMEN' }), 'claude').answer);
+    }
+    expect(checked).toBe(5);
+    const t = open();
+    recordNoJudgement(t, '🌭', 'claude', true);
+    expect(knownAnswer(t, '🌭')?.answer).toBe('no');
+    expect(knownAnswer(t, '🍕')).toBeNull();
+  });
+
+  it('keeps two things named only by their kind apart when the mind says they differ', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 400 && checked < 5; seed++) {
+      const s = open(seed);
+      s.fish!.traits.greed = 1;
+      if (recordWish(s, 'something sweet', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
+      checked++;
+      expect(s.wishes[0].name).toBe('TREAT');
+      expect(knownAnswer(s, 'something salty')).toBeNull();
+      expect(recordWish(s, 'something salty', judged({ appeal: 3, name: 'PRETZEL', base: 'PRETZEL' }), 'claude').answer).not.toBe('has');
+      // The same thing under its kind's name is still the same thing.
+      expect(recordWish(s, 'something sugary', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer).toBe('has');
+    }
+    expect(checked).toBe(5);
   });
 
   it('wants more of what suits it, and less when it has said yes a lot today', () => {

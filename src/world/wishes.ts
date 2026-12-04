@@ -51,6 +51,8 @@ export interface Judgement {
   name: string;
   /** What the thing is, for comparing it with other offers whatever their words; never shown. */
   ident?: string;
+  /** The identity is the mind's plain word for the thing, so only the same word is the same thing. */
+  based?: boolean;
   sprite: string[];
   frame2?: string[];
 }
@@ -212,11 +214,12 @@ const FRAMING = [
   /^(?:here\s+is|heres|i\s+(?:have|got|brought|made)(?:\s+you)?)\s+/,
   /^(?:want|fancy|try|have|take)\s+/,
 ];
-const DETERMINER =
-  /^(?:a|an|the|some|this|that|these|those|your|my|our|another|one|two|three|four|five|six|seven|eight|nine|ten|\d+|few|several|many|lots\s+of|lot\s+of|plenty\s+of)\s+/;
-/** Words in front of a name that do not change what the thing is: articles, numbers and amounts. */
-const LEAD = new Set(['A', 'AN', 'THE', 'SOME', 'THIS', 'THAT', 'THESE', 'THOSE', 'YOUR', 'MY', 'OUR', 'ANOTHER', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'FEW', 'SEVERAL', 'MANY', 'LOTS', 'LOT', 'PLENTY', 'OF']);
+/** Words in front of a name that never change what the thing is: articles, and amounts such as LOTS OF. */
+const ARTICLE = new Set(['A', 'AN', 'THE', 'SOME', 'THIS', 'THAT', 'THESE', 'THOSE', 'YOUR', 'MY', 'OUR', 'ANOTHER', 'LOTS', 'LOT', 'PLENTY', 'OF']);
+/** Numbers, which count the thing in front of a plural (TWO HOT DOGS) and belong to its name in front of a singular (8 BALL, 7 UP). */
+const COUNT = new Set(['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'FEW', 'SEVERAL', 'MANY']);
 const TAIL = /\s+(?:as|for|to|with|that|which|so|because|please|from|if|when|in|on|at|into)\b.*$/;
+const POLITE = /\s+(?:please|pls|plz|thanks|thank\s+you)$/;
 const VAGUE = new Set(['SOMETHING', 'ANYTHING', 'THING', 'STUFF', 'IT', 'THIS', 'THAT']);
 
 const plain = (s: string): string =>
@@ -229,34 +232,64 @@ const plain = (s: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/** The thing an offer names, in the owner's own words: "would you like a hot dog?" names HOT DOG. */
-export const offerName = (offer: string): string | null => {
-  let t = plain(offer);
-  for (const f of FRAMING) t = t.replace(f, '');
-  for (let i = 0; i < 3; i++) t = t.replace(DETERMINER, '');
-  t = t.replace(TAIL, '');
-  const name = cleanName(t.split(' ').filter(Boolean).slice(0, 3).join(' '));
-  // "Something nice" names nothing: the kind of thing will name it.
-  return name && !VAGUE.has(name.split(' ')[0]) && !LEAD.has(name.split(' ')[0]) ? name : null;
-};
+const isCount = (w: string): boolean => COUNT.has(w) || /^\d+$/.test(w);
+const isPlural = (w: string): boolean => w.length > 3 && w.endsWith('S') && !/(?:SS|US)$/.test(w);
 
-const stem = (w: string): string => (w.length > 3 ? w.replace(/(?:es|s)$/i, '') : w);
-
-/** The words of a name without the articles and numbers in front: THE HOT DOG is HOT DOG. */
-const bare = (name: string): string[] => {
-  const words = name.split(' ').filter(Boolean);
+/** The words of a name without what stands in front of the thing: THE HOT DOG is HOT DOG and TWO HOT DOGS is HOT DOGS, while 8 BALL stays 8 BALL. */
+const bare = (words: string[]): string[] => {
+  const counted = isPlural(words[words.length - 1] ?? '');
   let i = 0;
-  while (i < words.length - 1 && (LEAD.has(words[i]) || /^\d+$/.test(words[i]))) i++;
+  while (i < words.length - 1 && (ARTICLE.has(words[i]) || (counted && isCount(words[i])))) i++;
   return words.slice(i);
 };
 
-/** A name as names are compared: no articles or numbers in front, and each word without its plural. */
-const core = (name: string): string => bare(plain(name).toUpperCase()).map(stem).join(' ').slice(0, 40);
+/**
+ * The owner's words for the thing, in capitals, without the question around
+ * it, a tail or what stands in front: "how about two hot dogs for you?" is
+ * HOT DOGS. Where nothing but a vague word is left, the tail is the thing:
+ * SOMETHING TO EAT.
+ */
+const offerWords = (offer: string): string[] => {
+  let t = plain(offer).replace(POLITE, '');
+  for (const f of FRAMING) t = t.replace(f, '');
+  const words = bare(t.replace(TAIL, '').toUpperCase().split(' ').filter(Boolean));
+  return words.every((w) => VAGUE.has(w) || ARTICLE.has(w) || isCount(w)) ? bare(t.toUpperCase().split(' ').filter(Boolean)) : words;
+};
+
+/** The thing an offer names, in the owner's own words: "would you like a hot dog?" names HOT DOG. */
+export const offerName = (offer: string): string | null => {
+  const name = cleanName(offerWords(offer).slice(0, 3).join(' '));
+  if (!name) return null;
+  const words = name.split(' ');
+  // "Something nice" names nothing: the kind of thing will name it.
+  return VAGUE.has(words[0]) || ARTICLE.has(words[0]) || words.every(isCount) ? null : name;
+};
+
+/** A word as words are compared, never shown: singular and plural alike, so COOKIES is COOKIE, BERRIES is BERRY and BOXES is BOX. */
+const stem = (w: string): string => {
+  let t = w;
+  if (isPlural(t)) t = t.slice(0, -1);
+  if (t.length > 2 && t.endsWith('E')) t = t.slice(0, -1);
+  if (t.length > 2 && t.endsWith('Y')) t = `${t.slice(0, -1)}I`;
+  return t;
+};
+
+/** A name as names are compared, never shown: nothing in front of the thing, and each word singular. */
+const core = (name: string): string => bare(plain(name).toUpperCase().split(' ').filter(Boolean)).map(stem).join(' ').slice(0, 40);
+
+/** Words the font cannot draw, such as another script or an emoji, keep a key of their own: themselves, normalised. */
+const rawKey = (s: string): string =>
+  s
+    .normalize('NFKC')
+    .toUpperCase()
+    .replace(/[\s\p{P}]+/gu, ' ')
+    .trim()
+    .slice(0, 40);
 
 /** Whether two keys name the same thing, spaces aside, so HOTDOG is HOT DOG. */
 const sameKey = (a: string, b: string): boolean => !!a && a.replace(/ /g, '') === b.replace(/ /g, '');
 
-/** Whether a no to one thing covers another: the same thing, or the same thing with words in front, as BIG HOT DOG after HOT DOG. */
+/** Whether a no to one thing covers another of its kind: the same thing, or the same thing with words in front, as BIG HOT DOG after HOT DOG. */
 const covers = (no: string, k: string): boolean => {
   const words = k.split(' ');
   for (let i = 0; i < words.length; i++) if (sameKey(no, words.slice(i).join(' '))) return true;
@@ -266,10 +299,13 @@ const covers = (no: string, k: string): boolean => {
 /** What a judged or wished thing is, for comparing it with other offers. */
 const identOf = (j: { name: string; ident?: string }): string => j.ident || core(j.name);
 
-/** The key two offers share when they ask for the same thing. */
-export const offerKey = (offer: string): string => core(offerName(offer) ?? plain(offer).toUpperCase());
+/** The key two offers share when they ask for the same thing, in the owner's words. */
+export const offerKey = (offer: string): string => core(offerWords(offer).join(' ')) || rawKey(offer);
 
 const FALLBACK: Record<WishKind, string> = { food: 'TREAT', decor: 'ORNAMENT', game: 'TOY', thing: 'THING' };
+
+/** A name that only says what kind of thing it is, given where the owner's words named nothing. */
+const generic = (w: { name: string; kind: WishKind }): boolean => w.name === FALLBACK[w.kind] || (w.kind === 'decor' && w.name === 'HOME');
 
 /**
  * The name a wished thing goes by. A mind may pick the words, but only words
@@ -280,8 +316,8 @@ export const nameFor = (offer: string, proposed: unknown, kind: WishKind, home =
   const p = cleanName(proposed);
   if (p) {
     // THE HOT DOG is named HOT DOG, so no message reads THE THE HOT DOG.
-    const words = bare(p);
-    if (words.length <= 3 && words.every((w) => offered.has(stem(w))) && !VAGUE.has(words[0]) && !LEAD.has(words[0])) return words.join(' ');
+    const words = bare(p.split(' '));
+    if (words.length <= 3 && words.every((w) => offered.has(stem(w))) && !VAGUE.has(words[0]) && !ARTICLE.has(words[0])) return words.join(' ');
   }
   return offerName(offer) ?? (home ? 'HOME' : FALLBACK[kind]);
 };
@@ -304,14 +340,16 @@ export const judge = (raw: unknown, offer: string): Judged => {
   // The mind's plain word for the thing tells offers of it apart from their wording: "a hotdog",
   // "two big hot dogs" and "a frankfurter" are all a HOT DOG. It is compared, never shown. Without
   // one, the name stands for the thing, or the owner's own words where the name fell back to the
-  // kind of thing, so that "something sweet" and "a treat" stay two things.
+  // kind of thing, so that "something sweet" and "a treat" stay two things; words the font cannot
+  // draw stand for themselves.
   const base = cleanName(o.base);
-  const useBase = !!base && !VAGUE.has(bare(base)[0]) && !LEAD.has(bare(base)[0]);
+  const baseWords = base ? bare(base.split(' ')) : [];
+  const based = baseWords.length > 0 && !VAGUE.has(baseWords[0]) && !ARTICLE.has(baseWords[0]);
   const fellBack = offerName(offer) === null && name === (home ? 'HOME' : FALLBACK[kind]);
-  const ident = core(useBase ? base! : fellBack ? plain(offer).toUpperCase() : name) || core(name);
+  const ident = core(based ? base! : fellBack ? offerWords(offer).join(' ') : name) || rawKey(offer) || core(name);
   return {
     ok: true,
-    j: { kind, appeal, name, ident, sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
+    j: { kind, appeal, name, ident, ...(based ? { based: true } : {}), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
   };
 };
 
@@ -328,6 +366,9 @@ const hash01 = (s: string): number => {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return (h >>> 0) / 4294967296;
 };
+
+/** A stand-in for a compared key where the whole state is shown, so a word the mind gave never reaches the screen. */
+export const maskKey = (k: string): string => `#${Math.floor(hash01(k) * 0xffffff).toString(16).padStart(6, '0')}`;
 
 const BASE = [0.03, 0.3, 0.65, 0.9];
 
@@ -390,12 +431,17 @@ const turnAway = (s: WorldState, asked: string, source: WishRecord['source'], an
   return { answer };
 };
 
-/** Whether the fish turned down this thing, as judged, within the last day, however the owner worded it. */
-const turnedDown = (s: WorldState, kind: WishKind, k: string): boolean => {
+/**
+ * Whether the fish turned down this thing, as judged, within the last day,
+ * however the owner worded it: the same thing of the same kind, or, where the
+ * mind gave no plain word for it, the same name with words in front, as BIG
+ * HOT DOG after HOT DOG.
+ */
+const turnedDown = (s: WorldState, j: Judgement, k: string): boolean => {
   for (let i = s.wishLog.length - 1; i >= 0; i--) {
     const e = s.wishLog[i];
     if (s.simTime - e.t > DAY_MS) break;
-    if (e.kind === kind && e.named && covers(e.named, k)) return e.answer === 'no';
+    if (e.kind === j.kind && e.named && (j.based ? sameKey(e.named, k) : covers(e.named, k))) return e.answer === 'no';
   }
   return false;
 };
@@ -406,12 +452,14 @@ const turnedDown = (s: WorldState, kind: WishKind, k: string): boolean => {
  */
 export const knownAnswer = (s: WorldState, offer: string): WishResult | null => {
   const k = offerKey(offer);
+  if (!k) return null;
   const has = s.wishes.find((w) => sameKey(identOf(w), k) || sameKey(core(w.name), k));
   if (has) return { answer: 'has', item: has };
   for (let i = s.wishLog.length - 1; i >= 0; i--) {
     const e = s.wishLog[i];
     if (s.simTime - e.t > DAY_MS) break;
-    if (e.answer === 'unclear' || !(covers(offerKey(e.asked), k) || (e.named && covers(e.named, k)))) continue;
+    // Before a question only the whole thing counts: a no to a DOG, or a declined BOMB, says nothing yet about a HOT DOG or a BATH BOMB.
+    if (e.answer === 'unclear' || !(sameKey(offerKey(e.asked), k) || (e.named && sameKey(e.named, k)))) continue;
     if (e.accepted) return null;
     return { answer: 'no' };
   }
@@ -443,7 +491,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   if (!judged.ok) return turnAway(s, asked, source, judged.why === 'unsafe' ? 'no' : 'unclear');
   const j = judged.j;
   const k = identOf(j);
-  const same = s.wishes.find((w) => w.kind === j.kind && (sameKey(identOf(w), k) || sameKey(core(w.name), core(j.name))));
+  // Two things named only by their kind, such as two TREATs, are the same only if they are the same thing.
+  const same = s.wishes.find((w) => w.kind === j.kind && (sameKey(identOf(w), k) || (!generic(w) && !generic(j) && sameKey(core(w.name), core(j.name)))));
   if (same) return answerAgain(s, asked, { answer: 'has', item: same }, source);
   if (s.wishes.length >= WISH_LIMIT) {
     emit(s, 'info', 'THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.');
@@ -451,7 +500,7 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   }
   const wanted = s.want?.kind === j.kind;
   // A thing turned down today stays turned down, whatever words offer it again.
-  if (turnedDown(s, j.kind, k) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, k);
+  if (turnedDown(s, j, k) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, k);
   const item: WishItem = {
     id: newId(s),
     kind: j.kind,

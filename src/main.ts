@@ -55,6 +55,7 @@ import {
   buyWish,
   forgetWish,
   knownAnswer,
+  maskKey,
   recordNoJudgement,
   recordWish,
   touchWish,
@@ -74,12 +75,34 @@ const SPEED_KEY = 'sapitank.dev.speed';
 
 /** Local storage, or an in-memory stand-in where the browser refuses it (private modes, sandboxed frames). */
 let storageMode = 'local' as 'local' | 'memory';
+/** Whether a write to storage failed in this page, and whether the owner has been told. */
+const saveTrouble = { failed: false, told: false };
+/**
+ * Local storage whose writes never throw: a full store loses the write, not
+ * the page, so the tank keeps running and the owner is told once.
+ */
+const guarded = (s: Storage): Storage => ({
+  getItem: (k: string) => s.getItem(k),
+  setItem: (k: string, v: string) => {
+    try {
+      s.setItem(k, v);
+    } catch {
+      saveTrouble.failed = true;
+    }
+  },
+  removeItem: (k: string) => s.removeItem(k),
+  clear: () => s.clear(),
+  key: (i: number) => s.key(i),
+  get length() {
+    return s.length;
+  },
+});
 const openStorage = (): Storage => {
   try {
     const s = window.localStorage;
     s.setItem('sapitank.probe', '1');
     s.removeItem('sapitank.probe');
-    return s;
+    return guarded(s);
   } catch {
     storageMode = 'memory';
     const m = new Map<string, string>();
@@ -373,8 +396,8 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
       hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
       return;
     case 'resting':
-      storage.setItem(REST_KEY, JSON.stringify({ until: reply.until, usage: reply.usage }));
       hud.toast(restText(reply.usage, name), 6);
+      storage.setItem(REST_KEY, JSON.stringify({ until: reply.until, usage: reply.usage }));
       return;
     case 'cancelled':
       return;
@@ -417,7 +440,11 @@ function exportReport(format: 'short' | 'full' | 'save' = 'short'): void {
   const texts = {
     short: () => reportToShortText(makeReport(), flags.list),
     full: () => reportToText(makeReport(), flags.list, world),
-    save: () => JSON.stringify({ build: buildLabel(), savedAtReal: Date.now(), state: world }),
+    // What things are, as compared, can be the mind's own word, so the save file shows stand-ins for it.
+    save: () =>
+      JSON.stringify({ build: buildLabel(), savedAtReal: Date.now(), state: world }, (key, value: unknown) =>
+        (key === 'ident' || key === 'named') && typeof value === 'string' ? maskKey(value) : value,
+      ),
   };
   const hints = {
     short: 'Short version for a chat message. Copy it and paste it with your feedback.',
@@ -1020,8 +1047,10 @@ const frame = (now: number): void => {
             ? `THIS PAGE CANNOT SAVE, SO ${world.fish.name ? world.fish.name.toUpperCase() : 'THE FISH'} CANNOT GROW A MIND HERE. DEV > WISHES BEFORE THE MIND WAKES LETS YOU TRY IT.`
             : wishesClosedReason(world),
         pending: pendingAsk ? { page: pendingAsk.page } : null,
-        // A want the owner cannot answer in this view, or until Claude can answer again, gets no mark.
-        want: mind.gate === 'open' && !resting && wishesOpen(world) ? world.want?.kind ?? null : null,
+        // A want the owner cannot answer in this view gets no mark. During a rest the mark stays where it was,
+        // dormant, so nothing moves under the owner's finger, and a tap on it says when Claude can answer again.
+        want: mind.gate === 'open' && wishesOpen(world) ? world.want?.kind ?? null : null,
+        resting,
         full: world.wishes.length >= WISH_LIMIT,
       },
     },
@@ -1043,6 +1072,10 @@ const frame = (now: number): void => {
   if (saveTimer <= 0) {
     saveTimer = 5;
     save(storage, world);
+  }
+  if (saveTrouble.failed && !saveTrouble.told) {
+    saveTrouble.told = true;
+    hud.toast('THE TANK COULD NOT BE SAVED: THE BROWSER HAS NO ROOM LEFT FOR IT.', 8);
   }
   requestAnimationFrame(frame);
 };
