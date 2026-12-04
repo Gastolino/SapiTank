@@ -992,7 +992,8 @@ const frame = (now: number): void => {
             : wishesClosedReason(world)
           : 'ASKING IS OFF IN THIS VIEW.',
         pending: pendingAsk ? { page: pendingAsk.page } : null,
-        want: wishesOpen(world) ? world.want?.kind ?? null : null,
+        // A want the owner cannot answer in this view gets no mark.
+        want: wishesOpen(world) && mind.gate !== 'off' ? world.want?.kind ?? null : null,
         full: world.wishes.length >= WISH_LIMIT,
       },
     },
