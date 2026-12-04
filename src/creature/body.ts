@@ -45,6 +45,13 @@ export interface MoveCommand {
   stop?: boolean;
   /** Swim freely, without braking for tight turns: cruising, patrolling, fleeing, chasing food. */
   free?: boolean;
+  /**
+   * Stop and hold still to show you something: the fins brake the fish to a stop where it is
+   * and the snout settles onto the target, while the body straightens behind it.
+   */
+  hold?: boolean;
+  /** While it holds, how many pixels the whole fish dips below where it holds, as in a nod or a bob. */
+  dip?: number;
 }
 
 /** The stepped views of a turn through the depth, from side-on to head-on. */
@@ -62,6 +69,22 @@ export interface Bounds {
 }
 
 export const cruiseSpeedFor = (length: number): number => 5 + 0.45 * Math.pow(length, 0.9);
+
+/** Lays the spine out behind the head at (x, y), each joint a segment from the last, shaking out `relax` of its bend. */
+const layChain = (j: Pt[], x: number, y: number, heading: number, segLen: number, relax: number): void => {
+  j[0].x = x;
+  j[0].y = y;
+  for (let i = 1; i < JOINTS; i++) {
+    const prev = j[i - 1];
+    const a0 = Math.atan2(j[i].y - prev.y, j[i].x - prev.x);
+    const ref = i === 1 ? heading + Math.PI : Math.atan2(prev.y - j[i - 2].y, prev.x - j[i - 2].x);
+    let diff = angleDiff(a0, ref) * (1 - relax);
+    if (Math.abs(diff) > MAX_BEND) diff = Math.sign(diff) * MAX_BEND;
+    const a = ref + diff;
+    j[i].x = prev.x + Math.cos(a) * segLen;
+    j[i].y = prev.y + Math.sin(a) * segLen;
+  }
+};
 
 export class FishBody {
   x: number;
@@ -121,6 +144,10 @@ export class FishBody {
   private lastDt = 1 / 60;
   /** What is left of a shift that keeps a turned body inside the glass, eased in while the fish is end-on. */
   private easeX = 0;
+  /** How far the held fish is dipped now, so the next dip moves it by the difference. */
+  private dipped = 0;
+  /** Whether the fish is holding still to show you something. */
+  private holding = false;
 
   constructor(x: number, y: number, length: number, heading: number, seed: number) {
     this.x = x;
@@ -168,6 +195,7 @@ export class FishBody {
     this.lastBounds = b;
     this.lastDt = dt;
     if (!this.flipping) this.flipCooldown = Math.max(0, this.flipCooldown - dt);
+    this.holding = !this.limp && !!cmd.hold;
     if (this.limp) this.updateLimp(dt, b);
     else this.steer(dt, cmd, b, time);
     this.updateDepth(dt, cmd);
@@ -179,11 +207,16 @@ export class FishBody {
     this.updateRhythm(dt, cmd);
   }
 
-  /** Seconds each stepped view of a turn lasts: a long body turns more slowly, a startled one fast. */
+  /** Seconds each stepped view of a turn lasts, on average: a long body turns more slowly, a startled one fast. */
+  private get meanStep(): number {
+    return this.flipFast ? 0.035 : Math.min(0.12, 0.055 + this.length * 0.0011);
+  }
+
+  /** Seconds the next stepped view of a turn lasts. */
   private get stepSeconds(): number {
     if (this.flipFast) return 0.035;
     // A little unevenness keeps any two turns from matching frame for frame.
-    return Math.min(0.12, 0.055 + this.length * 0.0011) * (0.85 + Math.random() * 0.3);
+    return this.meanStep * (0.85 + Math.random() * 0.3);
   }
 
   private updateDepth(dt: number, cmd: MoveCommand): void {
@@ -277,25 +310,55 @@ export class FishBody {
   }
 
   /**
+   * The joints as they will be when a turn starting now reaches end-on, two steps on
+   * (one when startled): the fish makes way, losing it unless startled, the glass
+   * stops its snout, and its spine shakes out some of its bend as it slows.
+   */
+  private jointsWhenEndOn(b: Bounds): Pt[] {
+    const j = this.joints.map((p) => ({ x: p.x, y: p.y }));
+    const dt = this.lastDt;
+    const frames = Math.round(((this.flipFast ? 1 : 2) * this.meanStep) / dt);
+    let x = this.x;
+    let y = this.y;
+    let v = this.speed;
+    // The frame a turn starts, the fish makes no way; its spine still relaxes.
+    layChain(j, x, y, this.heading, this.segLen, this.relaxOver(dt, v));
+    for (let f = 0; f < frames; f++) {
+      if (!this.flipFast) v *= Math.exp(-dt * 5);
+      x = clamp(x + Math.cos(this.heading) * v * dt, b.left, b.right);
+      y = clamp(y + Math.sin(this.heading) * v * dt, b.top, b.bottom);
+      layChain(j, x, y, this.heading, this.segLen, this.relaxOver(dt, v));
+    }
+    return j;
+  }
+
+  /**
    * The pivot for a turn begun side-on: the joint asked for or, near the glass, the
-   * first one further back about which the turned body still fits inside the glass,
-   * allowing for the way the fish makes, and the bend it shakes out, before it is
-   * end-on. The mirror then needs no shift, which would carry the end-on fish sideways.
+   * first one further back about which the turned body will fit inside the glass,
+   * as the body will be when it is end-on. The mirror then needs no shift, which
+   * would carry the end-on fish sideways. The turned body is put just inside the
+   * glass it turned at, so the snout lands as far from the other glass as it can:
+   * a big fish that reaches that glass before it may turn again runs into it.
    */
   private pivotInside(asked: number): number {
     const b = this.lastBounds;
     if (!b) return asked;
-    const { minX, maxX } = this.span();
-    const room = this.facing > 0 ? b.right - this.x : this.x - b.left;
-    const drift = this.facing * clamp(this.speed * (this.flipFast ? 0.1 : 0.2), 0, Math.max(0, room));
-    const margin = 0.04 * this.length;
+    const j = this.jointsWhenEndOn(b);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const p of j) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+    }
     // The point mirrored about must keep both ends of the turned body inside the glass.
-    const lo = (b.glassLeft + margin + maxX - drift) / 2;
-    const hi = (b.glassRight - margin + minX - drift) / 2;
+    const lo = (b.glassLeft + maxX) / 2;
+    const hi = (b.glassRight + minX) / 2;
+    const head = j[0].x;
     let best = asked;
     let bestOver = Infinity;
     for (let k = asked; k < JOINTS; k++) {
-      const m = this.drawnX(k);
+      // Where joint k will be drawn when the body is mirrored about it.
+      const m = head + (j[k].x - head) * this.drawScale;
       const over = Math.max(0, lo - m) + Math.max(0, m - hi);
       if (over < bestOver) {
         best = k;
@@ -342,6 +405,8 @@ export class FishBody {
     this.backing = !!cmd.back;
     this.faceGoalHeld =
       cmd.face === undefined ? null : FACE_STEPS.reduce((best, v, i) => (Math.abs(v - cmd.face!) < Math.abs(FACE_STEPS[best] - cmd.face!) ? i : best), 0);
+    // A dip that ends with the hold leaves the fish where it is.
+    if (!cmd.hold) this.dipped = 0;
     if (cmd.pin) {
       // Nosing into a crevice: the snout settles onto the spot and the body hangs behind it.
       this.speed *= Math.exp(-dt * 6);
@@ -357,6 +422,10 @@ export class FishBody {
       this.x += Math.cos(this.heading) * this.speed * dt;
       this.y += Math.sin(this.heading) * this.speed * dt - this.buoyancy * dt;
       this.contain(b);
+      return;
+    }
+    if (cmd.hold) {
+      this.holdStill(dt, cmd, b);
       return;
     }
     const facing = this.facing;
@@ -468,6 +537,46 @@ export class FishBody {
     this.contain(b);
   }
 
+  /**
+   * Holding still to show you something. The fins brake the fish to a stop where it is,
+   * along the way it was going. Seen side-on it levels out and uncoils its body behind its
+   * snout, bend by bend, which a still head does not do by itself; turned toward you it
+   * keeps its shape, so it does not glide or swing as it faces you. The snout settles onto
+   * the target, no faster than the fish cruises, and a dip moves the whole fish down and
+   * back up as one, so its spine does not bend.
+   */
+  private holdStill(dt: number, cmd: MoveCommand, b: Bounds): void {
+    this.burst = 0;
+    this.speed *= Math.exp(-dt * 10);
+    if (this.face >= 1) {
+      const level = this.facing > 0 ? 0 : Math.PI;
+      this.heading += clamp(angleDiff(level, this.heading), -1.5 * dt, 1.5 * dt);
+      // Each joint's bend from the segment before it eases toward straight, and the spine is laid out
+      // again from the snout: it unwinds like a spring rather than folding in on itself.
+      const k = Math.exp(-dt * 4);
+      const j = this.joints;
+      const dirs: number[] = [];
+      for (let i = 1; i < JOINTS; i++) dirs.push(Math.atan2(j[i].y - j[i - 1].y, j[i].x - j[i - 1].x));
+      let before = this.heading + Math.PI;
+      let after = before;
+      for (let i = 1; i < JOINTS; i++) {
+        after += angleDiff(dirs[i - 1], before) * k;
+        before = dirs[i - 1];
+        j[i] = { x: j[i - 1].x + Math.cos(after) * this.segLen, y: j[i - 1].y + Math.sin(after) * this.segLen };
+      }
+    }
+    const k = 1 - Math.exp(-dt * 5);
+    const most = this.cruise * dt;
+    this.x += Math.cos(this.heading) * this.speed * dt + clamp((cmd.tx - this.x) * k, -most, most);
+    this.y += Math.sin(this.heading) * this.speed * dt + clamp((cmd.ty - this.y) * k, -most, most) - this.buoyancy * dt;
+    const dip = cmd.dip ?? 0;
+    const d = dip - this.dipped;
+    this.dipped = dip;
+    this.y += d;
+    for (const j of this.joints) j.y += d;
+    this.contain(b);
+  }
+
   private updateLimp(dt: number, b: Bounds): void {
     // A dead fish drifts down and settles on the gravel.
     this.speed *= Math.exp(-dt * 2);
@@ -529,23 +638,20 @@ export class FishBody {
   }
 
   private followChain(dt: number): void {
-    const j = this.joints;
-    j[0].x = this.x;
-    j[0].y = this.y;
-    // The spine is springy: it straightens itself, quickly when the fish is
-    // still and gently while it swims, so a long body never piles up in a knot.
-    const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
-    const relax = this.limp ? 0 : 1 - Math.exp(-dt * (0.6 + 2.4 * slow));
-    for (let i = 1; i < JOINTS; i++) {
-      const prev = j[i - 1];
-      const a0 = Math.atan2(j[i].y - prev.y, j[i].x - prev.x);
-      const ref = i === 1 ? this.heading + Math.PI : Math.atan2(prev.y - j[i - 2].y, prev.x - j[i - 2].x);
-      let diff = angleDiff(a0, ref) * (1 - relax);
-      if (Math.abs(diff) > MAX_BEND) diff = Math.sign(diff) * MAX_BEND;
-      const a = ref + diff;
-      j[i].x = prev.x + Math.cos(a) * this.segLen;
-      j[i].y = prev.y + Math.sin(a) * this.segLen;
-    }
+    // Holding still turned toward you, it keeps its shape: the fish is drawn about its middle
+    // then, and a spine still straightening behind the snout would carry the middle up or down.
+    const keep = this.holding && this.face < 1;
+    layChain(this.joints, this.x, this.y, this.heading, this.segLen, keep ? 0 : this.relaxOver(dt, this.speed));
+  }
+
+  /**
+   * How much of its bend the spine shakes out in dt: it is springy and straightens
+   * itself, quickly when the fish is still and gently while it swims, so a long
+   * body never piles up in a knot.
+   */
+  private relaxOver(dt: number, speed: number): number {
+    const slow = 1 - Math.min(1, speed / Math.max(1, this.cruise));
+    return this.limp ? 0 : 1 - Math.exp(-dt * (0.6 + 2.4 * slow));
   }
 
   private updateRhythm(dt: number, cmd: MoveCommand): void {

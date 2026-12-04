@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
-import { makeGeom } from '../src/tank/geom';
+import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt } from '../src/tank/geom';
 import { TankScene } from '../src/tank/scene';
 import { Creature } from '../src/creature/creature';
+import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
+import type { Bounds, MoveCommand } from '../src/creature/body';
+import { maxHalfWidth } from '../src/creature/fishRender';
+import { lengthFor } from '../src/world/biology';
+import { CLEAR, INK, Raster } from '../src/render/raster';
 import { angleDiff } from '../src/util/math';
 
 /**
@@ -128,6 +133,64 @@ describe('how the fish moves', () => {
   }
 });
 
+describe('a turn at the side glass', () => {
+  /**
+   * A behemoth with its snout at the right glass, in the front or the back layer, swimming
+   * or still, level or rising, straight or bent, turns for a spot behind it. Returns how far
+   * the turned body is from the glass it turned at, and how far past it, when it is end-on.
+   */
+  const turnAtGlass = (speed: number, pitch: number, bend: number, z: number) => {
+    const g = makeGeom(225, 160, 22, 7);
+    const L = lengthFor(45);
+    const W = maxHalfWidth(L, 'behemoth') * scaleAt(z);
+    const b: Bounds = {
+      left: leftAt(g, z) + 2 + W * 0.4,
+      right: rightAt(g, z) - 2 - W * 0.4,
+      top: g.surfaceY + 2 + W * 0.4,
+      bottom: floorAt(g, z) - 1 - W * 0.4,
+      glassLeft: leftAt(g, z) + 1,
+      glassRight: rightAt(g, z) - 1,
+    };
+    const body = new FishBody(b.right - 1, (b.top + b.bottom) / 2, L, pitch, 7);
+    body.z = body.zTarget = z;
+    body.drawScale = z ? BACK_SCALE : 1;
+    // A bent body curls back from its snout, as after a turn toward the glass.
+    for (let i = 1; i < JOINTS; i++) {
+      const a = pitch + Math.PI + (bend * i) / JOINTS;
+      body.joints[i] = { x: body.joints[i - 1].x + Math.cos(a) * body.segLen, y: body.joints[i - 1].y + Math.sin(a) * body.segLen };
+    }
+    body.speed = speed * body.cruise;
+    const cmd: MoveCommand = { tx: body.x - 80, ty: body.y, speed: body.cruise, arrive: 12, urgency: 0.1, steep: false, wander: 0, free: true, depth: z };
+    for (let f = 0; f < 120; f++) {
+      const facing = body.facing;
+      body.update(1 / 60, cmd, b, f / 60);
+      if (body.facing !== facing) {
+        // Mirrored this frame: the body as it now is, after any shift left over has had one frame to ease in.
+        const maxX = Math.max(...body.joints.map((j) => j.x));
+        return { past: maxX - b.glassRight, inside: b.glassRight - maxX, seg: body.segLen * body.drawScale };
+      }
+    }
+    throw new Error('the fish did not turn');
+  };
+
+  it('puts a big fish just inside the glass it turned at, so it can swim as far as it can before it reaches the other glass', () => {
+    const inside: number[] = [];
+    for (const speed of [0, 0.6, 1.2])
+      for (const pitch of [0, -0.5])
+        for (const bend of [0, 0.8])
+          for (const z of [0, 1]) {
+            const t = turnAtGlass(speed, pitch, bend, z);
+            // Nothing of the turned body is left past the glass to slide in while the fish is end-on.
+            expect(t.past).toBeLessThan(0.3);
+            // It is not held back from that glass by more than the spacing of the joints it can turn about.
+            expect(t.inside).toBeLessThan(2 * t.seg + 1);
+            inside.push(t.inside);
+          }
+    inside.sort((a, b) => a - b);
+    expect(inside[Math.floor(inside.length / 2)]).toBeLessThan(lengthFor(45) / (JOINTS - 1) + 1);
+  });
+});
+
 /** A fish in the tank at an hour of the day, stepped a frame at a time. */
 const tank = (seed: number, hour: number, growth: number) => {
   const s = createWorld(seed, Date.UTC(2026, 0, 1, hour), 0);
@@ -188,5 +251,143 @@ describe('an offer', () => {
     scared.c.brain.fear = 0.6;
     scared.c.onAsked(scared.s);
     expect(scared.step(30, greets(scared.c))).toBe(false);
+  });
+
+  /** Where the fish is drawn while it faces you: about its middle joint, shrunk toward the snout for depth. */
+  const middleOf = (c: Creature) => {
+    const b = c.body!;
+    const head = b.joints[0];
+    const mid = b.joints[MID_PIVOT];
+    return { x: head.x + (mid.x - head.x) * b.drawScale, y: head.y + (mid.y - head.y) * b.drawScale };
+  };
+  /** Dips of at least a pixel below where it rests, and back, in a run of heights. */
+  const dipsIn = (ys: number[]) => {
+    let n = 0;
+    let base = ys[0];
+    let down = false;
+    for (const y of ys) {
+      if (!down) base = Math.min(base, y);
+      if (!down && y - base >= 1) down = true;
+      if (down && y - base <= 0.5) {
+        n++;
+        down = false;
+      }
+    }
+    return n;
+  };
+
+  it('shows a yes facing you, holding still, with two small dips and no change of size', () => {
+    for (const [seed, growth] of [
+      [11, 9],
+      [23, 9],
+      [37, 22],
+      [11, 45],
+    ] as const) {
+      const { s, g, scene, c, step } = tank(seed, 10, growth);
+      step(20);
+      step(60, () => !c.brain.den && c.brain.current !== 'rest');
+      c.onAsked(s);
+      step(2);
+      c.reactToWish('yes', s, g, scene);
+      const br = c.brain as unknown as { sub: number; answerYes: boolean };
+      const looking = () => c.brain.current === 'greet' && br.sub === 1 && br.answerYes;
+      expect(step(20, looking)).toBe(true);
+      const ys: number[] = [];
+      const scales = new Set<number>();
+      for (let f = 0; f < 300 && looking(); f++) {
+        step(1 / 60);
+        scales.add(c.body!.drawScale);
+        if (c.body!.face <= 0.15 && !c.body!.flipping) ys.push(middleOf(c).y);
+      }
+      // Facing you it bobs twice, and between and after the dips it stays where it is: no glide up or down.
+      expect(dipsIn(ys)).toBe(2);
+      expect(Math.abs(ys[ys.length - 1] - ys[0])).toBeLessThan(0.5);
+      expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(Math.min(4, Math.max(2, 0.5 * maxHalfWidth(c.body!.length, s.fish!.stage))) + 0.5);
+      expect(scales.size).toBe(1);
+    }
+  });
+
+  it('asks with its middle over the "?", from either side, and nudges the glass', () => {
+    for (const [growth, from] of [
+      [9, -1],
+      [9, 1],
+      [22, -1],
+      [22, 1],
+    ] as const) {
+      const { s, g, scene, c, step } = tank(11, 10, growth);
+      s.debug.wishesEarly = true;
+      const wants = () => {
+        s.want = { kind: 'food', since: s.simTime };
+        return false;
+      };
+      c.askX = 140;
+      step(2, wants);
+      // It starts in front, well to one side of the "?".
+      const b = c.body!;
+      const dx = 140 + from * 60 - b.x;
+      b.x += dx;
+      for (const j of b.joints) j.x += dx;
+      const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number; sub: number };
+      br.force('ask', 'done', b, c.senses(s, g, scene, null, null));
+      // Nothing better comes along while it asks.
+      br.lastCheck = 1e9;
+      const facing = () => wants() || (c.brain.current === 'ask' && br.sub >= 1 && b.face <= 0.15 && !b.flipping);
+      expect(step(30, facing)).toBe(true);
+      expect(Math.abs(middleOf(c).x - 140)).toBeLessThan(1.5);
+      const ys: number[] = [];
+      for (let f = 0; f < 180; f++) {
+        step(1 / 60, wants);
+        ys.push(middleOf(c).y);
+      }
+      expect(dipsIn(ys)).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('shows a yes that comes while the fish goes into its hole: by a glint once it is inside, or at the glass if it comes out first', () => {
+    for (const phase of ['turn', 'in'] as const) {
+      const { s, g, scene, c, step } = tank(300, 10, 9);
+      // Frightened now and then, it goes to its hole.
+      let reached = false;
+      for (let k = 0; k < 300 && !reached; k++) {
+        if (!c.brain.den) {
+          c.brain.fear = 1;
+          (c.brain as unknown as { until: number }).until = 0;
+        }
+        reached = step(10, () => c.brain.den?.phase === phase);
+      }
+      expect(reached).toBe(true);
+      c.reactToWish('yes', s, g, scene);
+      const r = new Raster(g.w, g.h);
+      const glints = () => {
+        const den = c.brain.den;
+        if (den?.phase !== 'inside' || c.time >= c.brain.glintUntil) return false;
+        r.clear(CLEAR);
+        c.draw(r, s, null);
+        const hole = c.senses(s, g, scene, null, null).pois.find((p) => p.key === den.key)?.hole;
+        if (!hole) return false;
+        const at = Math.round(hole.y) * r.w + Math.round(hole.x);
+        return r.px[at - 1] === INK && r.px[at + 1] === INK;
+      };
+      const br = c.brain as unknown as { sub: number; answerYes: boolean };
+      const looks = () => c.brain.current === 'greet' && br.sub === 1 && br.answerYes && c.body!.face <= 0.15;
+      expect(step(20, () => glints() || looks())).toBe(true);
+    }
+  });
+
+  it('turns back from the way to its hole to show you a yes, when it is not frightened', () => {
+    const { s, g, scene, c, step } = tank(301, 10, 9);
+    // Tired by day, it goes to rest, now and then in its hole.
+    let reached = false;
+    for (let k = 0; k < 300 && !reached; k++) {
+      if (!c.brain.den) {
+        c.brain.fatigue = 1;
+        (c.brain as unknown as { until: number }).until = 0;
+      }
+      reached = step(10, () => c.brain.den?.phase === 'approach' && c.brain.fear <= 0.2);
+    }
+    expect(reached).toBe(true);
+    c.reactToWish('yes', s, g, scene);
+    const br = c.brain as unknown as { sub: number; answerYes: boolean };
+    expect(step(20, () => c.brain.current === 'greet' && br.sub === 1 && br.answerYes && c.body!.face <= 0.15)).toBe(true);
   });
 });
