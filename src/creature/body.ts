@@ -119,6 +119,8 @@ export class FishBody {
   backing = false;
   private lastBounds: Bounds | null = null;
   private lastDt = 1 / 60;
+  /** What is left of a shift that keeps a turned body inside the glass, eased in while the fish is end-on. */
+  private easeX = 0;
 
   constructor(x: number, y: number, length: number, heading: number, seed: number) {
     this.x = x;
@@ -170,6 +172,7 @@ export class FishBody {
     else this.steer(dt, cmd, b, time);
     this.updateDepth(dt, cmd);
     this.updateFace(dt);
+    if (this.easeX) this.slide(clamp(this.easeX, -90 * dt, 90 * dt));
     // A turn through the depth mirrors the heading at its midpoint; that is not a turn rate.
     this.turnRate = this.flipping ? 0 : angleDiff(this.heading, prevHeading) / Math.max(dt, 1e-4);
     this.followChain(dt);
@@ -276,8 +279,8 @@ export class FishBody {
   /**
    * The pivot for a turn begun side-on: the joint asked for or, near the glass, the
    * first one further back about which the turned body still fits inside the glass,
-   * allowing for the way the fish makes before it is end-on. The mirror then needs
-   * no shift, which would carry the end-on fish sideways.
+   * allowing for the way the fish makes, and the bend it shakes out, before it is
+   * end-on. The mirror then needs no shift, which would carry the end-on fish sideways.
    */
   private pivotInside(asked: number): number {
     const b = this.lastBounds;
@@ -285,9 +288,10 @@ export class FishBody {
     const { minX, maxX } = this.span();
     const room = this.facing > 0 ? b.right - this.x : this.x - b.left;
     const drift = this.facing * clamp(this.speed * (this.flipFast ? 0.1 : 0.2), 0, Math.max(0, room));
+    const margin = 0.04 * this.length;
     // The point mirrored about must keep both ends of the turned body inside the glass.
-    const lo = (b.glassLeft + maxX - drift) / 2;
-    const hi = (b.glassRight + minX - drift) / 2;
+    const lo = (b.glassLeft + margin + maxX - drift) / 2;
+    const hi = (b.glassRight - margin + minX - drift) / 2;
     let best = asked;
     let bestOver = Infinity;
     for (let k = asked; k < JOINTS; k++) {
@@ -302,22 +306,30 @@ export class FishBody {
     return best;
   }
 
+  /** Moves the whole body sideways, taking it off what is left to ease in. */
+  private slide(dx: number): void {
+    for (const j of this.joints) j.x += dx;
+    this.x += dx;
+    this.easeX -= dx;
+  }
+
   /**
    * Mirrors the body about the point where the turn's pivot is drawn, so the fish
    * seen end-on stays where it is, and keeps every joint inside the glass.
    */
   private mirror(): void {
+    if (this.easeX) this.slide(this.easeX);
     const pivot = this.drawnX(this.flipPivot);
     for (const j of this.joints) j.x = 2 * pivot - j.x;
+    this.x = this.joints[0].x;
     const b = this.lastBounds;
     if (b) {
       const { minX, maxX } = this.span();
-      // The pivot was chosen to keep the turned body inside the glass; a shift is left only
-      // for what the fish made on its way round, or for a turn that had to keep its pivot.
-      const shift = Math.max(b.glassLeft - minX, 0) - Math.max(maxX - b.glassRight, 0);
-      if (shift) for (const j of this.joints) j.x += shift;
+      // The pivot was chosen to keep the turned body inside the glass. What is left, from the way
+      // the fish made on its way round or a turn that had to keep its pivot, as at the mouth of a
+      // hole, is eased in over the next few frames while the fish is end-on, so it does not hop.
+      this.easeX = Math.max(b.glassLeft - minX, 0) - Math.max(maxX - b.glassRight, 0);
     }
-    this.x = this.joints[0].x;
     this.heading = Math.atan2(Math.sin(Math.PI - this.heading), Math.cos(Math.PI - this.heading));
     // Turning away from the viewer carries it a little deeper; turning toward them, a little nearer.
     if (this.z <= 1) this.z = clamp(this.z + (this.flipAway ? 0.06 : -0.06), 0, 1);

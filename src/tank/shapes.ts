@@ -162,9 +162,11 @@ export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[] }, nee
 /**
  * The top of a wished thing standing on the floor, as an outline from left to
  * right for the snails that climb it: the middle of each column's top cell,
- * joined to the next column's and to the floor half a cell beyond each side,
- * or at the wall where that is nearer. A snail climbs the sprite's steps
- * instead of jumping them, and lies on the drawn top along a level run.
+ * joined to the next column's and to the floor half a cell beyond each side.
+ * A snail climbs the sprite's steps instead of jumping them, and lies on the
+ * drawn top along a level run. Where the thing stands against a side wall,
+ * with no room for that ramp, its top runs to the wall, so a snail coming
+ * down the glass steps onto it rather than crawling down over its face.
  */
 export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[]): Pt[] => {
   const k = d.z > 0.5 ? 1 : 0;
@@ -176,12 +178,12 @@ export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[])
     const row = rows.findIndex((r) => r[col] === '#' || r[col] === 'o');
     pts.push({ x: x0 + (col + 0.5) * px, y: row < 0 ? ground : y0 + row * px });
   }
-  const first = pts[0].x;
-  const last = pts[w - 1].x;
+  const first = pts[0];
+  const last = pts[w - 1];
   const lo = leftAt(g, k);
   const hi = rightAt(g, k);
-  pts.unshift({ x: lo > first - px && lo < first ? lo : first - px, y: ground });
-  pts.push({ x: hi < last + px && hi > last ? hi : last + px, y: ground });
+  pts.unshift(lo > first.x - px && lo < first.x ? { x: lo, y: first.y } : { x: first.x - px, y: ground });
+  pts.push(hi < last.x + px && hi > last.x ? { x: hi, y: last.y } : { x: last.x + px, y: ground });
   return pts;
 };
 

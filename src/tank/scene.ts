@@ -79,9 +79,14 @@ export const snailPlace = (g: TankGeom, n: Snail, s: Pick<WorldState, 'decor' | 
   const p1 = snailPos(g, n.p, 1);
   const x = mix(p0.x, p1.x);
   if (p0.wall !== 0) {
-    // Coming down a side wall it stops on whatever stands at the wall's foot, so it steps from the wall onto it without a jump.
-    const y = mix(Math.min(p0.y, front(p0.x)), Math.min(p1.y, back(p1.x)));
-    return { x, y, tx: 0, ty: -p0.wall, nx: -p0.wall, ny: 0 };
+    // Down a side wall it comes to whatever stands at the wall's foot, the wall's run shortened
+    // to end there, so it steps from the glass onto that without a jump and without waiting.
+    const down = (pos: { x: number; y: number }, k: 0 | 1, support: (x: number) => number): number => {
+      const top = snailPos(g, 0, k).y;
+      const floor = floorAt(g, k) - 1;
+      return top + ((pos.y - top) / (floor - top)) * (Math.min(floor, support(pos.x)) - top);
+    };
+    return { x, y: mix(down(p0, 0, front), down(p1, 1, back)), tx: 0, ty: -p0.wall, nx: -p0.wall, ny: 0 };
   }
   const at = (dx: number): number => mix(front(p0.x + dx), back(p1.x + dx));
   const y = at(0);

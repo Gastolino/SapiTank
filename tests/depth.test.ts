@@ -156,23 +156,29 @@ describe('snails', () => {
     return worst;
   };
 
-  it('climb a wished thing a step at a time and sit on its drawn top', () => {
+  const castle: WishItem = {
+    id: 900,
+    kind: 'decor',
+    name: 'CASTLE',
+    sprite: ['#.#.##.#.#', '##########', '.########.', '.##.##.##.', '.########.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '##########'],
+    price: 1,
+    asked: 'a castle',
+    t: 0,
+    source: 'offline',
+  };
+  /** A tank with a grown fish, so a home is drawn in cells of several pixels. */
+  const grown = (): WorldState => {
     const s = createWorld(9, START, 0);
     s.egg!.progress = 1;
     advance(s, 60, { ownerPresent: true });
     s.fish!.growth = 20;
     s.fish!.stage = 'adult';
+    return s;
+  };
+
+  it('climb a wished thing a step at a time and sit on its drawn top', () => {
+    const s = grown();
     const g = makeGeom(225, 160, 22, 7);
-    const castle: WishItem = {
-      id: 900,
-      kind: 'decor',
-      name: 'CASTLE',
-      sprite: ['#.#.##.#.#', '##########', '.########.', '.##.##.##.', '.########.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '##########'],
-      price: 1,
-      asked: 'a castle',
-      t: 0,
-      source: 'offline',
-    };
     const chest: WishItem = { ...castle, id: 901, name: 'TREASURE CHEST', sprite: ['.########.', '#..#..#..#', '##########', '#...##...#', '#........#', '##########'] };
     s.wishes = [castle, chest];
     s.decor = [
@@ -204,6 +210,31 @@ describe('snails', () => {
     }
   });
 
+  it('step from a side wall onto a home that stands in the corner', () => {
+    const s = grown();
+    const g = makeGeom(225, 160, 22, 7);
+    s.wishes = [castle];
+    for (const fx of [0.08, 0.92]) {
+      s.decor = [{ id: 1, kind: 'wish', fx, seed: 900, scale: 1, z: 1, wishId: 900 }];
+      const sh = wishShape(g, s.decor[0], castle, openingNeed(s.fish));
+      // Tapped in at a side, the castle stands against the back wall.
+      expect(fx < 0.5 ? sh.x0 : sh.x0 + sh.w * sh.px).toBe(fx < 0.5 ? leftAt(g, 1) : rightAt(g, 1));
+      const [from, to] = fx < 0.5 ? [0.2, 0.3] : [0.8, 0.7];
+      expect(largestMove(g, s, 1, from, to, 4000)).toBeLessThan(1);
+      // Coming down the glass it keeps moving and arrives on the battlement at the wall, never crawling down over the castle's face.
+      const side = fx < 0.5 ? 1 : -1;
+      let prev = -Infinity;
+      for (let i = 0; i <= 100; i++) {
+        const p = side > 0 ? 0.1 + (0.15 * i) / 100 : 0.9 - (0.15 * i) / 100;
+        const y = snailPlace(g, { ...crawler, p: p - side * 1e-9, z: 1, zTarget: 1 }, s).y;
+        expect(y).toBeGreaterThan(prev);
+        expect(y).toBeLessThanOrEqual(sh.y0 - 1 + 1e-6);
+        prev = y;
+      }
+      expect(prev).toBeCloseTo(sh.y0 - 1, 5);
+    }
+  });
+
   it('stop on whatever stands in the corner when coming down a side wall', () => {
     // A tank so narrow that a wished bench is wider than the back layer and stands across both walls.
     const g = makeGeom(30, 160, 22, 7);
@@ -216,7 +247,7 @@ describe('snails', () => {
     expect(largestMove(g, s, 1, 0.2, 0.3, 4000)).toBeLessThan(1);
     expect(largestMove(g, s, 1, 0.8, 0.7, 4000)).toBeLessThan(1);
     // At the foot of the wall it stands on the bench, not on the floor under it.
-    expect(snailPlace(g, { ...crawler, p: 0.2499, z: 1, zTarget: 1 }, s).y).toBeCloseTo(sh.y0 - 1, 6);
+    expect(snailPlace(g, { ...crawler, p: 0.25 - 1e-9, z: 1, zTarget: 1 }, s).y).toBeCloseTo(sh.y0 - 1, 5);
   });
 });
 
