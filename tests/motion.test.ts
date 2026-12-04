@@ -387,20 +387,31 @@ describe('an offer', () => {
     }
   });
 
-  it('turns back from the way to its hole to show you a yes, when it is not frightened', () => {
-    const { s, g, scene, c, step } = tank(301, 10, 9);
-    // Tired by day, it goes to rest, now and then in its hole.
-    let reached = false;
-    for (let k = 0; k < 300 && !reached; k++) {
-      if (!c.brain.den) {
-        c.brain.fatigue = 1;
-        (c.brain as unknown as { until: number }).until = 0;
+  it('shows a yes that comes on the way to its hole: going to rest it glints it from inside, otherwise it turns back to show it', () => {
+    let resting = 0;
+    for (const seed of [301, 302, 303, 304]) {
+      const { s, g, scene, c, step } = tank(seed, 10, 9);
+      // Tired by day, it goes to rest, now and then in its hole.
+      let reached = false;
+      for (let k = 0; k < 300 && !reached; k++) {
+        if (!c.brain.den) {
+          c.brain.fatigue = 1;
+          (c.brain as unknown as { until: number }).until = 0;
+        }
+        reached = step(10, () => c.brain.den?.phase === 'approach' && c.brain.fear <= 0.2);
       }
-      reached = step(10, () => c.brain.den?.phase === 'approach' && c.brain.fear <= 0.2);
+      expect(reached).toBe(true);
+      const toRest = c.brain.current === 'rest';
+      c.reactToWish('yes', s, g, scene);
+      const br = c.brain as unknown as { sub: number; answerYes: boolean };
+      const looks = () => c.brain.current === 'greet' && br.sub === 1 && br.answerYes && c.body!.face <= 0.15;
+      const glints = () => c.brain.den?.phase === 'inside' && c.time < c.brain.glintUntil;
+      if (toRest) {
+        resting++;
+        // A tired fish keeps going and shows the yes from inside, or at the glass if it comes out first.
+        expect(step(20, () => glints() || looks())).toBe(true);
+      } else expect(step(20, looks)).toBe(true);
     }
-    expect(reached).toBe(true);
-    c.reactToWish('yes', s, g, scene);
-    const br = c.brain as unknown as { sub: number; answerYes: boolean };
-    expect(step(20, () => c.brain.current === 'greet' && br.sub === 1 && br.answerYes && c.body!.face <= 0.15)).toBe(true);
+    expect(resting).toBeGreaterThan(0);
   });
 });
