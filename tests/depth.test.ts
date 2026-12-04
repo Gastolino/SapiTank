@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { advance, createWorld, placeStored, removeDecor, removePlant } from '../src/world/world';
 import { migrate } from '../src/world/save';
 import type { Decor, Snail, WishItem, WorldState } from '../src/world/types';
-import { floorAt, leftAt, makeGeom, rightAt } from '../src/tank/geom';
+import { floorAt, leftAt, makeGeom, rightAt, scaleAt } from '../src/tank/geom';
 import { openingNeed, rockShape, rockTopAt, wishShape } from '../src/tank/shapes';
-import { snailPlace } from '../src/tank/scene';
+import { TankScene, snailPlace } from '../src/tank/scene';
+import { CLEAR, Raster } from '../src/render/raster';
 
 const START = Date.UTC(2026, 0, 1, 10);
 
@@ -210,7 +211,12 @@ describe('snails', () => {
     }
   });
 
-  it('step from a side wall onto a home that stands in the corner', () => {
+  /** The place along the path of a snail on the floor of layer z at column x. */
+  const pOn = (g: ReturnType<typeof makeGeom>, z: number, x: number): number => 0.25 + (0.5 * (x - leftAt(g, z))) / (rightAt(g, z) - leftAt(g, z));
+  /** The radius of a snail's shell, as drawSnail draws it. */
+  const radOf = (n: Snail): number => 1 + Math.round(n.size * 1.4 * scaleAt(n.z));
+
+  it('step from a side wall onto a home that stands in the corner, the shell inside the glass', () => {
     const s = grown();
     const g = makeGeom(225, 160, 22, 7);
     s.wishes = [castle];
@@ -218,20 +224,31 @@ describe('snails', () => {
       s.decor = [{ id: 1, kind: 'wish', fx, seed: 900, scale: 1, z: 1, wishId: 900 }];
       const sh = wishShape(g, s.decor[0], castle, openingNeed(s.fish));
       // Tapped in at a side, the castle stands against the back wall.
-      expect(fx < 0.5 ? sh.x0 : sh.x0 + sh.w * sh.px).toBe(fx < 0.5 ? leftAt(g, 1) : rightAt(g, 1));
+      const glass = fx < 0.5 ? leftAt(g, 1) : rightAt(g, 1);
+      expect(fx < 0.5 ? sh.x0 : sh.x0 + sh.w * sh.px).toBe(glass);
       const [from, to] = fx < 0.5 ? [0.2, 0.3] : [0.8, 0.7];
       expect(largestMove(g, s, 1, from, to, 4000)).toBeLessThan(1);
-      // Coming down the glass it keeps moving and arrives on the battlement at the wall, never crawling down over the castle's face.
+      // Coming down the glass it keeps moving and stays above the battlement, never crawling down over the
+      // castle's face, and its run down the glass ends just above the battlement, where it turns onto it.
       const side = fx < 0.5 ? 1 : -1;
       let prev = -Infinity;
       for (let i = 0; i <= 100; i++) {
         const p = side > 0 ? 0.1 + (0.15 * i) / 100 : 0.9 - (0.15 * i) / 100;
         const y = snailPlace(g, { ...crawler, p: p - side * 1e-9, z: 1, zTarget: 1 }, s).y;
         expect(y).toBeGreaterThan(prev);
-        expect(y).toBeLessThanOrEqual(sh.y0 - 1 + 1e-6);
+        expect(y).toBeLessThan(sh.y0 - 1);
         prev = y;
       }
-      expect(prev).toBeCloseTo(sh.y0 - 1, 5);
+      expect(prev).toBeGreaterThan(sh.y0 - 1 - 4);
+      // Turning onto the battlement its shell stays on the tank's side of the glass, and within a cell of the glass it stands on the battlement.
+      let onTop = false;
+      for (let i = 0; i <= 2000; i++) {
+        const n = { ...crawler, size: 1, p: from + ((to - from) * i) / 2000, z: 1, zTarget: 1 };
+        const at = snailPlace(g, n, s);
+        expect((at.x + at.nx * (radOf(n) + 1) - glass) * side).toBeGreaterThanOrEqual(radOf(n));
+        if (Math.abs(at.x - glass) < sh.px && Math.abs(at.y - (sh.y0 - 1)) < 0.05) onTop = true;
+      }
+      expect(onTop).toBe(true);
     }
   });
 
@@ -246,8 +263,139 @@ describe('snails', () => {
     expect(sh.x0).toBeLessThan(leftAt(g, 1));
     expect(largestMove(g, s, 1, 0.2, 0.3, 4000)).toBeLessThan(1);
     expect(largestMove(g, s, 1, 0.8, 0.7, 4000)).toBeLessThan(1);
-    // At the foot of the wall it stands on the bench, not on the floor under it.
-    expect(snailPlace(g, { ...crawler, p: 0.25 - 1e-9, z: 1, zTarget: 1 }, s).y).toBeCloseTo(sh.y0 - 1, 5);
+    // At the foot of the wall it comes to rest just above the bench and turns onto it, not onto the floor under it.
+    const end = snailPlace(g, { ...crawler, p: 0.25 - 1e-9, z: 1, zTarget: 1 }, s).y;
+    expect(end).toBeLessThan(sh.y0 - 1);
+    expect(end).toBeGreaterThan(sh.y0 - 1 - 4);
+    expect(snailPlace(g, { ...crawler, p: pOn(g, 1, leftAt(g, 1) + 7), z: 1, zTarget: 1 }, s).y).toBeCloseTo(sh.y0 - 1, 5);
+  });
+
+  it('turn the corner from the glass to the floor without the shell flipping', () => {
+    const s = createWorld(6, START, 0);
+    s.decor = [];
+    for (const g of [makeGeom(225, 160, 22, 7), makeGeom(130, 282, 22, 7)])
+      for (const z of [0, 1])
+        for (const [from, to] of [
+          [0.24, 0.26],
+          [0.76, 0.74],
+        ]) {
+          let prev: { x: number; y: number } | null = null;
+          let worst = 0;
+          for (let i = 0; i <= 2000; i++) {
+            const n = { ...crawler, size: 1, p: from + ((to - from) * i) / 2000, z, zTarget: z };
+            const at = snailPlace(g, n, s);
+            const shell = { x: at.x + at.nx * (radOf(n) + 1), y: at.y + at.ny * (radOf(n) + 1) };
+            if (prev) worst = Math.max(worst, Math.hypot(shell.x - prev.x, shell.y - prev.y));
+            prev = shell;
+          }
+          // Steps of a hundredth of a pixel along the path; the shell used to jump four pixels at the corner.
+          expect(worst).toBeLessThan(0.1);
+        }
+  });
+
+  it('keep to what is drawn as they climb a wished thing whose sides hang over the water', () => {
+    const s = grown();
+    const g = makeGeom(225, 160, 22, 7);
+    const skull: WishItem = {
+      ...castle,
+      id: 903,
+      name: 'PIRATE SKULL',
+      sprite: ['...######...', '.##########.', '############', '##..####..##', '##..####..##', '############', '####.##.####', '.##########.', '..#oooooo#..', '..#oooooo#..', '..#oooooo#..', '...######...'],
+    };
+    const umbrella: WishItem = { ...castle, id: 904, name: 'UMBRELLA', sprite: ['##########', '##########', ...Array.from({ length: 10 }, () => '....###...')] };
+    for (const item of [castle, skull, umbrella])
+      for (const growth of [9, 20, 40]) {
+        s.fish!.growth = growth;
+        const z = item.sprite.some((r) => r.includes('o')) ? 1 : 0;
+        s.wishes = [item];
+        s.decor = [{ id: 1, kind: 'wish', fx: 0.5, seed: 900, scale: 1, z, wishId: item.id }];
+        const sh = wishShape(g, s.decor[0], item, openingNeed(s.fish));
+        const r = new Raster(g.w, g.h);
+        new TankScene().drawSprite(r, item.sprite, sh.x0, sh.y0, sh.px, false);
+        const drawn: [number, number][] = [];
+        for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) if (r.px[y * g.w + x] !== CLEAR) drawn.push([x + 0.5, y + 0.5]);
+        // Across the thing and a cell either side, the foot is never more than two pixels from its drawing or the floor.
+        let worst = 0;
+        for (let x = sh.x0 - sh.px; x <= sh.x0 + (sh.w + 1) * sh.px; x += 0.25) {
+          const at = snailPlace(g, { ...crawler, p: pOn(g, z, x), z, zTarget: z }, s);
+          let gap = Math.max(0, floorAt(g, z) - 1 - at.y);
+          for (const [px, py] of drawn) gap = Math.min(gap, Math.hypot(px - at.x, py - (at.y + 1)));
+          worst = Math.max(worst, gap);
+        }
+        expect(worst).toBeLessThan(2);
+      }
+  });
+
+  it('never draw a snail through the side glass, turning a corner or beside what stands there', () => {
+    const s = grown();
+    s.plants = [];
+    s.egg = null;
+    const chest: WishItem = { ...castle, id: 901, name: 'TREASURE CHEST', sprite: ['.########.', '#..#..#..#', '##########', '#...##...#', '#........#', '##########'] };
+    s.wishes = [castle, chest];
+    const layouts: Decor[][] = [
+      [],
+      [
+        { id: 1, kind: 'cave', fx: 0.08, seed: 7919, scale: 1.4, z: 1 },
+        { id: 2, kind: 'rock', fx: 1, seed: 424242, scale: 1.3, z: 0 },
+      ],
+      [
+        { id: 1, kind: 'wish', fx: 0.92, seed: 900, scale: 1, z: 1, wishId: 900 },
+        { id: 2, kind: 'wish', fx: 0, seed: 901, scale: 1, z: 0, wishId: 901 },
+      ],
+    ];
+    const scene = new TankScene();
+    for (const g of [makeGeom(225, 160, 22, 7), makeGeom(130, 282, 22, 7)]) {
+      const bare = new Raster(g.w, g.h);
+      const drawn = new Raster(g.w, g.h);
+      for (const decor of layouts)
+        for (const z of [0, 0.5, 1])
+          for (const p of [...Array.from({ length: 31 }, (_, i) => 0.22 + i * 0.002), ...Array.from({ length: 31 }, (_, i) => 0.72 + i * 0.002)])
+            for (const dir of [1, -1] as const) {
+              const n: Snail = { ...crawler, size: 1, p, dir, z, zTarget: z };
+              s.decor = decor;
+              // The snail's own pixels: the layer it is drawn in, with it and without it.
+              const layer = (r: Raster, snails: Snail[]) => {
+                s.snails = snails;
+                r.clear(CLEAR);
+                if (z >= 0.5) scene.drawBackLayer(r, s, g);
+                else scene.drawFrontLayer(r, s, g);
+              };
+              layer(bare, []);
+              layer(drawn, [n]);
+              const t = z * z * (3 - 2 * z);
+              const lo = Math.round(leftAt(g, t));
+              const hi = Math.round(rightAt(g, t));
+              for (let i = 0; i < drawn.px.length; i++)
+                if (drawn.px[i] !== bare.px[i]) {
+                  const x = i % g.w;
+                  expect(x >= lo && x <= hi).toBe(true);
+                }
+              // And its shell sits inside the glass of its depth before anything is cut off there.
+              const at = snailPlace(g, n, s);
+              const shell = at.x + at.nx * (radOf(n) + 1);
+              expect(shell - radOf(n)).toBeGreaterThanOrEqual(leftAt(g, t) - 1e-9);
+              expect(shell + radOf(n)).toBeLessThanOrEqual(rightAt(g, t) + 1e-9);
+            }
+    }
+  });
+
+  it('leave snails higher up a side glass where they are when a home is placed in its corner or grows', () => {
+    const s = grown();
+    const g = makeGeom(225, 160, 22, 7);
+    s.wishes = [castle];
+    s.decor = [];
+    const up = [0.02, 0.05].map((p) => ({ ...crawler, p, z: 1, zTarget: 1 }));
+    const beside = { ...crawler, p: 0.225, z: 1, zTarget: 1 };
+    const before = up.map((n) => snailPlace(g, n, s).y);
+    s.decor = [{ id: 1, kind: 'wish', fx: 0.08, seed: 900, scale: 1, z: 1, wishId: 900 }];
+    const sh = wishShape(g, s.decor[0], castle, openingNeed(s.fish));
+    up.forEach((n, i) => expect(snailPlace(g, n, s).y).toBeCloseTo(before[i], 9));
+    // One down beside where the castle now stands is lifted above it.
+    expect(snailPlace(g, beside, s).y).toBeLessThan(sh.y0 - 1);
+    // As the fish grows its home is drawn bigger, a pixel a cell at a time, and the snails up the glass stay where they are.
+    s.fish!.growth = 30;
+    expect(wishShape(g, s.decor[0], castle, openingNeed(s.fish)).px).toBeGreaterThan(sh.px);
+    up.forEach((n, i) => expect(snailPlace(g, n, s).y).toBeCloseTo(before[i], 9));
   });
 });
 

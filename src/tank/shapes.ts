@@ -160,30 +160,106 @@ export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[] }, nee
 };
 
 /**
+ * How near a side glass something may stand before a snail can no longer get
+ * down between them: about a snail's length. Nearer than this, a snail coming
+ * down the glass steps onto its top instead.
+ */
+export const SNAIL_ROOM = 6;
+
+/**
  * The top of a wished thing standing on the floor, as an outline from left to
- * right for the snails that climb it: the middle of each column's top cell,
- * joined to the next column's and to the floor half a cell beyond each side.
- * A snail climbs the sprite's steps instead of jumping them, and lies on the
- * drawn top along a level run. Where the thing stands against a side wall,
- * with no room for that ramp, its top runs to the wall, so a snail coming
- * down the glass steps onto it rather than crawling down over its face.
+ * right for the snails that climb it. A snail keeps to what is drawn: it
+ * stands on top of a column's ink, and it climbs up or down only a face that
+ * is drawn all the way. Where a column hangs over open water (a battlement
+ * over a recessed wall, cheeks wider than the jaw, a cap on a stem) it stays
+ * on what lies below and climbs where the drawing reaches down to it. It
+ * climbs a tall step close against the face, over the face's own cell, so it
+ * never rises through the water beside it, a low step from the middle of one
+ * cell to the middle of the next, and it lies level along a run of tops.
+ * Where the thing stands too near a side glass for a snail to get
+ * down between them, its top runs to the glass, so a snail coming down the
+ * glass steps onto it rather than crawling down over its face.
  */
 export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[]): Pt[] => {
   const k = d.z > 0.5 ? 1 : 0;
   const ground = floorAt(g, k);
-  const { x0, y0, px, w } = shape;
-  if (w < 1) return [];
-  const pts: Pt[] = [];
-  for (let col = 0; col < w; col++) {
-    const row = rows.findIndex((r) => r[col] === '#' || r[col] === 'o');
-    pts.push({ x: x0 + (col + 0.5) * px, y: row < 0 ? ground : y0 + row * px });
-  }
-  const first = pts[0];
-  const last = pts[w - 1];
+  const { x0, y0, px, w, h } = shape;
+  if (w < 1 || h < 1) return [];
+  const x1 = x0 + w * px;
   const lo = leftAt(g, k);
   const hi = rightAt(g, k);
-  pts.unshift(lo > first.x - px && lo < first.x ? { x: lo, y: first.y } : { x: first.x - px, y: ground });
-  pts.push(hi < last.x + px && hi > last.x ? { x: hi, y: last.y } : { x: last.x + px, y: ground });
+  const glassL = x0 - lo < SNAIL_ROOM;
+  const glassR = hi - x1 < SNAIL_ROOM;
+  const ink = (c: number, r: number): boolean => r >= 0 && r < h && (rows[r][c] === '#' || rows[r][c] === 'o');
+  // The row a snail stands on in each column: the top of its ink, or h for the floor.
+  const level: number[] = [];
+  for (let c = 0; c < w; c++) {
+    let r = 0;
+    while (r < h && !ink(c, r)) r++;
+    level.push(r);
+  }
+  // Beside the thing lies the floor, or the glass, which a snail can leave at any height.
+  const beside = (c: number): number | null => (c < 0 ? (glassL ? null : h) : c >= w ? (glassR ? null : h) : level[c]);
+  const drawn = (c: number, from: number, to: number): boolean => {
+    for (let r = from; r < to; r++) if (!ink(c, r)) return false;
+    return true;
+  };
+  // A column whose face over a step is not drawn all the way is stood on lower down,
+  // on the next ink below what it hangs from, or on the floor; until every step is drawn.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let b = 0; b <= w; b++) {
+      const a = beside(b - 1);
+      const c = beside(b);
+      if (a === null || c === null || a === c) continue;
+      const high = a > c ? b : b - 1;
+      if (drawn(high, Math.min(a, c), Math.max(a, c))) continue;
+      let r = level[high];
+      while (r < h && ink(high, r)) r++;
+      while (r < h && !ink(high, r)) r++;
+      level[high] = r;
+      changed = true;
+    }
+  }
+  // Runs of columns stood on at one height, with the floor beyond a side that is clear of the glass.
+  const runs: { level: number; a: number; b: number }[] = [];
+  if (!glassL) runs.push({ level: h, a: -Infinity, b: x0 });
+  for (let c = 0; c < w; c++) {
+    const last = runs[runs.length - 1];
+    const b = c === w - 1 && glassR ? Math.max(hi, x1) : x0 + (c + 1) * px;
+    if (last && last.level === level[c]) last.b = b;
+    else runs.push({ level: level[c], a: c === 0 && glassL ? Math.min(lo, x0) : x0 + c * px, b });
+  }
+  if (!glassR) {
+    const last = runs[runs.length - 1];
+    if (last.level === h) last.b = Infinity;
+    else runs.push({ level: h, a: x1, b: Infinity });
+  }
+  // A step is climbed over one cell's width, as much of it over the higher face's own cell as keeps
+  // the foot within a pixel of the drawing: a low step from the middle of one cell to the middle of
+  // the next, a tall one from a pixel out. A run too narrow for the climbs at both its ends shares
+  // itself between them.
+  const inA = runs.map(() => 0);
+  const inB = runs.map(() => 0);
+  for (let i = 0; i + 1 < runs.length; i++) {
+    const rise = Math.abs(runs[i + 1].level - runs[i].level);
+    const out = Math.min(px / 2, (1 + rise) / rise);
+    const up = runs[i + 1].level < runs[i].level;
+    inB[i] = up ? out : px - out;
+    inA[i + 1] = up ? px - out : out;
+  }
+  const pts: Pt[] = [];
+  const add = (x: number, y: number): void => {
+    const last = pts[pts.length - 1];
+    if (Number.isFinite(x) && !(last && last.x === x && last.y === y)) pts.push({ x, y });
+  };
+  runs.forEach((run, i) => {
+    const room = run.b - run.a;
+    const f = inA[i] + inB[i] > room ? room / (inA[i] + inB[i]) : 1;
+    const y = run.level >= h ? ground : y0 + run.level * px;
+    add(run.a + inA[i] * f, y);
+    add(run.b - inB[i] * f, y);
+  });
   return pts;
 };
 

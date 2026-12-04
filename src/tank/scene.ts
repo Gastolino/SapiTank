@@ -14,8 +14,30 @@ import type { Decor, EggState, Plant, Snail, WishItem, WorldState } from '../wor
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
-import { inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
+import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
+
+/** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
+class Between extends Raster {
+  constructor(
+    r: Raster,
+    private readonly x0: number,
+    private readonly x1: number,
+  ) {
+    super(0, 0);
+    this.w = r.w;
+    this.h = r.h;
+    this.px = r.px;
+  }
+
+  seti(x: number, y: number, v: Pixel): void {
+    if (x >= this.x0 && x <= this.x1) super.seti(x, y, v);
+  }
+
+  set(x: number, y: number, v: Pixel): void {
+    this.seti(Math.round(x), Math.round(y), v);
+  }
+}
 
 /** Decorations in drawing order: caves and homes last, so a rock placed later never covers a mouth. */
 const holesLast = (s: WorldState): Decor[] => {
@@ -64,33 +86,141 @@ const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>
 };
 
 /**
+ * How round a snail turns where the floor, or what stands there, meets a side
+ * glass: along a circle about as big as its shell, so its shell and foot stay
+ * inside the glass as it turns.
+ */
+const TURN = SNAIL_ROOM / 2;
+
+/**
+ * How far above whatever stands at the foot of a side glass a snail coming
+ * down that glass slows to reach it. Only this stretch of the glass changes
+ * when the thing is placed, taken out or grows, so snails higher up never jump.
+ */
+const EASE = 16;
+
+/** A snail's turn at one side glass: a circle of the turning size let down the glass until it rests on what stands there. */
+interface Turn {
+  /** The circle's middle; the run down the glass ends level with it. */
+  cx: number;
+  cy: number;
+  /** Where the circle rests on the ground, nearest the glass. */
+  touch: number;
+}
+
+/** The ground a snail's foot follows in one layer, rounded off where it meets each side glass. */
+interface Ground {
+  /** The foot's height at column x. */
+  at: (x: number) => number;
+  /** The run down a side glass ends at the top of the turn onto the ground: -1 the left glass, 1 the right. */
+  end: (side: -1 | 1) => number;
+  /**
+   * The column of the foot for a place x along the floor: x itself, except in a turn, where the
+   * foot goes round the circle at an even pace instead of dropping fast where it leaves the glass.
+   */
+  foot: (x: number) => number;
+  /**
+   * The slope of the foot's path at place x along the floor, read over three pixels of it, or fewer
+   * beside a glass so it is read inside the tank.
+   */
+  slope: (x: number) => number;
+}
+
+const groundOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>, layer: 0 | 1): Ground => {
+  const support = supportOf(g, s, layer);
+  const lo = leftAt(g, layer);
+  const hi = rightAt(g, layer);
+  const turns: Partial<Record<-1 | 1, Turn>> = {};
+  const turn = (side: -1 | 1): Turn => {
+    const made = turns[side];
+    if (made) return made;
+    const cx = side < 0 ? lo + TURN : hi - TURN;
+    let cy = Infinity;
+    let touch = cx;
+    // From the glass outward, so of two equal resting places the one nearest the glass is kept.
+    for (let i = 0; i <= 48; i++) {
+      const u = side * (TURN - (2 * TURN * i) / 48);
+      const y = support(cx + u) - Math.sqrt(Math.max(0, TURN * TURN - u * u));
+      if (y < cy - 1e-9) {
+        cy = y;
+        touch = cx + u;
+      }
+    }
+    return (turns[side] = { cx, cy, touch });
+  };
+  const zone = 2 * TURN;
+  const at = (x: number): number => {
+    x = clamp(x, lo, hi);
+    const y = support(x);
+    const side = x - lo <= zone ? -1 : hi - x <= zone ? 1 : 0;
+    if (side === 0) return y;
+    const c = turn(side);
+    if ((x - c.touch) * side < 0) return y;
+    return Math.min(y, c.cy + Math.sqrt(Math.max(0, TURN * TURN - (x - c.cx) ** 2)));
+  };
+  const foot = (x: number): number => {
+    const side = x - lo <= zone ? -1 : hi - x <= zone ? 1 : 0;
+    if (side === 0) return x;
+    const c = turn(side);
+    const glass = side < 0 ? lo : hi;
+    const span = (c.touch - glass) * -side;
+    const u = ((x - glass) * -side) / span;
+    if (!(span > 1e-6) || u >= 1) return x;
+    // The angle round the circle from where it touches the glass to where it rests on the ground.
+    const from = side < 0 ? Math.PI : 0;
+    const to = Math.acos(clamp((c.touch - c.cx) / TURN, -1, 1));
+    return c.cx + TURN * Math.cos(from + (to - from) * Math.max(0, u));
+  };
+  return {
+    at,
+    end: (side) => turn(side).cy,
+    foot,
+    slope: (x) => {
+      // Across the foot's own path a little either side, which round a turn lies along the circle.
+      const h = clamp(Math.min(x - lo, hi - x), 1e-3, 1.5);
+      const a = foot(x - h);
+      const b = foot(x + h);
+      return (at(b) - at(a)) / Math.max(b - a, 1e-9);
+    },
+  };
+};
+
+/**
  * A snail's place on its path. On the floor it rides over the rocks, caves
  * and standing things of its layer, so it climbs them instead of passing
- * through them; while it slides between the layers its place blends from
- * one to the other, on the walls as on the floor, so it never jumps.
+ * through them; where the floor, or what stands there, meets a side glass it
+ * turns along a small circle, so it never pokes through the glass; while it
+ * slides between the layers its place blends from one to the other, on the
+ * walls as on the floor, so it never jumps.
  */
 export const snailPlace = (g: TankGeom, n: Snail, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>): SnailPlace => {
   const k = clamp01(n.z);
   const t = k * k * (3 - 2 * k);
   const mix = (a: number, b: number): number => a + (b - a) * t;
-  const front = supportOf(g, s, 0);
-  const back = supportOf(g, s, 1);
+  const front = groundOf(g, s, 0);
+  const back = groundOf(g, s, 1);
   const p0 = snailPos(g, n.p, 0);
   const p1 = snailPos(g, n.p, 1);
-  const x = mix(p0.x, p1.x);
   if (p0.wall !== 0) {
-    // Down a side wall it comes to whatever stands at the wall's foot, the wall's run shortened
-    // to end there, so it steps from the glass onto that without a jump and without waiting.
-    const down = (pos: { x: number; y: number }, k: 0 | 1, support: (x: number) => number): number => {
+    // Down a side glass it comes to the top of its turn onto whatever stands at the glass's foot.
+    // It slows over the last stretch above that instead of the whole glass being shortened, so
+    // it reaches the turn without a jump or a wait, and the glass higher up stays as it was.
+    const down = (pos: { y: number }, k: 0 | 1, ground: Ground): number => {
       const top = snailPos(g, 0, k).y;
       const floor = floorAt(g, k) - 1;
-      return top + ((pos.y - top) / (floor - top)) * (Math.min(floor, support(pos.x)) - top);
+      const bare = floor - TURN;
+      const end = Math.min(bare, ground.end(p0.wall as -1 | 1));
+      const y = top + ((pos.y - top) / (floor - top)) * (bare - top);
+      const ease = Math.max(top, end - EASE);
+      return y <= ease || bare - ease < 1e-9 ? y : ease + ((y - ease) * (end - ease)) / (bare - ease);
     };
-    return { x, y: mix(down(p0, 0, front), down(p1, 1, back)), tx: 0, ty: -p0.wall, nx: -p0.wall, ny: 0 };
+    return { x: mix(p0.x, p1.x), y: mix(down(p0, 0, front), down(p1, 1, back)), tx: 0, ty: -p0.wall, nx: -p0.wall, ny: 0 };
   }
-  const at = (dx: number): number => mix(front(p0.x + dx), back(p1.x + dx));
-  const y = at(0);
-  const slope = (at(1.5) - at(-1.5)) / 3;
+  const x0 = front.foot(p0.x);
+  const x1 = back.foot(p1.x);
+  const x = mix(x0, x1);
+  const y = mix(front.at(x0), back.at(x1));
+  const slope = mix(front.slope(p0.x), back.slope(p1.x));
   const len = Math.hypot(1, slope);
   const tx = 1 / len;
   const ty = slope / len;
@@ -514,8 +644,12 @@ export class TankScene {
     r.set(f.x + 3 * s, f.y, INK);
   }
 
-  private drawSnail(r: Raster, g: TankGeom, n: Snail, s: WorldState): void {
+  private drawSnail(into: Raster, g: TankGeom, n: Snail, s: WorldState): void {
     const at = snailPlace(g, n, s);
+    // Between the side glass of the depth it is at: a head nosing the glass stops there.
+    const k = clamp01(n.z);
+    const t = k * k * (3 - 2 * k);
+    const r = new Between(into, Math.round(leftAt(g, t)), Math.round(rightAt(g, t)));
     const rad = 1 + Math.round(n.size * 1.4 * scaleAt(n.z));
     const reach = rad + 1;
     // The foot lies along the surface; the shell sits on it; the head leads.
