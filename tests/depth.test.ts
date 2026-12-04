@@ -326,6 +326,58 @@ describe('snails', () => {
       }
   });
 
+  it('go behind a wished thing where they crawl within its drawing, and never paint over its face', () => {
+    const s = grown();
+    const g = makeGeom(225, 160, 22, 7);
+    const skull: WishItem = {
+      ...castle,
+      id: 903,
+      name: 'PIRATE SKULL',
+      sprite: ['...######...', '.##########.', '############', '##..####..##', '##..####..##', '############', '####.##.####', '.##########.', '..#oooooo#..', '..#oooooo#..', '..#oooooo#..', '...######...'],
+    };
+    s.plants = [];
+    s.wishes = [skull];
+    s.decor = [{ id: 1, kind: 'wish', fx: 0.5, seed: 900, scale: 1, z: 1, wishId: skull.id }];
+    const sh = wishShape(g, s.decor[0], skull, openingNeed(s.fish));
+    const scene = new TankScene();
+    const draw = (snails: Snail[]): Raster => {
+      s.snails = snails;
+      const r = new Raster(g.w, g.h);
+      scene.drawBackLayer(r, s, g);
+      return r;
+    };
+    const bare = draw([]);
+    // Every pixel the skull draws over its face stays as it was, wherever the snail is along the way.
+    let changedOnFace = 0;
+    let seen = 0;
+    for (let x = sh.x0 - sh.px; x <= sh.x0 + (sh.w + 1) * sh.px; x += 1) {
+      const r = draw([{ ...crawler, p: pOn(g, 1, x), z: 1, zTarget: 1 }]);
+      for (let y = sh.y0; y < sh.y0 + sh.h * sh.px; y++)
+        for (let xx = sh.x0; xx < sh.x0 + sh.w * sh.px; xx++) {
+          const cell = skull.sprite[Math.floor((y - sh.y0) / sh.px)][Math.floor((xx - sh.x0) / sh.px)];
+          if (cell === '.') continue;
+          seen++;
+          if (r.px[y * g.w + xx] !== bare.px[y * g.w + xx]) changedOnFace++;
+        }
+    }
+    expect(seen).toBeGreaterThan(0);
+    expect(changedOnFace).toBe(0);
+  });
+
+  it('cross a part narrower than a snail at the height beside it, not up and down it in a spike', () => {
+    const s = grown();
+    const g = makeGeom(225, 160, 22, 7);
+    const anchor: WishItem = { ...castle, id: 905, name: 'ANCHOR', sprite: ['..###..', '...#...', '.#####.', '...#...', '#..#..#', '##.#.##', '.#####.'] };
+    s.wishes = [anchor];
+    s.decor = [{ id: 1, kind: 'wish', fx: 0.5, seed: 900, scale: 1, z: 0, wishId: anchor.id }];
+    const sh = wishShape(g, s.decor[0], anchor, openingNeed(s.fish));
+    expect(sh.px * 3).toBeLessThan(6 * 2);
+    let highest = Infinity;
+    for (let x = sh.x0; x <= sh.x0 + sh.w * sh.px; x += 0.5) highest = Math.min(highest, snailPlace(g, { ...crawler, p: pOn(g, 0, x) }, s).y);
+    // The ring and the shank rise above the stock; the snail crosses no higher than the stock's top.
+    expect(highest).toBeGreaterThanOrEqual(sh.y0 + 2 * sh.px - 1 - 1e-6);
+  });
+
   it('never draw a snail through the side glass, turning a corner or beside what stands there', () => {
     const s = grown();
     s.plants = [];

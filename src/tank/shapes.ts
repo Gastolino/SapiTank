@@ -221,6 +221,23 @@ export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[])
       changed = true;
     }
   }
+  // A spike narrower than a snail, such as an anchor's shank or a statue's neck, is crossed at the
+  // height of what lies beside it rather than climbed to a point, so the snail passes behind it.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let a = 0; a < w; ) {
+      let b = a;
+      while (b + 1 < w && level[b + 1] === level[a]) b++;
+      const left = beside(a - 1);
+      const right = beside(b + 1);
+      if ((b - a + 1) * px < SNAIL_ROOM && left !== null && right !== null && level[a] < left && level[a] < right) {
+        const to = Math.min(left, right);
+        for (let c = a; c <= b; c++) level[c] = to;
+        changed = true;
+      }
+      a = b + 1;
+    }
+  }
   // Runs of columns stood on at one height, with the floor beyond a side that is clear of the glass.
   const runs: { level: number; a: number; b: number }[] = [];
   if (!glassL) runs.push({ level: h, a: -Infinity, b: x0 });

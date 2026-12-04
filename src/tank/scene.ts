@@ -85,6 +85,34 @@ const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>
   };
 };
 
+/** The radius of a snail's shell, as drawn at its depth. */
+const shellRadius = (n: Snail): number => 1 + Math.round(n.size * 1.4 * scaleAt(n.z));
+
+/**
+ * Whether a snail's shell lies within the drawing of a wished thing standing in
+ * its layer, below the top of the ink in its column. Such a snail crawls behind
+ * the thing, so it is drawn before it and never across its face; one climbing
+ * an outer face, its shell out in the water, stays in front.
+ */
+const behindWish = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>, n: Snail, at: SnailPlace, layer: 0 | 1): boolean => {
+  if (at.tx === 0) return false;
+  const reach = shellRadius(n) + 1;
+  const x = at.x + at.nx * reach;
+  const y = at.y + at.ny * reach;
+  for (const d of s.decor) {
+    if (d.kind !== 'wish' || (d.z > 0.5 ? 1 : 0) !== layer || (d.lift ?? 0) > 0) continue;
+    const item = s.wishes.find((w) => w.id === d.wishId);
+    if (!item) continue;
+    const sh = wishShape(g, d, item, openingNeed(s.fish));
+    const c = Math.floor((x - sh.x0) / sh.px);
+    if (c < 0 || c >= sh.w) continue;
+    let r = 0;
+    while (r < sh.h && item.sprite[r]?.[c] !== '#' && item.sprite[r]?.[c] !== 'o') r++;
+    if (r < sh.h && y > sh.y0 + r * sh.px) return true;
+  }
+  return false;
+};
+
 /**
  * How round a snail turns where the floor, or what stands there, meets a side
  * glass: along a circle about as big as its shell, so its shell and foot stay
@@ -357,13 +385,20 @@ export class TankScene {
     const sc = this.scratch;
     sc.clear(CLEAR);
     for (const p of s.plants) if (p.z > 0.5 && !p.front) this.drawPlant(sc, g, p);
+    // A snail crawling within a wished thing's drawing goes behind it.
+    const snails = s.snails.filter((n) => n.z >= 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
+    const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 1));
+    for (const { n, at } of hidden) this.drawSnail(sc, g, n, at);
     for (const d of holesLast(s)) if (d.z > 0.5) this.drawDecor(sc, g, d, s);
-    for (const n of s.snails) if (n.z >= 0.5) this.drawSnail(sc, g, n, s);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at);
     r.drawHazed(sc, BACK_HAZE);
   }
 
   /** What stands in the front layer, behind a fish that swims there. */
   drawFrontLayer(r: Raster, s: WorldState, g: TankGeom): void {
+    const snails = s.snails.filter((n) => n.z < 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
+    const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 0));
+    for (const { n, at } of hidden) this.drawSnail(r, g, n, at);
     for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
@@ -385,7 +420,7 @@ export class TankScene {
         r.seti(x + 1, y + 1, INK);
       }
     }
-    for (const n of s.snails) if (n.z < 0.5) this.drawSnail(r, g, n, s);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at);
   }
 
   /** The corners where the back glass meets the side glass and the floor, dotted and faint. */
@@ -644,13 +679,12 @@ export class TankScene {
     r.set(f.x + 3 * s, f.y, INK);
   }
 
-  private drawSnail(into: Raster, g: TankGeom, n: Snail, s: WorldState): void {
-    const at = snailPlace(g, n, s);
+  private drawSnail(into: Raster, g: TankGeom, n: Snail, at: SnailPlace): void {
     // Between the side glass of the depth it is at: a head nosing the glass stops there.
     const k = clamp01(n.z);
     const t = k * k * (3 - 2 * k);
     const r = new Between(into, Math.round(leftAt(g, t)), Math.round(rightAt(g, t)));
-    const rad = 1 + Math.round(n.size * 1.4 * scaleAt(n.z));
+    const rad = shellRadius(n);
     const reach = rad + 1;
     // The foot lies along the surface; the shell sits on it; the head leads.
     r.line(at.x - at.tx * reach, at.y - at.ty * reach, at.x + at.tx * reach, at.y + at.ty * reach, INK);
