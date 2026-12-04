@@ -42,7 +42,9 @@ export type DevAction =
   | 'export'
   | 'clear-flags'
   | 'reset-telemetry'
-  | 'quick-flag';
+  | 'quick-flag'
+  | 'forecast'
+  | 'export-save';
 
 type PanelId = 'none' | 'clean' | 'play' | 'shop' | 'kit' | 'dev' | 'report' | 'result' | 'away';
 
@@ -174,8 +176,11 @@ export class Hud {
     if (c.game) this.drawGameBar(r, c.game, c);
     else this.drawToolbar(r, c);
     this.drawBanner(r, c);
-    this.drawToasts(r, c);
-    if (this.panel !== 'none') this.drawPanel(r, c);
+    // Over an open panel, toasts are drawn last and inverted, so a panel never hides them.
+    if (this.panel !== 'none') {
+      this.drawPanel(r, c);
+      this.drawToasts(r, c, true);
+    } else this.drawToasts(r, c, false);
   }
 
   // ------------------------------------------------------------ top bar
@@ -192,7 +197,11 @@ export class Hud {
     this.label(r, title, 3, y);
     drawIcon(r, 'pearl', 3, y + 8);
     this.label(r, String(s.pearls), 9, y + 8);
-    if (s.generation > 1) this.label(r, `GEN ${s.generation}`, 9 + textWidth(String(s.pearls)) + 6, y + 8);
+    let leftEnd = 9 + textWidth(String(s.pearls));
+    if (s.generation > 1) {
+      this.label(r, `GEN ${s.generation}`, leftEnd + 6, y + 8);
+      leftEnd += 6 + textWidth(`GEN ${s.generation}`);
+    }
 
     const h = hourOfDay(s);
     const clock = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
@@ -220,9 +229,9 @@ export class Hud {
     }
     if (s.fish?.alive) {
       const days = Math.floor((s.simTime - s.fish.bornAt) / 86_400_000);
-      const age = `DAY ${days + 1}`;
-      x2 -= textWidth(age);
-      this.label(r, age, x2, y + 10);
+      // On a narrow screen the age shortens, and then gives way, rather than run into the pearls.
+      const age = [`DAY ${days + 1}`, `D${days + 1}`].find((a) => x2 - textWidth(a) >= leftEnd + 5);
+      if (age) this.label(r, age, x2 - textWidth(age), y + 10);
     }
   }
 
@@ -323,13 +332,20 @@ export class Hud {
     this.button(r, cx, y + 2, 11, 9, () => this.clearModes(), false, (bx, by, inv) => drawIcon(r, 'close', bx + 3, by + 2, inv ? PAPER : INK));
   }
 
-  private drawToasts(r: Raster, c: HudContext): void {
+  private drawToasts(r: Raster, c: HudContext, overPanel: boolean): void {
     this.toasts = this.toasts.filter((t) => t.until > this.time);
     let y = c.safeTop + (this.feedMode || this.trimMode || this.placing ? 46 : 24);
     for (const t of this.toasts) {
       for (const line of wrap(t.text, r.w - 12)) {
-        this.label(r, line, Math.floor((r.w - textWidth(line)) / 2), y);
-        y += CHAR_H + 2;
+        const x = Math.floor((r.w - textWidth(line)) / 2);
+        if (overPanel) {
+          r.fillRect(x - 2, y - 2, textWidth(line) + 4, CHAR_H + 3, INK);
+          drawText(r, line, x, y, PAPER);
+          y += CHAR_H + 3;
+        } else {
+          this.label(r, line, x, y);
+          y += CHAR_H + 2;
+        }
       }
       y += 2;
     }
@@ -460,6 +476,7 @@ export class Hud {
     rows.push({ text: 'OPEN THE REPORT', onClick: () => this.openReport() });
     rows.push({ text: 'FLAG THIS MOMENT', value: c.flagCount ? String(c.flagCount) : '', onClick: () => this.onCommand({ kind: 'dev', action: 'flag' }) });
     rows.push({ text: 'EXPORT THE REPORT AS TEXT', onClick: () => this.onCommand({ kind: 'dev', action: 'export' }) });
+    rows.push({ text: 'EXPORT THE SAVE FILE', onClick: () => this.onCommand({ kind: 'dev', action: 'export-save' }) });
     rows.push({
       text: `QUICK FLAG BUTTON ${c.quickFlag ? 'ON' : 'OFF'}`,
       onClick: () => this.onCommand({ kind: 'dev', action: 'quick-flag' }),
@@ -617,15 +634,17 @@ export class Hud {
     const pw = Math.min(r.w - 6, 176);
     const inner = pw - 10;
     const px = Math.floor((r.w - pw) / 2);
-    const top = c.safeTop + 21;
-    const bottom = r.h - c.safeBottom - 30;
+    // A short window (a phone on its side) gets the whole height and a one-row head.
+    const compact = r.h - c.safeBottom - 30 - (c.safeTop + 21) < 90;
+    const top = compact ? c.safeTop + 2 : c.safeTop + 21;
+    const bottom = compact ? r.h - c.safeBottom - 2 : r.h - c.safeBottom - 30;
     const maxH = bottom - top;
 
     const blocks = this.sectionBlocks(r, sec, inner, c);
-    // Page the blocks to fit the height left under the title and the section pager.
-    const head = 30;
+    // Page the blocks to fit the height left under the head, keeping room for MORE.
+    const head = compact ? 16 : 30;
     const footer = 11;
-    const room = Math.max(30, maxH - head - footer - 6);
+    const room = Math.max(CHAR_H + 3, maxH - head - footer - 6);
     const pages: Block[][] = [[]];
     let used = 0;
     for (const b of blocks) {
@@ -639,30 +658,43 @@ export class Hud {
     if (this.reportPage >= pages.length) this.reportPage = 0;
     const shown = pages[this.reportPage];
     const contentH = shown.reduce((a, b) => a + b.h, 0);
-    const height = Math.min(maxH, head + contentH + (pages.length > 1 ? footer : 0) + 6);
+    // With several pages the panel keeps its full height, so MORE stays under the finger.
+    const height = pages.length > 1 ? maxH : Math.min(maxH, head + contentH + 6);
     const py = top;
 
     r.fillRect(px - 1, py - 1, pw + 2, height + 2, PAPER);
     r.rect(px, py, pw, height, INK);
     r.rect(px + 2, py + 2, pw - 4, height - 4, INK);
     this.hit(px, py, pw, height, () => undefined);
-    drawText(r, 'REPORT', px + 5, py + 5, INK);
-    this.button(r, px + pw - 13, py + 3, 10, 9, () => (this.panel = 'none'), false, (bx, by, inv) =>
-      drawIcon(r, 'close', bx + 3, by + 2, inv ? PAPER : INK),
-    );
-    r.hline(px + 3, px + pw - 4, py + 13, INK);
-
-    // Section pager: previous, the section name and position, next.
-    const pagerY = py + 16;
-    this.button(r, px + 5, pagerY, 11, 10, () => this.stepSection(-1), false, (bx, by, inv) => drawText(r, '<', bx + 4, by + 2, inv ? PAPER : INK));
-    this.button(r, px + pw - 16, pagerY, 11, 10, () => this.stepSection(1), false, (bx, by, inv) => drawText(r, '>', bx + 4, by + 2, inv ? PAPER : INK));
+    const close = () => (this.panel = 'none');
     const label = `${sec.title} ${this.reportSection + 1}/${n}`;
-    drawText(r, label, px + Math.floor((pw - textWidth(label)) / 2), pagerY + 2, INK);
+    if (compact) {
+      // One row: previous, the section, next, close.
+      const rowY = py + 3;
+      this.button(r, px + 5, rowY, 11, 10, () => this.stepSection(-1), false, (bx, by, inv) => drawText(r, '<', bx + 4, by + 2, inv ? PAPER : INK));
+      this.button(r, px + pw - 29, rowY, 11, 10, () => this.stepSection(1), false, (bx, by, inv) => drawText(r, '>', bx + 4, by + 2, inv ? PAPER : INK));
+      this.button(r, px + pw - 15, rowY, 10, 10, close, false, (bx, by, inv) => drawIcon(r, 'close', bx + 3, by + 3, inv ? PAPER : INK));
+      drawText(r, label, px + 17 + Math.max(0, Math.floor((pw - 47 - textWidth(label)) / 2)), rowY + 2, INK);
+    } else {
+      drawText(r, 'REPORT', px + 5, py + 5, INK);
+      this.button(r, px + pw - 13, py + 3, 10, 9, close, false, (bx, by, inv) => drawIcon(r, 'close', bx + 3, by + 2, inv ? PAPER : INK));
+      r.hline(px + 3, px + pw - 4, py + 13, INK);
+      // Section pager: previous, the section name and position, next.
+      const pagerY = py + 16;
+      this.button(r, px + 5, pagerY, 11, 10, () => this.stepSection(-1), false, (bx, by, inv) => drawText(r, '<', bx + 4, by + 2, inv ? PAPER : INK));
+      this.button(r, px + pw - 16, pagerY, 11, 10, () => this.stepSection(1), false, (bx, by, inv) => drawText(r, '>', bx + 4, by + 2, inv ? PAPER : INK));
+      drawText(r, label, px + Math.floor((pw - textWidth(label)) / 2), pagerY + 2, INK);
+    }
 
     let y = py + head;
     const x = px + 5;
+    const limit = py + height - 3 - (pages.length > 1 ? footer + 1 : 0);
     for (const b of shown) {
-      if (y + b.h > py + height - 3) break;
+      if (y + b.h > limit) {
+        // Only a chart taller than the whole window can fail to fit its own page.
+        if (b === shown[0]) drawText(r, 'TOO TALL FOR THIS WINDOW', x, y, INK);
+        break;
+      }
       b.draw(x, y, inner);
       y += b.h;
     }
@@ -700,13 +732,41 @@ export class Hud {
     if (sec.id === 'behaviour')
       blocks.push(action('RESTART THE RECORD', '', () => this.onCommand({ kind: 'dev', action: 'reset-telemetry' })));
     for (const line of sec.lines) blocks.push(...this.lineBlocks(r, line, inner));
+    if (sec.timeline?.rows.length) blocks.push(this.timelineBlock(r, sec.timeline, inner));
     if (sec.heat) blocks.push(this.heatBlock(r, sec.heat, inner));
     for (const chart of sec.charts ?? []) blocks.push(this.chartBlock(r, chart, inner));
     return blocks;
   }
 
+  /** A note as one block per wrapped line, with a dotted rule beside it, so a page can break inside it. */
+  private noteBlocks(r: Raster, note: string, inner: number): Block[] {
+    const lines = wrap(note, inner - 6);
+    return lines.map((text, i) => ({
+      h: CHAR_H + 1 + (i === lines.length - 1 ? 2 : 0),
+      draw: (x: number, y: number) => {
+        for (let yy = y; yy < y + CHAR_H; yy += 2) r.seti(x + 1, yy, INK);
+        drawText(r, text, x + 5, y, INK);
+      },
+    }));
+  }
+
   private lineBlocks(r: Raster, line: RLine, inner: number): Block[] {
     const out: Block[] = [];
+    if (line.action) {
+      const action = line.action;
+      out.push({
+        h: CHAR_H + 3,
+        draw: (x, y, w) => {
+          const inv = this.isPressed(x - 1, y - 1);
+          if (inv) r.fillRect(x - 1, y - 1, w, CHAR_H + 2, INK);
+          drawText(r, '>', x, y, inv ? PAPER : INK);
+          drawText(r, line.label, x + 6, y, inv ? PAPER : INK);
+          this.hit(x - 1, y - 1, w, CHAR_H + 2, () => this.onCommand({ kind: 'dev', action }));
+        },
+      });
+      if (line.note) out.push(...this.noteBlocks(r, line.note, inner));
+      return out;
+    }
     const label = line.label;
     const value = line.value ?? '';
     const lw = textWidth(label.trimStart()) + (label.length - label.trimStart().length) * 2;
@@ -727,8 +787,15 @@ export class Hud {
       h: CHAR_H + 3,
       draw: (x, y, w) => {
         const indent = (label.length - label.trimStart().length) * 2;
-        drawText(r, label.trimStart(), x + indent, y, INK);
-        if (line.level === 'bad' && !value) r.fillRect(x - 3, y, 1, CHAR_H - 1, INK);
+        const text = label.trimStart();
+        // A line without a value carries its mark on the label: inverted when bad, dotted when to watch.
+        if (!value && line.level === 'bad') {
+          r.fillRect(x + indent - 1, y - 1, textWidth(text) + 2, CHAR_H + 1, INK);
+          drawText(r, text, x + indent, y, PAPER);
+        } else {
+          drawText(r, text, x + indent, y, INK);
+          if (!value && line.level === 'watch') for (let xx = x + indent; xx < x + indent + textWidth(text); xx += 2) r.seti(xx, y + CHAR_H, INK);
+        }
         if (!split) drawValue(x, y, w);
         if (line.bar !== undefined && !split) {
           const bx = x + lw + 4;
@@ -742,19 +809,7 @@ export class Hud {
       },
     });
     if (split) out.push({ h: CHAR_H + 2, draw: (x, y, w) => drawValue(x, y, w) });
-    if (line.note) {
-      const lines = wrap(line.note, inner - 6);
-      out.push({
-        h: lines.length * (CHAR_H + 1) + 2,
-        draw: (x, y) => {
-          for (let i = 0; i < lines.length; i++) {
-            const ly = y + i * (CHAR_H + 1);
-            for (let yy = ly; yy < ly + CHAR_H; yy += 2) r.seti(x + 1, yy, INK);
-            drawText(r, lines[i], x + 5, ly, INK);
-          }
-        },
-      });
-    }
+    if (line.note) out.push(...this.noteBlocks(r, line.note, inner));
     return out;
   }
 
@@ -767,7 +822,7 @@ export class Hud {
       draw: (x, y, w) => {
         const now = present.length ? present[present.length - 1] : null;
         const nowText = now === null ? '-' : now >= 100 ? now.toFixed(0) : now.toFixed(2);
-        drawText(r, `${chart.label} ${chart.hours}H`, x, y, INK);
+        drawText(r, `${chart.label} ${chart.span}`, x, y, INK);
         drawText(r, `NOW ${nowText}`, x + w - textWidth(`NOW ${nowText}`), y, INK);
         const cy = y + CHAR_H + 3;
         r.rect(x, cy, w, chartH, INK);
@@ -801,6 +856,34 @@ export class Hud {
           prev = { x: pxp, y: pyp };
         }
         void inner;
+      },
+    };
+  }
+
+  /** An ethogram: one row of cells per behaviour, oldest on the left, so rhythms and loops show at a glance. */
+  private timelineBlock(r: Raster, tl: NonNullable<RSection['timeline']>, inner: number): Block {
+    const caption = wrap(tl.caption, inner);
+    const capH = caption.length * (CHAR_H + 1) + 2;
+    const rowH = CHAR_H + 2;
+    const labelW = Math.max(...tl.rows.map((row) => textWidth(row.label.slice(0, 5)))) + 3;
+    return {
+      h: capH + tl.rows.length * rowH + 3,
+      draw: (x, y, w) => {
+        caption.forEach((line, i) => drawText(r, line, x, y + i * (CHAR_H + 1), INK));
+        const gx = x + labelW;
+        const gw = w - labelW;
+        tl.rows.forEach((row, i) => {
+          const ry = y + capH + i * rowH;
+          drawText(r, row.label.slice(0, 5), x, ry, INK);
+          const n = row.cells.length;
+          for (let c = 0; c < n; c++) {
+            if (!row.cells[c]) continue;
+            const x0 = gx + Math.floor((c / n) * gw);
+            const x1 = gx + Math.floor(((c + 1) / n) * gw);
+            r.fillRect(x0, ry + 1, Math.max(1, x1 - x0), CHAR_H - 2, INK);
+          }
+          for (let xx = gx; xx < gx + gw; xx += 2) r.seti(xx, ry + CHAR_H, INK);
+        });
       },
     };
   }

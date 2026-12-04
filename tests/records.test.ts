@@ -96,11 +96,24 @@ describe('care log and food accounting', () => {
     expect(s.ledger.foodRotted).toBeCloseTo(dropped - first.value, 6);
   });
 
+  it('accounts for every pellet: eaten, rotted, vacuumed or still in the water', () => {
+    const s = hatched();
+    s.fish!.stomach = 1e9; // A full fish eats nothing, so the food settles.
+    for (let i = 0; i < 4; i++) dropFood(s, 0.2 + i * 0.2);
+    advance(s, 10 * 60, { ownerPresent: false });
+    expect(s.pellets.some((p) => p.settledAt !== null)).toBe(true);
+    vacuumGravel(s);
+    const L = s.ledger;
+    const inWater = s.pellets.reduce((a, p) => a + p.value, 0);
+    expect(L.foodVacuumed).toBeGreaterThan(0);
+    expect(L.foodEaten + L.foodRotted + L.foodVacuumed + inWater).toBeCloseTo(L.foodDropped, 6);
+  });
+
   it('marks automatic care in the log', () => {
     const s = hatched();
     s.debug.autoCare = { feed: true, waterChangeEveryDays: 1 };
     advance(s, 26 * 3600, { ownerPresent: false });
-    const auto = s.careLog.filter((e) => e.detail === 'AUTO');
+    const auto = s.careLog.filter((e) => e.auto);
     expect(auto.some((e) => e.kind === 'feed')).toBe(true);
     expect(auto.some((e) => e.kind === 'water')).toBe(true);
   });

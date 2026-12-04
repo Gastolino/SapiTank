@@ -51,7 +51,7 @@ describe('developer report', () => {
     const s = caredFor(6);
     const r = buildReport(input(s));
     const rate = growthOf(s, s.fish!).ratePerDay;
-    const shown = line(r, 'growth', 'RATE')!.value!;
+    const shown = line(r, 'growth', 'RATE NOW')!.value!;
     expect(shown).toBe(`+${rate.toFixed(2)}/DAY`);
   });
 
@@ -129,7 +129,7 @@ describe('developer report', () => {
       },
     ];
     // The brain and body are only read for the live lines; a minimal stand-in serves.
-    const brain = { current: 'cruise', lastScores: [], fatigue: 0.2, curiosity: 0.5, fear: 0 } as unknown as ReportInput['brain'];
+    const brain = { current: 'cruise', lastScores: [], decisions: [], fatigue: 0.2, curiosity: 0.5, fear: 0 } as unknown as ReportInput['brain'];
     const body = {} as FishBody;
     const r = buildReport(input(s, { telemetry: t, flags, brain, body }));
     const text = reportToText(r, flags);
@@ -177,7 +177,23 @@ describe('report helpers', () => {
     meanSpeed: 1,
     stillShare: 0.8,
     nightRestShare: 0.9,
+    nightShare: 0,
+    clipped: false,
     events: { startled: 0, curious: 0, ignored: 0, ate: 0, refused: 0, surfaced: 0, popped: 0 },
+    seen: ['rest', 'cruise'],
+    foodEpisodes: 0,
+    noticeMedian: null,
+    biteMedian: null,
+    foodIgnored: 0,
+    bumpsPerMin: 0,
+    stalls: 0,
+    repeatChance: 0,
+    cycle: null,
+    ownerLed: 0,
+    cutShort: null,
+    posture: { level: 1, tilted: 0, up: 0, down: 0, samples: 10 },
+    circlesPerMin: 0,
+    liveShare: 1,
     ...over,
   });
 
@@ -189,6 +205,29 @@ describe('report helpers', () => {
   it('calls the same fish by day under-varied and still', () => {
     const v = behaviourVerdicts(stats({}), false);
     expect(v.some((x) => x.level !== 'ok')).toBe(true);
+  });
+
+  it('judges night by how much of the window was dark, not by the hour of the report', () => {
+    expect(behaviourVerdicts(stats({ nightShare: 0.9 })).every((x) => x.level === 'ok')).toBe(true);
+    expect(behaviourVerdicts(stats({ nightShare: 0.1 })).some((x) => x.level !== 'ok')).toBe(true);
+  });
+
+  it('does not call sequences a loop when chance alone repeats them', () => {
+    const lively = { variety: 0.5, spread: 0.6, stillShare: 0.1, switchesPerMin: 2, shares: [{ id: 'cruise' as const, share: 0.5, seconds: 300 }] };
+    expect(behaviourVerdicts(stats({ ...lively, trigrams: 20, repeatRate: 0.7, repeatChance: 0.6 }), false).some((x) => x.level === 'bad')).toBe(false);
+    expect(behaviourVerdicts(stats({ ...lively, trigrams: 20, repeatRate: 0.9, repeatChance: 0.3 }), false).some((x) => x.level === 'bad')).toBe(true);
+  });
+
+  it('calls four back-to-back repeats of a short cycle a loop', () => {
+    const lively = { variety: 0.5, spread: 0.6, stillShare: 0.1, switchesPerMin: 2, shares: [{ id: 'cruise' as const, share: 0.5, seconds: 300 }] };
+    const v = behaviourVerdicts(stats({ ...lively, cycle: { pattern: ['cruise', 'rest'], times: 4 } }), false);
+    expect(v.some((x) => x.level === 'bad' && x.text.includes('IN A ROW'))).toBe(true);
+  });
+
+  it('flags a still fish that points its nose up', () => {
+    const lively = { variety: 0.5, spread: 0.6, stillShare: 0.1, switchesPerMin: 2, shares: [{ id: 'cruise' as const, share: 0.5, seconds: 300 }] };
+    const v = behaviourVerdicts(stats({ ...lively, posture: { level: 0.4, tilted: 0.1, up: 0.5, down: 0, samples: 40 } }), false);
+    expect(v.some((x) => x.text.includes('NOSE UP'))).toBe(true);
   });
 
   it('detects a loop of repeated sequences', () => {

@@ -76,6 +76,12 @@ export interface FishState {
   stage: Stage;
   /** Horizontal position the client last reported, used to place an egg after death. */
   lastFx: number;
+  /** When the fish entered each stage, by the tank clock. */
+  stageLog: { stage: Stage; t: number }[];
+  /** Days the egg took to hatch. */
+  eggDays: number;
+  /** Whether the fish looks unwell now, so the warning fires once per spell of illness. */
+  unwell: boolean;
 }
 
 export interface Pellet {
@@ -154,10 +160,91 @@ export interface Ledger {
   foodDropped: number;
   foodEaten: number;
   foodRotted: number;
+  /** Uneaten food the gravel vacuum lifted before it rotted. */
+  foodVacuumed: number;
+  /** Food eaten beyond a comfortable stomach, which brings swim bladder trouble. */
+  foodOver: number;
+  /** Nitrogen bookkeeping in parts per million since the tank began. */
+  ammoniaMade: number;
+  nitrateMade: number;
+  nitrateTaken: number;
+  nitrateChanged: number;
+  waterChanges: number;
+  /** Hourly buckets of presence minutes that passed at a time speed above 1, which inflate time together. */
+  accelPresence: number[];
+  /** Pearls earned since the tank began, by source, and spent in the shop. */
+  pearlsEarned: Partial<Record<'visit' | 'meal' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game', number>>;
+  pearlsSpent: number;
+  /** Running figures for the current day, written to the daybook when the day ends. */
+  day: DayAccumulator;
+}
+
+export interface DayAccumulator {
+  hours: number;
+  fishHours: number;
+  healthMin: number | null;
+  stressMax: number | null;
+  ammoniaMax: number;
+  nitriteMax: number;
+  nitrateMax: number;
+  enrichHours: number;
+  presenceMin: number;
+  accelMin: number;
+  pearls: number;
+  /** Cumulative counters at the start of the day, for daily totals. */
+  start: { t: number; foodDropped: number; foodEaten: number; foodRotted: number; foodVacuumed?: number; waterChanges: number; growth: number | null };
+}
+
+/** One row per simulated day, for trends longer than the hourly history. */
+export interface DayRow {
+  day: number;
+  t: number;
+  generation: number;
+  stage: Stage | null;
+  growth: number | null;
+  growthGained: number | null;
+  healthMin: number | null;
+  stressMax: number | null;
+  ammoniaMax: number;
+  nitriteMax: number;
+  nitrateMax: number;
+  enrichMean: number | null;
+  foodDropped: number;
+  foodEaten: number;
+  foodRotted: number;
+  /** Uneaten food the gravel vacuum lifted before it rotted. */
+  foodVacuumed?: number;
+  waterChanges: number;
+  presenceMin: number;
+  accelMin: number;
+  pearls: number;
+}
+
+/** What killed a fish, recorded at the moment of death. */
+export interface DeathRecord {
+  t: number;
+  generation: number;
+  name: string;
+  ageDays: number;
+  stage: Stage;
+  lengthPx: number;
+  tank: string;
+  byDev: boolean;
+  /** The largest health drains at death, in health per day. */
+  drains: [string, number][];
+  readings: Record<string, number>;
+}
+
+/** A compact record of the tank at a turning point: a stage, an illness, a death or a warning. */
+export interface TurningPoint {
+  t: number;
+  event: string;
+  text: string;
+  readings: Record<string, number | string>;
 }
 
 /** Something the owner did to care for the tank. */
-export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name';
+export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name' | 'dev';
 
 export interface CareEntry {
   t: number;
@@ -165,6 +252,8 @@ export interface CareEntry {
   /** Food units for feeding, the score for a game, the item for a purchase. */
   amount?: number;
   detail?: string;
+  /** True when automatic care (a developer setting) did it, not the owner. */
+  auto?: boolean;
 }
 
 /** An hourly reading of the tank, kept for trends. Fish fields are null while there is no living fish. */
@@ -178,14 +267,18 @@ export interface Sample {
   foodDropped: number;
   foodEaten: number;
   foodRotted: number;
+  foodVacuumed?: number;
+  /** Cumulative counters, so the report can take differences over a day; absent in older saves. */
+  foodOver?: number;
+  ammoniaMade?: number;
+  nitrateMade?: number;
+  nitrateTaken?: number;
+  nitrateChanged?: number;
   growth: number | null;
   health: number | null;
   stress: number | null;
   nutrition: number | null;
-  hunger: number | null;
   bond: number | null;
-  enrichment: number | null;
-  comfort: number;
 }
 
 export interface WorldEvent {
@@ -224,13 +317,23 @@ export interface WorldState {
   warnings: { ammonia: boolean; nitrite: boolean; nitrate: boolean; algae: boolean };
   /** The owner's most recent care actions, newest last. */
   careLog: CareEntry[];
+  /** When each kind of care last happened, kept apart from the bounded log so old actions are not forgotten. */
+  lastCareAt: Partial<Record<CareKind, number>>;
   /** Hourly readings, newest last, covering the last three days. */
   history: Sample[];
   /** Hour index of the last sample. */
   historyHour: number;
+  /** One row per simulated day, newest last, covering about two months. */
+  daybook: DayRow[];
+  /** The last few deaths and their causes. */
+  deaths: DeathRecord[];
+  /** Readings at the moments that mattered, newest last. */
+  turningPoints: TurningPoint[];
   debug: { enrichmentOverride: number | null; autoCare: AutoCare | null };
 }
 
 export interface StepContext {
   ownerPresent: boolean;
+  /** The client's time speed; above 1, simulated presence outpaces the owner's real attention. */
+  speed?: number;
 }

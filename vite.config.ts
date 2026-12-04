@@ -5,7 +5,8 @@ import { defineConfig } from 'vitest/config';
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 const commit = (() => {
   try {
-    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    // "-dirty" marks a build made from uncommitted changes, so a report names the code that ran.
+    return execSync('git describe --always --dirty', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
   } catch {
     return 'unknown';
   }
@@ -21,5 +22,6 @@ export default defineConfig({
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
   },
   server: { host: true, port: 5173 },
-  test: { globals: true, environment: 'node' },
+  // Only the project's own tests; reviews keep scratch copies of older code under scripts/.
+  test: { globals: true, environment: 'node', include: ['tests/**/*.test.ts'] },
 });

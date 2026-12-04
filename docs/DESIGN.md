@@ -175,9 +175,14 @@ Code keeps every number. Claude never holds the record of how hungry the fish is
 4. The iPhone shell and its integrations.
 5. Fish-sitting, visits and mating between owners.
 
+### Judging the prototype
+
+Testers judge step 1 with the developer report in the DEV panel. It shows what the fish did over the last ten minutes, how often its sequences repeated beyond what chance alone would produce, how long the tester watched with no panel open, and what holds back growth. When a tester sees something wrong or wonderful, they flag the moment, and the flag keeps the fish's last twenty seconds and the decision behind what it was doing. The behaviour section ends in a compact record of the same figures, and the mind will read a record of that kind when it audits the fish for predictability.
+
 ## Open items
 
 - The product's name.
 - The price of the subscription and the terms for linked API keys.
 - The growth numbers above are a first calibration. They need testing against how often owners visit in practice.
+- When a browser refuses the page its storage, as sandboxed frames do, the prototype keeps the tank in memory. Each visit then starts a new tank, the report says STORAGE MEMORY ONLY, and testers must export before they close the page. The server in step 2 removes this limit.
 - Mini-games: Bubble Tap is the first. Owners will later teach the fish games of their own, which needs the mind layer.

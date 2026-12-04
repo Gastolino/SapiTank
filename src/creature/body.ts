@@ -102,9 +102,11 @@ export class FishBody {
       dx = Math.sign(Math.cos(this.heading) || 1) * Math.abs(dy) * 0.8;
     }
     let desired = Math.atan2(dy, dx);
-    if (cmd.speed <= 0.4 && dist < 4) {
-      // Hovering at its spot: the fish keeps its heading instead of spinning round the target.
-      desired = this.heading + noise1(time * 0.2 + this.seed, this.seed + 1) * 0.15;
+    if (cmd.speed <= 0.4 && dist < 6) {
+      // Hovering at its spot: the fish levels out facing the way it was going, instead of
+      // pointing at a target beneath its nose or turning circles around it.
+      const level = Math.cos(this.heading) >= 0 ? 0 : Math.PI;
+      desired = level + noise1(time * 0.2 + this.seed, this.seed + 1) * 0.12;
     }
     desired += noise1(time * 0.35 + this.seed * 0.01, this.seed) * cmd.wander;
 
@@ -157,23 +159,41 @@ export class FishBody {
     this.contain(b);
   }
 
+  /** Times the head ran into the side glass while swimming at speed. */
+  bumps = 0;
+  private pinned = false;
+
   private contain(b: Bounds): void {
+    const fast = this.speed > this.cruise * 0.3 && !this.limp;
+    const side = this.clamp(b);
+    // Count the moment of impact, not every frame spent against the glass. The surface and the gravel are not glass.
+    if (side && !this.pinned && fast) this.bumps += 1;
+    this.pinned = side;
+  }
+
+  /**
+   * Keeps the head inside the water. The fish slides along the glass and loses
+   * speed instead of flipping round in a single frame; steering turns it away.
+   */
+  private clamp(b: Bounds): boolean {
+    let hit = false;
+    let side = false;
     if (this.x < b.left) {
       this.x = b.left;
-      if (Math.cos(this.heading) < 0) this.heading = Math.PI - this.heading;
-    }
-    if (this.x > b.right) {
+      hit = side = true;
+    } else if (this.x > b.right) {
       this.x = b.right;
-      if (Math.cos(this.heading) > 0) this.heading = Math.PI - this.heading;
+      hit = side = true;
     }
     if (this.y < b.top) {
       this.y = b.top;
-      if (Math.sin(this.heading) < 0) this.heading = -this.heading;
-    }
-    if (this.y > b.bottom) {
+      hit = true;
+    } else if (this.y > b.bottom) {
       this.y = b.bottom;
-      if (Math.sin(this.heading) > 0) this.heading = -this.heading;
+      hit = true;
     }
+    if (hit && !this.limp) this.speed *= 0.85;
+    return side;
   }
 
   private followChain(dt: number): void {

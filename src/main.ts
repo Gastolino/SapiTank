@@ -20,6 +20,7 @@ import {
   eventsSince,
   freshSeed,
   killFish,
+  logDev,
   nameFish,
   nightness,
   recordGame,
@@ -37,8 +38,9 @@ import type { PointerView } from './creature/brain';
 import { Hud } from './ui/hud';
 import type { HudCommand } from './ui/hud';
 import { Sheet } from './ui/sheet';
-import { FlagStore, takeSnapshot } from './dev/flags';
-import { buildReport, reportToText } from './dev/report';
+import { FLAG_TAGS, FlagStore, describeBehaviour, takeSnapshot } from './dev/flags';
+import { buildReport, reportToShortText, reportToText } from './dev/report';
+import { Forecast } from './dev/forecast';
 import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
 import { GAMES } from './games/registry';
@@ -47,6 +49,7 @@ import type { MiniGame } from './games/types';
 const SPEED_KEY = 'sapitank.dev.speed';
 
 /** Local storage, or an in-memory stand-in where the browser refuses it (private modes, sandboxed frames). */
+let storageMode = 'local' as 'local' | 'memory';
 const openStorage = (): Storage => {
   try {
     const s = window.localStorage;
@@ -54,6 +57,7 @@ const openStorage = (): Storage => {
     s.removeItem('sapitank.probe');
     return s;
   } catch {
+    storageMode = 'memory';
     const m = new Map<string, string>();
     return {
       getItem: (k: string) => m.get(k) ?? null,
@@ -112,6 +116,45 @@ let quickFlag = storage.getItem(QUICK_FLAG_KEY) !== 'off';
 /** The recent window for behaviour statistics in the report. */
 const REPORT_WINDOW_S = 600;
 
+const forecast = new Forecast();
+/** How long the tester has watched the tank with nothing open over it, in real seconds. */
+const watching = { total: 0, longest: 0, current: 0, lastBreak: null as string | null };
+/** Real seconds spent at each time speed this session, and frame pacing over the last minute. */
+const speedTime = new Map<number, number>();
+const slowFrames: number[] = [];
+let worstFrameMs = 0;
+let worstFrameAt = 0;
+const EXPORT_KEY = 'sapitank.dev.lastexport';
+
+interface ExportMark {
+  n: number;
+  realMs: number;
+  simTime: number;
+  growth: number | null;
+  health: number | null;
+  bond: number | null;
+  flags: number;
+  tank: number;
+  generation: number;
+}
+
+const readExportMark = (): ExportMark | null => {
+  try {
+    const raw = storage.getItem(EXPORT_KEY);
+    return raw ? (JSON.parse(raw) as ExportMark) : null;
+  } catch {
+    return null;
+  }
+};
+
+const deviceLine = (): string => {
+  const dpr = window.devicePixelRatio || 1;
+  const touch = window.matchMedia?.('(pointer: coarse)').matches ? 'TOUCH' : 'MOUSE';
+  const framed = window.self !== window.top ? 'IN A FRAME' : 'TOP WINDOW';
+  const portrait = window.innerHeight > window.innerWidth ? 'PORTRAIT' : 'LANDSCAPE';
+  return `${window.innerWidth}X${window.innerHeight} CSS PX AT ${dpr}X, ${portrait}, ${touch}, ${framed} | TANK ${geom.w}X${geom.h} PX AT ${tankScale}X, WATER ${geom.right - geom.left}X${geom.gravelY - geom.surfaceY} | UI ${uiRaster.w}X${uiRaster.h} AT ${uiScale}X`;
+};
+
 const makeReport = (): DevReport =>
   buildReport({
     world,
@@ -124,43 +167,140 @@ const makeReport = (): DevReport =>
     speed,
     fps,
     windowSec: REPORT_WINDOW_S,
+    session: (() => {
+      const mark = readExportMark();
+      const total = [...speedTime.values()].reduce((a, b) => a + b, 0) || 1;
+      return {
+        storage: storageMode,
+        watching: { ...watching },
+        device: deviceLine(),
+        frames: { slowPerMin: slowFrames.length, worstMs: worstFrameMs },
+        speeds: [...speedTime.entries()].sort((a, b) => b[1] - a[1]).map(([v, t]) => ({ speed: v, share: t / total })),
+        reportNo: (mark?.n ?? 0) + 1,
+        since: mark && mark.tank === world.seed ? mark : null,
+      };
+    })(),
+    forecast: forecast.runs.length
+      ? { running: forecast.running, done: forecast.done, progress: forecast.progress, startedAtSim: forecast.startedAtSim, results: forecast.results }
+      : null,
   });
 
-/** Captures what the fish is doing now and asks the tester what they noticed. */
+/** Captures what the fish is doing now and asks the tester what they noticed. The tank pauses meanwhile. */
 function flagMoment(): void {
-  const snap = takeSnapshot(world, creature.body ? creature.brain : null, creature.body, { w: geom.w, h: geom.h }, speed, !!game);
-  const flag = flags.add(snap, world.simTime, Date.now());
-  hud.toast(`FLAG #${flag.id} KEPT: ${snap.behaviour.toUpperCase()}.`);
+  if (sheet.isOpen) return;
+  const trail = creature.body ? creature.telemetry.trail(20) : [];
+  // Positions are fractions of the water, the same frame the behaviour heat map uses.
+  const water = { left: geom.left, top: geom.surfaceY, w: geom.right - geom.left, h: geom.gravelY - geom.surfaceY };
+  const snap = takeSnapshot(world, creature.body ? creature.brain : null, creature.body, water, speed, !!game, trail);
+  const report = makeReport();
+  snap.alerts = report.sections
+    .filter((sec) => sec.id !== 'summary')
+    .flatMap((sec) => sec.lines.filter((l) => l.level === 'bad' || l.level === 'watch').map((l) => `${l.level === 'bad' ? '!!' : '!'} ${sec.title} ${l.label.trim()}${l.value ? ' ' + l.value : ''}`))
+    .slice(0, 5);
+  const flag = flags.add(snap, world.simTime, Date.now(), world.seed);
+  hud.toast(`FLAG #${flag.id}: THE FISH WAS ${describeBehaviour(snap.behaviour).toUpperCase()}.`);
+  const finish = (sh: Sheet, note: string, tag?: string) => {
+    flags.setNote(flag.id, note);
+    if (tag) flags.setTag(flag.id, tag);
+    sh.close();
+    const what = `${tag ? ' AS ' + tag : ''}${note.trim() ? ' WITH A NOTE' : ''}`;
+    if (storageMode === 'memory') {
+      // This page cannot save, so the flag lasts only as long as the page stays open.
+      hud.toast(`FLAG #${flag.id} KEPT${what} UNTIL THIS PAGE CLOSES.`);
+      if (flags.list.length === 1 || flags.list.length % 5 === 0) hud.toast('THIS PAGE CANNOT SAVE: EXPORT YOUR FLAGS BEFORE CLOSING IT.', 8);
+    } else hud.toast(`FLAG #${flag.id} SAVED${what}.`);
+  };
   sheet.open({
     title: `Flag #${flag.id}: what did you notice?`,
-    input: { placeholder: 'Optional note, for example: it swam in the same circle three times' },
-    primary: {
-      label: 'Save note',
-      onClick: (value, sh) => {
-        flags.setNote(flag.id, value);
-        sh.close();
-        hud.toast(value.trim() ? `NOTE SAVED ON FLAG #${flag.id}.` : `FLAG #${flag.id} SAVED WITHOUT A NOTE.`);
-      },
-    },
-    secondary: { label: 'Skip', onClick: (sh) => sh.close() },
-    hint: 'The fish was ' + snap.behaviour + (snap.recent.length ? ', after ' + snap.recent.slice(-3).join(', ') : '') + '.',
+    input: { placeholder: 'What did you see? (optional)' },
+    extraLabel: 'Or tap one word to save:',
+    extra: FLAG_TAGS.map((tag) => ({ label: tag, onClick: (value: string, sh: Sheet) => finish(sh, value, tag) })),
+    primary: { label: 'Save note', onClick: (value, sh) => finish(sh, value) },
+    secondary: { label: 'Skip', onClick: (sh) => finish(sh, '') },
+    hint:
+      `The fish was ${describeBehaviour(snap.behaviour)}` +
+      (snap.recent.length ? `; before that, ${snap.recent.slice(-3).map(describeBehaviour).join(', then ')}` : '') +
+      '. The tank is paused.',
   });
 }
 
-function exportReport(): void {
-  const text = reportToText(makeReport(), flags.list);
+/** Clearing flags loses the tester's notes, so it asks first. */
+function confirmClearFlags(): void {
+  if (sheet.isOpen || !flags.list.length) return;
+  const n = flags.list.length;
+  sheet.open({
+    title: `Clear all ${n} flag${n === 1 ? '' : 's'}?`,
+    primary: {
+      label: 'Clear them',
+      onClick: (_value, sh) => {
+        flags.clear();
+        sh.close();
+        hud.toast('ALL FLAGS CLEARED.');
+      },
+    },
+    secondary: { label: 'Keep them', onClick: (sh) => sh.close() },
+    hint: 'Their notes and tags go with them. Export the report first to keep a copy.',
+  });
+}
+
+/** Opens the report as text, with buttons for the short, full and save-file versions. */
+function exportReport(format: 'short' | 'full' | 'save' = 'short'): void {
+  if (sheet.isOpen) return;
+  const texts = {
+    short: () => reportToShortText(makeReport(), flags.list),
+    full: () => reportToText(makeReport(), flags.list, world),
+    save: () => JSON.stringify({ build: buildLabel(), savedAtReal: Date.now(), state: world }),
+  };
+  const hints = {
+    short: 'Short version for a chat message. Copy it and paste it with your feedback.',
+    full: 'Full version with every section, flag details and the daybook.',
+    save: 'The whole tank as data, so it can be replayed exactly. It is long.',
+  };
+  let current = format;
+  const text = texts[current]();
   sheet.open({
     title: 'Developer report',
     text,
+    extraLabel: 'Version:',
+    extra: (['short', 'full', 'save'] as const).map((k) => ({
+      label: k === 'save' ? 'Save file' : k === 'short' ? 'Short' : 'Full',
+      onClick: (_v: string, sh: Sheet) => {
+        current = k;
+        const t = texts[k]();
+        sh.setText(t);
+        sh.hint(`${hints[k]} ${t.length.toLocaleString()} characters.`);
+      },
+    })),
     primary: {
       label: 'Copy',
       onClick: async (_value, sh) => {
         const ok = await sh.copyText();
-        sh.hint(ok ? 'Copied. Paste it into the chat with your feedback.' : 'Copy was blocked here: the text is selected, so copy it by hand.');
+        sh.hint(ok ? `Copied the ${current} version. Paste it into the chat with your feedback.` : 'Copy was blocked here: the text is selected, so copy it by hand.');
+        if (current !== 'save') {
+          // The next report says what changed since this one.
+          const prev = readExportMark();
+          const fish = world.fish?.alive ? world.fish : null;
+          const mark: ExportMark = {
+            n: (prev?.n ?? 0) + 1,
+            realMs: Date.now(),
+            simTime: world.simTime,
+            growth: fish ? fish.growth : null,
+            health: fish ? fish.health : null,
+            bond: fish ? fish.bond : null,
+            flags: flags.list.length,
+            tank: world.seed,
+            generation: world.generation,
+          };
+          try {
+            storage.setItem(EXPORT_KEY, JSON.stringify(mark));
+          } catch {
+            // Without storage the next report cannot compare.
+          }
+        }
       },
     },
     secondary: { label: 'Close', onClick: (sh) => sh.close() },
-    hint: `${text.split('\n').length} lines. Paste it into the chat with your feedback.`,
+    hint: `${hints[current]} ${text.length.toLocaleString()} characters.`,
   });
 }
 
@@ -180,6 +320,7 @@ function noticeLines(s: WorldState): string[] {
   return lines;
 }
 
+if (storageMode === 'memory') hud.toast('THIS PAGE CANNOT SAVE: THE TANK RESTARTS WHEN IT CLOSES. EXPORT THE REPORT FIRST.', 10);
 if (loaded.fresh) {
   hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
   hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
@@ -393,26 +534,35 @@ function devAction(action: string): void {
   const fish = world.fish;
   switch (action) {
     case 'hatch':
-      if (world.egg) world.egg.progress = 1;
+      if (world.egg) {
+        world.egg.progress = 1;
+        logDev(world, 'HATCH NOW');
+      }
       break;
     case 'grow':
-      if (fish?.alive) fish.growth += 5;
+      if (fish?.alive) {
+        fish.growth += 5;
+        logDev(world, 'GROWTH +5');
+      }
       break;
     case 'kill':
-      killFish(world);
+      killFish(world, true);
       break;
     case 'autocare':
       world.debug.autoCare = world.debug.autoCare ? null : { feed: true, waterChangeEveryDays: 7 };
+      logDev(world, world.debug.autoCare ? 'AUTO CARE ON' : 'AUTO CARE OFF');
       hud.toast(world.debug.autoCare ? 'AUTO CARE FEEDS AT 08 AND 19, AND CHANGES WATER WEEKLY.' : 'AUTO CARE OFF.');
       break;
     case 'enrich':
       world.debug.enrichmentOverride = world.debug.enrichmentOverride === null ? 0.8 : null;
+      logDev(world, world.debug.enrichmentOverride !== null ? 'FULL ENRICHMENT ON' : 'FULL ENRICHMENT OFF');
       break;
     case 'dirty':
       world.water.ammonia += 0.6;
       world.water.nitrate += 40;
       world.water.algae = Math.max(world.water.algae, 0.5);
       world.water.detritus += 3;
+      logDev(world, 'FOUL THE WATER');
       break;
     case 'reset':
       wipe(storage);
@@ -430,8 +580,7 @@ function devAction(action: string): void {
       exportReport();
       break;
     case 'clear-flags':
-      flags.clear();
-      hud.toast('ALL FLAGS CLEARED.');
+      confirmClearFlags();
       break;
     case 'reset-telemetry':
       creature.telemetry.reset(creature.time);
@@ -440,6 +589,13 @@ function devAction(action: string): void {
     case 'quick-flag':
       quickFlag = !quickFlag;
       storage.setItem(QUICK_FLAG_KEY, quickFlag ? 'on' : 'off');
+      break;
+    case 'forecast':
+      forecast.start(world, 30);
+      hud.toast('FORECASTING 30 DAYS UNDER THREE KINDS OF CARE.');
+      break;
+    case 'export-save':
+      exportReport('save');
       break;
   }
 }
@@ -450,7 +606,7 @@ window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (key === 'f') flagMoment();
   else if (key === 'r') hud.panel === 'report' ? (hud.panel = 'none') : hud.openReport();
-  else if (key === 'e') exportReport();
+  else if (key === 'e') exportReport('short');
   else if (hud.panel === 'report' && (key === 'arrowright' || key === 'arrowleft')) hud.stepSection(key === 'arrowright' ? 1 : -1);
   else return;
   e.preventDefault();
@@ -519,14 +675,34 @@ window.addEventListener('pagehide', () => save(storage, world));
 let lastFrame = performance.now();
 
 const frame = (now: number): void => {
-  const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000));
+  const raw = now - lastFrame;
+  const dt = Math.min(0.1, Math.max(0, raw / 1000));
   lastFrame = now;
+  // Frame pacing over the last minute, before the clamp hides long frames.
+  if (raw > 50 && raw < 5000) slowFrames.push(now);
+  while (slowFrames.length && now - slowFrames[0] > 60_000) slowFrames.shift();
+  if (raw < 5000 && (raw > worstFrameMs || now - worstFrameAt > 60_000)) {
+    worstFrameMs = raw;
+    worstFrameAt = now;
+  }
+  speedTime.set(speed, (speedTime.get(speed) ?? 0) + dt);
   hudClock += dt;
   if (dt > 0) fps = fps * 0.95 + (1 / dt) * 0.05;
   resize();
 
   const visible = document.visibilityState === 'visible';
-  advance(world, dt * speed, { ownerPresent: visible });
+  // The tank pauses while a sheet is open, so a note typed at high speed does not cost the fish hours.
+  if (!sheet.isOpen) advance(world, dt * speed, { ownerPresent: visible, speed });
+  forecast.step(6);
+  const watchingNow = visible && hud.panel === 'none' && !sheet.isOpen && !namePromptOpen;
+  if (watchingNow) {
+    watching.total += dt;
+    watching.current += dt;
+    watching.longest = Math.max(watching.longest, watching.current);
+  } else if (watching.current > 0) {
+    watching.lastBreak = !visible ? 'THE PAGE WAS HIDDEN' : sheet.isOpen ? 'A SHEET OPENED' : namePromptOpen ? 'THE NAMING PROMPT OPENED' : `THE ${hud.panel.toUpperCase()} PANEL OPENED`;
+    watching.current = 0;
+  }
   for (const e of eventsSince(world, lastSeq)) {
     lastSeq = e.seq;
     hud.toast(e.text);
@@ -537,14 +713,14 @@ const frame = (now: number): void => {
     creature.brain.onOwnerArrive(pendingArrival, world.fish.bond);
     pendingArrival = null;
   }
-  if (world.fish?.alive && !world.fish.name && !namePromptOpen) openNamePrompt();
+  if (world.fish?.alive && !world.fish.name && !namePromptOpen && !sheet.isOpen) openNamePrompt();
 
   if (game) {
     game.update(dt, geom);
     if (game.over) finishGame();
   }
   const pv = pointerView();
-  const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null);
+  const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
   if (game) for (const id of out.pops) game.fishPop(id);
   scene.update(dt, world, geom);
 
@@ -622,11 +798,16 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     feed: (fx: number) => dropFood(world, fx),
     tap: (x: number, y: number) => tankTap(x, y),
     report: () => makeReport(),
-    reportText: () => reportToText(makeReport(), flags.list),
+    reportText: () => reportToText(makeReport(), flags.list, world),
     flag: () => flagMoment(),
     openReport: (section?: number, page?: number) => hud.openReport(section, page),
     get telemetry() {
       return creature.telemetry;
     },
+    get forecast() {
+      return forecast;
+    },
+    shortText: () => reportToShortText(makeReport(), flags.list),
+    exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
   };
 }

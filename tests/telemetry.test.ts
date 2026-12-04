@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REPERTOIRE, Telemetry } from '../src/creature/telemetry';
+import { REPERTOIRE, Telemetry, longestCycle, shuffledRepeatRate } from '../src/creature/telemetry';
 import type { BehaviourId } from '../src/creature/brain';
 import type { FishBody } from '../src/creature/body';
 
@@ -94,3 +94,64 @@ describe('behaviour telemetry', () => {
     expect(end).toBeGreaterThan(179);
   });
 });
+
+describe('loop detection', () => {
+  it('finds a short cycle repeated back to back, and how many times', () => {
+    const seq = ['rest', 'cruise', 'graze', 'cruise', 'graze', 'cruise', 'graze', 'cruise', 'graze', 'hide'];
+    const c = longestCycle(seq);
+    expect(c).not.toBeNull();
+    expect(c!.pattern.length).toBe(2);
+    expect(c!.times).toBe(4);
+  });
+
+  it('reports nothing for a sequence without back-to-back repeats', () => {
+    expect(longestCycle(['rest', 'cruise', 'graze', 'hide', 'rest', 'explore', 'cruise', 'patrol'])).toBeNull();
+  });
+
+  it('gives a high chance baseline when only two behaviours alternate', () => {
+    const seq: string[] = [];
+    for (let i = 0; i < 30; i++) seq.push(i % 2 ? 'rest' : 'cruise');
+    // With two behaviours and no repeats of one behaviour, every order is the same alternation.
+    expect(shuffledRepeatRate(seq)).toBeGreaterThan(0.9);
+  });
+
+  it('gives a lower chance baseline when many behaviours are in use', () => {
+    const ids = ['rest', 'cruise', 'graze', 'hide', 'explore', 'patrol', 'forage', 'investigate'];
+    const seq: string[] = [];
+    for (let i = 0; i < 40; i++) seq.push(ids[(i * 5) % ids.length]);
+    expect(shuffledRepeatRate(seq)).toBeLessThan(0.6);
+  });
+
+  it('is repeatable, so two reports of the same record agree', () => {
+    const seq = ['rest', 'cruise', 'graze', 'cruise', 'hide', 'rest', 'graze', 'cruise', 'rest', 'hide', 'cruise'];
+    expect(shuffledRepeatRate(seq)).toBe(shuffledRepeatRate(seq));
+  });
+});
+
+describe('window coverage', () => {
+  it('reports the share of the window spent in darkness', () => {
+    const t = new Telemetry();
+    t.reset(0);
+    const dt = 1 / 30;
+    let time = 0;
+    for (let i = 0; i < 30 * 120; i++) {
+      time += dt;
+      t.frame(dt, time, 'rest', fakeBody(40, 40, 0), AREA, i >= 30 * 30);
+    }
+    expect(t.stats().nightShare).toBeCloseTo(0.75, 1);
+  });
+
+  it('says when old acts have fallen out of the record', () => {
+    const t = new Telemetry();
+    t.reset(0);
+    const script: [BehaviourId, number][] = [];
+    for (let i = 0; i < 330; i++) script.push(['cruise', 1], ['rest', 1]);
+    play(t, script);
+    const s = t.stats();
+    expect(s.clipped).toBe(true);
+    // The kept acts cover the last 600 of 660, about 600 seconds.
+    expect(s.seconds).toBeLessThan(t.observed);
+    expect(s.seconds).toBeGreaterThan(550);
+  });
+});
+

@@ -1,4 +1,4 @@
-import { advance, createWorld, freshSeed } from './world';
+import { advance, createWorld, freshDay, freshSeed } from './world';
 import { needDaily } from './biology';
 import type { WorldEvent, WorldState } from './types';
 
@@ -34,15 +34,35 @@ export const migrate = (state: WorldState): WorldState => {
   L.foodDropped ??= 0;
   L.foodEaten ??= 0;
   L.foodRotted ??= 0;
+  L.foodVacuumed ??= 0;
+  L.foodOver ??= 0;
+  L.ammoniaMade ??= 0;
+  L.nitrateMade ??= 0;
+  L.nitrateTaken ??= 0;
+  L.nitrateChanged ??= 0;
+  L.waterChanges ??= 0;
+  L.accelPresence ??= new Array(24).fill(0);
+  L.pearlsEarned ??= {};
+  L.pearlsSpent ??= 0;
   s.warnings ??= { ammonia: false, nitrite: false, nitrate: false, algae: false };
   s.careLog ??= [];
+  s.lastCareAt ??= {};
   s.history ??= [];
   s.historyHour ??= Math.floor(s.simTime / 3_600_000);
+  s.daybook ??= [];
+  s.deaths ??= [];
+  s.turningPoints ??= [];
   s.debug ??= { enrichmentOverride: null, autoCare: null };
   if (s.fish) {
-    const f = s.fish as WorldState['fish'] & Record<string, unknown>;
-    f!.needRolling ??= needDaily(f!.growth);
+    const f = s.fish as NonNullable<WorldState['fish']> & Record<string, unknown>;
+    f.needRolling ??= needDaily(f.growth);
+    f.stageLog ??= [{ stage: f.stage, t: f.bornAt }];
+    f.eggDays ??= 2;
+    f.unwell ??= f.illness.ich > 0.3 || f.illness.finrot > 0.3 || f.illness.swimBladder > 0.3;
   }
+  // The day accumulator reads the ledger's counters, so it is filled last.
+  L.day ??= freshDay(state);
+  L.day.pearls ??= 0;
   return state;
 };
 

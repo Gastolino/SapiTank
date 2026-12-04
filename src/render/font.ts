@@ -72,10 +72,30 @@ export const CHAR_H = 6;
 
 export const textWidth = (s: string): number => (s.length ? s.length * CHAR_W - 1 : 0);
 
+/** Typographic characters a phone keyboard inserts, mapped onto the ones the pixel font has. */
+const TYPOGRAPHIC: Record<string, string> = {
+  '\u2018': "'",
+  '\u2019': "'",
+  '\u201C': '"',
+  '\u201D': '"',
+  '\u2013': '-',
+  '\u2014': '-',
+  '\u2026': '...',
+  '\u00D7': 'X',
+  '\u00A0': ' ',
+};
+
+/** Text the pixel font can draw: typographic marks become plain ones and accents fall away. */
+export const pixelSafe = (s: string): string =>
+  s
+    .replace(/[\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u00D7\u00A0]/g, (c) => TYPOGRAPHIC[c] ?? c)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
 export const drawText = (r: Raster, s: string, x: number, y: number, v: Pixel = INK): void => {
   let cx = Math.round(x);
   const cy = Math.round(y);
-  for (const raw of s.toUpperCase()) {
+  for (const raw of pixelSafe(s).toUpperCase()) {
     const bits = BITS[raw] ?? BITS['?'];
     for (let i = 0; i < 15; i++) if (bits[i]) r.seti(cx + (i % 3), cy + Math.floor(i / 3), v);
     cx += CHAR_W;

@@ -47,6 +47,8 @@ export class Creature {
   telemetry = new Telemetry();
   private identity = '';
   private reportTimer = 0;
+  /** Pellets this full fish has already turned away from. */
+  private refused = new Set<number>();
   time = 0;
 
   /** Keeps the body in step with the world: creates it on hatching, removes it when the fish is gone. */
@@ -77,6 +79,7 @@ export class Creature {
     scene: TankScene,
     pointer: PointerView | null,
     game: GameTarget[] | null,
+    speed = 1,
   ): BrainOutputs {
     this.time += dt;
     const out: BrainOutputs = { eat: [], pops: [], ripples: [] };
@@ -89,14 +92,23 @@ export class Creature {
     body.headDown = fish.illness.swimBladder * 0.8;
     const cmd = this.brain.think(dt, body, senses, out);
     body.update(dt, cmd, senses.bounds, this.time);
-    if (fish.alive) this.telemetry.frame(dt, this.time, this.brain.current, body, senses.bounds, senses.night > 0.5);
-    for (const id of out.eat) {
-      if (eatPellet(s, id)) this.telemetry.event('ate');
-      else {
+    if (fish.alive) {
+      this.telemetry.pellets(this.time, s.pellets.map((p) => p.id));
+      const cause = this.brain.decisions[this.brain.decisions.length - 1]?.trigger ?? 'done';
+      this.telemetry.frame(dt, this.time, this.brain.current, body, senses.bounds, senses.night > 0.5, cmd.speed, cause, speed);
+    }
+    for (const id of out.eat) if (eatPellet(s, id)) this.telemetry.event('ate');
+    // The brain only reaches for food while there is room for it, so a refusal is food at the mouth of a full fish.
+    if (fish.alive && !senses.canEat && senses.pellets.length) {
+      const reach = maxHalfWidth(body.length, fish.stage) + 4;
+      for (const p of senses.pellets) {
+        if (this.refused.has(p.id) || Math.hypot(p.x - body.x, p.y - body.y) > reach) continue;
+        this.refused.add(p.id);
         this.brain.full(this.time);
         this.telemetry.event('refused');
       }
     }
+    if (this.refused.size > 40) for (const id of this.refused) if (!s.pellets.some((p) => p.id === id)) this.refused.delete(id);
     for (const x of out.ripples) {
       scene.ripple(x);
       this.telemetry.event('surfaced');

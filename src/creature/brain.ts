@@ -112,6 +112,36 @@ export interface MindHints {
 
 const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
 
+/** Why the fish started a behaviour: the end of the last one, a better option, or an event. */
+export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death';
+
+export interface Decision {
+  t: number;
+  chosen: BehaviourId;
+  trigger: Trigger;
+  /** The options in contention, after habituation and noise, best first. */
+  top: { id: BehaviourId; score: number }[];
+  /** The chance the roll gave the chosen option; 1 for an event that forces it. */
+  chance: number;
+}
+
+/** What has to be true for each behaviour to appear, for testers who have not seen it yet. */
+export const BEHAVIOUR_GATES: Record<string, string> = {
+  cruise: 'ANY TIME BY DAY WHILE IT IS NOT TIRED.',
+  rest: 'WHEN IT IS TIRED, AT NIGHT, OR WHEN IT IS WEAK.',
+  investigate: 'WHEN IT IS CURIOUS AND SOMETHING IS NEW; A NEW PLANT OR ROCK HELPS.',
+  forage: 'WHEN IT IS HUNGRY; GREEDY FISH FORAGE MORE.',
+  eat: 'DROP FOOD WHILE ITS STOMACH IS NOT FULL.',
+  beg: 'IN THE HOUR BEFORE A FEEDING TIME IT HAS LEARNED.',
+  hide: 'WHEN IT IS STRESSED OR FRIGHTENED; SHY FISH HIDE MORE.',
+  greet: 'COME BACK AFTER AT LEAST TWO MINUTES AWAY.',
+  follow: 'DRAG A FINGER THROUGH THE WATER; BOLD, BONDED FISH FOLLOW.',
+  bubbles: 'BY DAY, IN PLAYFUL FISH THAT ARE NOT TIRED.',
+  patrol: 'WHEN STRESS RISES ABOVE 0.35.',
+  sulk: 'AFTER MORE THAN A DAY ALONE, IN A FISH WITH A WEAK BOND.',
+  surface: 'NOW AND THEN BY DAY; CURIOUS FISH DO IT MORE.',
+};
+
 export class Brain {
   current: BehaviourId = 'cruise';
   private until = 0;
@@ -139,6 +169,8 @@ export class Brain {
   timeIn: Partial<Record<BehaviourId, number>> = {};
   history: { id: BehaviourId; t: number }[] = [];
   lastScores: { id: BehaviourId; score: number }[] = [];
+  /** The last twenty decisions, newest last. */
+  decisions: Decision[] = [];
   mind: MindHints = { mood: 0, interest: null };
 
   /** Called when the owner opens the tank after being away. */
@@ -156,12 +188,12 @@ export class Brain {
     if (threat > 0.28) {
       this.fear = clamp01(this.fear + threat);
       this.threat = { ...p };
-      this.begin('startle', body, s);
+      this.force('startle', 'tap-fright', body, s);
       return 'startled';
     }
     if (s.bond > 0.3 && d < near * 2.2) {
       this.poi = { key: 'tap', x: p.x, y: p.y, kind: 'tap', cover: false };
-      this.begin('investigate', body, s, true);
+      this.force('investigate', 'tap-curious', body, s, true);
       return 'curious';
     }
     return 'ignored';
@@ -178,10 +210,10 @@ export class Brain {
     this.updateDrives(dt, body, s);
     this.gulp = Math.max(0, this.gulp - dt);
 
-    if (s.game && this.current !== 'play' && this.current !== 'dead') this.begin('play', body, s);
+    if (s.game && this.current !== 'play' && this.current !== 'dead') this.force('play', 'game', body, s);
     if (!s.game && this.current === 'play') this.until = 0;
     if (s.pointer?.down && s.pointer.dragging && this.current !== 'follow' && this.current !== 'startle') {
-      if (this.score('follow', body, s) > 0.45) this.begin('follow', body, s);
+      if (this.score('follow', body, s) > 0.45) this.force('follow', 'drag', body, s);
     }
 
     if (now >= this.until) this.decide(body, s);
@@ -190,7 +222,7 @@ export class Brain {
       const scores = this.scoreAll(body, s);
       this.currentScore = scores.find((x) => x.id === this.current)?.score ?? this.currentScore;
       const best = scores[0];
-      if (best && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores);
+      if (best && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
     }
     return this.tick(dt, body, s, out);
   }
@@ -266,7 +298,18 @@ export class Brain {
     return list;
   }
 
-  private decide(body: FishBody, s: Senses, scores = this.scoreAll(body, s)): void {
+  private record(t: number, chosen: BehaviourId, trigger: Trigger, top: { id: BehaviourId; score: number }[], chance: number): void {
+    this.decisions.push({ t, chosen, trigger, top: top.map((x) => ({ id: x.id, score: Math.round(x.score * 100) / 100 })), chance: Math.round(chance * 100) / 100 });
+    if (this.decisions.length > 20) this.decisions.shift();
+  }
+
+  /** Starts a behaviour that an event forces, and records why. */
+  private force(id: BehaviourId, trigger: Trigger, body: FishBody, s: Senses, keepPoi = false): void {
+    this.record(s.time, id, trigger, this.lastScores.slice(0, 4), 1);
+    this.begin(id, body, s, keepPoi);
+  }
+
+  private decide(body: FishBody, s: Senses, scores = this.scoreAll(body, s), trigger: Trigger = 'done'): void {
     const top = scores.slice(0, 4);
     const total = top.reduce((a, x) => a + x.score * x.score, 0);
     let roll = Math.random() * total;
@@ -280,6 +323,8 @@ export class Brain {
     }
     this.currentScore = top.find((x) => x.id === chosen)?.score ?? 0.2;
     this.lastCheck = s.time;
+    const picked = top.find((x) => x.id === chosen);
+    this.record(s.time, chosen, trigger, top, picked && total > 0 ? (picked.score * picked.score) / total : 1);
     this.begin(chosen, body, s);
   }
 
@@ -495,7 +540,7 @@ export class Brain {
         this.lookAt = { x: this.anchor.x, y: s.gravelY };
         const settled = s.pellets.find((p) => p.settled && dist(p.x, p.y, body.x, body.y) < 10 + W);
         if (settled && s.canEat && (now >= this.fullUntil || s.hunger >= 0.5)) {
-          this.begin('eat', body, s);
+          this.force('eat', 'food-found', body, s);
           return cmd(settled.x, settled.y, cruise, 4, 0.3, true, 0);
         }
         if (this.sub === 0) {
@@ -623,6 +668,6 @@ export class Brain {
   }
 
   die(body: FishBody, s: Senses): void {
-    if (this.current !== 'dead') this.begin('dead', body, s);
+    if (this.current !== 'dead') this.force('dead', 'death', body, s);
   }
 }
