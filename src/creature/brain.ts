@@ -103,8 +103,10 @@ export interface Senses {
   feedX: number;
   canEat: boolean;
   game: { id: number; x: number; y: number; r: number }[] | null;
-  /** What the fish wants by itself now, once its mind has woken; null when nothing. */
+  /** What the fish wants by itself now, once its mind has woken; null when nothing, or when the owner cannot be asked. */
   want: WishKind | null;
+  /** Where the "?" button sits across the tank, where the fish comes to ask; null when unknown. */
+  askX: number | null;
 }
 
 export interface BrainOutputs {
@@ -266,9 +268,14 @@ export class Brain {
     return 'ignored';
   }
 
-  /** The owner has just offered something: the fish is drawn to come and look while it is judged. */
-  onAsked(): void {
-    if (this.current !== 'dead') this.greetPending = true;
+  /**
+   * The owner has just offered something: a fish free to answer is drawn to come
+   * and look while it is judged. One that could not show an answer either, being
+   * in its hole, frightened or asleep at night, stays where it is.
+   */
+  onAsked(night: number): void {
+    if (this.current === 'dead' || this.den || this.fear > 0.2 || (this.current === 'rest' && night > 0.5)) return;
+    this.greetPending = true;
   }
 
   /**
@@ -294,7 +301,8 @@ export class Brain {
       return;
     }
     const busy = this.current === 'startle' || this.current === 'play' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
-    if (this.fear >= 0.5 || this.den || busy) {
+    // Frightened is as think() has it: above 0.2 the fish keeps to the back, where it could not show a yes.
+    if (this.fear > 0.2 || this.den || busy) {
       if (a.kind === 'yes' && this.tucked) {
         this.glintUntil = s.time + 1;
         this.answer = null;
@@ -443,6 +451,10 @@ export class Brain {
   private force(id: BehaviourId, trigger: Trigger, body: FishBody, s: Senses, keepPoi = false): void {
     this.record(s.time, id, trigger, this.lastScores.slice(0, 4), 1);
     this.begin(id, body, s, keepPoi, trigger);
+    // The next look for something better comes a while after this start, not against an old score;
+    // an answer to an offer is not dropped for anything much less pressing.
+    this.lastCheck = s.time;
+    if (trigger === 'wish') this.currentScore = Math.max(this.currentScore, 1);
   }
 
   private decide(body: FishBody, s: Senses, scores = this.scoreAll(body, s), trigger: Trigger = 'done'): void {
@@ -758,15 +770,19 @@ export class Brain {
       }
       case 'greet':
         this.greetPending = false;
-        this.until = now + rnd(5, 8);
+        // A yes has time for a slow fish to come from the far side and show it.
+        this.until = now + (this.answerYes ? 15 : rnd(5, 8));
         this.depthGoal = this.within(body, 0, 0.25);
         break;
-      case 'ask':
-        // It goes to the glass by the "?" in the corner and shows you it wants something.
-        this.until = now + rnd(6, 10);
+      case 'ask': {
+        // It goes to the glass by the "?" and shows you it wants something. It has time to get
+        // there at its own pace; the nudging has its own time once it arrives.
         this.depthGoal = this.within(body, 0, 0.2);
-        this.target = { x: clamp(s.width * 0.86, b.left + 6, b.right - 6), y: Math.max(b.top + 4, s.gravelY - W - 10) };
+        this.target = { x: clamp(s.askX ?? s.width * 0.86, b.left + 6, b.right - 6), y: Math.max(b.top + 4, s.gravelY - W - 10) };
+        const away = dist(body.x, body.y, this.target.x, this.target.y);
+        this.until = now + Math.min(25, 4 + away / Math.max(2, 0.5 * body.cruise));
         break;
+      }
       case 'follow':
         this.until = now + 600;
         this.depthGoal = this.within(body, 0, 0.25);
@@ -1050,6 +1066,7 @@ export class Brain {
             this.sub = 1;
             this.count = 0;
             this.subUntil = now + 0.8;
+            this.until = now + rnd(6, 10);
           }
           return { ...cmd(p.x, p.y, cruise * 0.9, 10, 0.1, true, 0.05), stop: true, near: 8 + W };
         }

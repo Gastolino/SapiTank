@@ -58,6 +58,7 @@ import {
   recordNoJudgement,
   recordWish,
   touchWish,
+  wantOffer,
   wishFacts,
   wishesClosedReason,
   wishesOpen,
@@ -272,31 +273,41 @@ function wishAsk(words: string, page: WishKind | null): WishAsk {
 }
 
 const WANT_WORDS: Record<WishKind, string> = { food: 'something to eat', decor: 'a place to hide in', game: 'something to play with', thing: 'something new' };
-const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a home', game: 'a toy', thing: 'something new to look at' };
+
+/** Why asking waits, after Claude said it had been asked too much. */
+const restText = (usage: boolean, name: string): string =>
+  usage ? 'CLAUDE CAN ANSWER AGAIN WHEN YOUR USAGE LIMIT RESETS.' : `${name} HAS HAD ENOUGH QUESTIONS FOR NOW. ASK AGAIN IN A MINUTE.`;
 
 /**
  * The owner offers the fish something. The sheet closes as soon as the owner
  * offers; the fish shows its answer with its body when the mind has judged.
  * When the fish has been showing that it wants something, the sheet says so,
- * and an empty offer offers that kind of thing.
+ * and an empty offer offers that kind of thing, unless the fish has it already.
  */
 function askWish(page: WishKind | null): void {
   if (sheet.isOpen) return;
   const name = world.fish?.name ? world.fish.name.toUpperCase() : 'YOUR FISH';
+  // Asking shows only once Claude can answer in this view; until then the "?" pages offer nothing to ask with.
+  if (mind.gate !== 'open') {
+    if (mind.gate === 'off') hud.toast('ASKING IS OFF IN THIS VIEW.', 5);
+    return;
+  }
   if (!wishesOpen(world)) return hud.toast(wishesClosedReason(world), 6);
-  if (mind.gate === 'off') return hud.toast('ASKING IS OFF IN THIS VIEW.', 5);
   if (pendingAsk) return hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
   if (world.wishes.length >= WISH_LIMIT) return hud.toast('THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.', 6);
+  const rest = mind.restingAt(Date.now());
+  if (rest) return hud.toast(restText(rest.usage, name), 6);
   const want = world.want && (page === null || page === world.want.kind) ? world.want.kind : null;
+  const fallback = want ? wantOffer(world, want) : null;
   const fishName = world.fish?.name || 'your fish';
   const example: Record<WishKind, string> = { food: 'a hot dog', decor: 'a pirate skull to live in', game: 'a ball', thing: 'a television' };
   sheet.open({
     title: want ? `${fishName} seems to want ${WANT_WORDS[want]}` : `Ask ${fishName} if it would like something`,
-    input: { placeholder: want ? `For example: ${example[want]}, or leave it empty` : `For example: ${example[page ?? 'thing']}` },
+    input: { placeholder: `For example: ${example[want ?? page ?? 'thing']}${fallback ? ', or leave it empty' : ''}` },
     primary: {
       label: 'Offer',
       onClick: (value, sh) => {
-        const words = value.trim() || (want ? WANT_OFFER[want] : '');
+        const words = value.trim() || (fallback ?? '');
         if (words.length < 2) {
           sh.hint('Type what you would like to offer.');
           return;
@@ -332,7 +343,7 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   }
   const token = { world, bornAt: fish.bornAt, words, page };
   pendingAsk = token;
-  if (creature.body) creature.brain.onAsked();
+  creature.onAsked(world);
   const reply = await mind.ask(wishAsk(words, page), Date.now());
   if (pendingAsk !== token) return;
   pendingAsk = null;
@@ -354,7 +365,7 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
       hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
       return;
     case 'resting':
-      hud.toast(reply.usage ? 'CLAUDE CAN ANSWER AGAIN WHEN YOUR USAGE LIMIT RESETS.' : `${name} HAS HAD ENOUGH QUESTIONS FOR NOW. ASK AGAIN IN A MINUTE.`, 6);
+      hud.toast(restText(reply.usage, name), 6);
       return;
     case 'cancelled':
       return;
@@ -727,8 +738,9 @@ function handleCommand(c: HudCommand): void {
       cancelAsk('YOU STOPPED ASKING.');
       return;
     case 'forget-wish': {
+      // The thing vanishing from the grid says it is forgotten; only a refusal needs words.
       const res = forgetWish(world, c.id);
-      hud.toast(res.text);
+      if (!res.ok) hud.toast(res.text);
       return;
     }
     case 'buy': {
@@ -944,6 +956,10 @@ const frame = (now: number): void => {
     if (game.over) finishGame();
   }
   const pv = pointerView();
+  // The fish asks for what it wants only where the owner can answer, and it goes to the glass by the "?" button.
+  creature.askable = mind.gate === 'open';
+  const q = hud.hitAt('?');
+  creature.askX = q ? (q.x * uiScale) / tankScale : null;
   const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
   if (game) for (const id of out.pops) game.fishPop(id);
   scene.update(dt, world, geom);
@@ -985,15 +1001,16 @@ const frame = (now: number): void => {
       quickFlag,
       mind: {
         label: mind.label,
-        canAsk: wishesOpen(world) && mind.gate !== 'off',
-        why: !wishesOpen(world)
-          ? storageMode === 'memory' && world.fish?.alive
+        // Asking shows only where Claude can answer: hidden while the page waits to know, and for good where it cannot.
+        live: mind.gate === 'open',
+        canAsk: mind.gate === 'open' && wishesOpen(world),
+        why:
+          storageMode === 'memory' && world.fish?.alive
             ? `THIS PAGE CANNOT SAVE, SO ${world.fish.name ? world.fish.name.toUpperCase() : 'THE FISH'} CANNOT GROW A MIND HERE. DEV > WISHES BEFORE THE MIND WAKES LETS YOU TRY IT.`
-            : wishesClosedReason(world)
-          : 'ASKING IS OFF IN THIS VIEW.',
+            : wishesClosedReason(world),
         pending: pendingAsk ? { page: pendingAsk.page } : null,
         // A want the owner cannot answer in this view gets no mark.
-        want: wishesOpen(world) && mind.gate !== 'off' ? world.want?.kind ?? null : null,
+        want: mind.gate === 'open' && wishesOpen(world) ? world.want?.kind ?? null : null,
         full: world.wishes.length >= WISH_LIMIT,
       },
     },

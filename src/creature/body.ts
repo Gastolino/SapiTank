@@ -104,6 +104,14 @@ export class FishBody {
   flipPivot = MID_PIVOT;
   /** Whether this turn shows the fish's back (it turns away from the viewer) or its face. */
   flipAway = false;
+  /**
+   * How the creature draws the fish, set before each update: whether it draws a
+   * turn about the snout (at a hole) rather than about the turn's pivot, and
+   * the scale it draws the fish at for its depth. A turn mirrors the body about
+   * the point where its pivot is drawn, so the fish seen end-on stays put.
+   */
+  snoutTurn = false;
+  drawScale = 1;
   private flipFast = false;
   private flipBurst = 0;
   private flipCooldown = 0;
@@ -220,11 +228,19 @@ export class FishBody {
   private startFlip(cmd: MoveCommand): void {
     this.flipping = true;
     this.flips += 1;
-    const behind = (this.x - cmd.tx) * this.facing;
-    // A near target: pivot near the snout, so it lands on the target instead of past it.
-    this.flipPivot = Math.round((JOINTS - 1) * clamp(behind / (2 * this.length), 0.03, 0.35));
     this.flipFast = cmd.urgency >= 0.7;
     this.flipBurst = cmd.speed;
+    if (this.snoutTurn) {
+      // Drawn turning about its snout, as at the mouth of a hole, it turns about its snout.
+      this.flipPivot = 0;
+    } else if (this.faceStep > 0) {
+      // Already turned into the depth, it is drawn about its middle; the turn keeps that pivot.
+      this.flipPivot = MID_PIVOT;
+    } else {
+      const behind = (this.x - cmd.tx) * this.facing;
+      // A near target: pivot near the snout, so it lands on the target instead of past it.
+      this.flipPivot = this.pivotInside(Math.round((JOINTS - 1) * clamp(behind / (2 * this.length), 0.03, 0.35)));
+    }
     // Near the front glass it turns away from the viewer; at the back, toward them; between, either way.
     this.flipAway = this.z < 0.35 ? true : this.z > 0.65 ? false : Math.random() < 0.5;
     if (this.faceStep === HEAD_ON) {
@@ -240,19 +256,64 @@ export class FishBody {
     this.heading = facing > 0 ? p : Math.PI - p;
   }
 
-  /** Mirrors the body about the turn's pivot and keeps every joint inside the glass. */
+  /** Where joint k of the body is drawn across the tank, the body shrunk toward the snout for depth. */
+  private drawnX(k: number): number {
+    const head = this.joints[0].x;
+    return head + (this.joints[k].x - head) * this.drawScale;
+  }
+
+  /** The leftmost and rightmost joints. */
+  private span(): { minX: number; maxX: number } {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const j of this.joints) {
+      minX = Math.min(minX, j.x);
+      maxX = Math.max(maxX, j.x);
+    }
+    return { minX, maxX };
+  }
+
+  /**
+   * The pivot for a turn begun side-on: the joint asked for or, near the glass, the
+   * first one further back about which the turned body still fits inside the glass,
+   * allowing for the way the fish makes before it is end-on. The mirror then needs
+   * no shift, which would carry the end-on fish sideways.
+   */
+  private pivotInside(asked: number): number {
+    const b = this.lastBounds;
+    if (!b) return asked;
+    const { minX, maxX } = this.span();
+    const room = this.facing > 0 ? b.right - this.x : this.x - b.left;
+    const drift = this.facing * clamp(this.speed * (this.flipFast ? 0.1 : 0.2), 0, Math.max(0, room));
+    // The point mirrored about must keep both ends of the turned body inside the glass.
+    const lo = (b.glassLeft + maxX - drift) / 2;
+    const hi = (b.glassRight + minX - drift) / 2;
+    let best = asked;
+    let bestOver = Infinity;
+    for (let k = asked; k < JOINTS; k++) {
+      const m = this.drawnX(k);
+      const over = Math.max(0, lo - m) + Math.max(0, m - hi);
+      if (over < bestOver) {
+        best = k;
+        bestOver = over;
+      }
+      if (over <= 0) break;
+    }
+    return best;
+  }
+
+  /**
+   * Mirrors the body about the point where the turn's pivot is drawn, so the fish
+   * seen end-on stays where it is, and keeps every joint inside the glass.
+   */
   private mirror(): void {
-    const pivot = this.joints[this.flipPivot].x;
+    const pivot = this.drawnX(this.flipPivot);
     for (const j of this.joints) j.x = 2 * pivot - j.x;
     const b = this.lastBounds;
     if (b) {
-      let minX = Infinity;
-      let maxX = -Infinity;
-      for (const j of this.joints) {
-        minX = Math.min(minX, j.x);
-        maxX = Math.max(maxX, j.x);
-      }
-      // Seen head-on, a small shift does not show; it keeps the tail out of the glass.
+      const { minX, maxX } = this.span();
+      // The pivot was chosen to keep the turned body inside the glass; a shift is left only
+      // for what the fish made on its way round, or for a turn that had to keep its pivot.
       const shift = Math.max(b.glassLeft - minX, 0) - Math.max(maxX - b.glassRight, 0);
       if (shift) for (const j of this.joints) j.x += shift;
     }

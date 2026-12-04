@@ -195,6 +195,8 @@ export interface WishRecord {
   /** No means the fish turned it down; unclear, that the offer could not be judged. Old records have none. */
   answer?: 'yes' | 'no' | 'unclear';
   kind?: WishKind;
+  /** The thing as judged, keyed the way names are compared, so a reworded offer meets the same answer. */
+  named?: string;
 }
 
 /** Something the fish has started to want by itself, shown by its behaviour and a mark on the "?" button. */

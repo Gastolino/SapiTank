@@ -108,11 +108,21 @@ export interface HudContext {
   /** Whether the FLAG button shows beside DEV. */
   quickFlag: boolean;
   /**
-   * Who answers wishes, whether the owner can ask now and why not, the page of
-   * an offer the fish is thinking over, what it wants by itself, and whether
-   * the "?" pages are full.
+   * Who answers wishes; whether asking shows at all in this view (`live`: only
+   * where Claude can answer, so elsewhere the "?" pages hold only what the fish
+   * already has); whether the owner can ask now and why not; the page of an
+   * offer the fish is thinking over; what it wants by itself; and whether the
+   * "?" pages are full.
    */
-  mind: { label: string; canAsk: boolean; why: string; pending: { page: WishKind | null } | null; want: WishKind | null; full: boolean };
+  mind: {
+    label: string;
+    live: boolean;
+    canAsk: boolean;
+    why: string;
+    pending: { page: WishKind | null } | null;
+    want: WishKind | null;
+    full: boolean;
+  };
 }
 
 /** Something drawn in the report panel, with its height known before drawing. */
@@ -150,8 +160,12 @@ export class Hud {
   feedLook: number | null = null;
   /** A wished decoration or thing waiting to be placed. */
   placingWish: number | null = null;
-  /** The wished food dropped last, which FEED starts with. */
+  /** The food dropped last, which FEED starts with: a wished food, or null for flakes. */
   lastFood: number | null = null;
+  /** The bottom of the placing banner in the last frame, where toasts start below it; null with no banner. */
+  private bannerBottom: number | null = null;
+  /** The top of the open panel in this frame, above which toasts over it fit; null until a panel is drawn. */
+  private panelTop: number | null = null;
   /** Taps on wished things in the "?" tab forget them. */
   forgetting = false;
   /** The next panel opened shows its "?" page. */
@@ -206,7 +220,7 @@ export class Hud {
     this.feedMode = true;
     this.feedModeUntil = this.time + 8;
     this.feedLook = look;
-    if (look !== null) this.lastFood = look;
+    this.lastFood = look;
     this.onCommand({ kind: 'feed-mode' });
   }
 
@@ -221,20 +235,33 @@ export class Hud {
     return this.hits.flatMap((h) => (h.label ? [h.label] : []));
   }
 
-  /** Uses a wished thing from its "?" page: drop the food, play the game, or place the thing. */
-  private useWish(w: WishItem): void {
+  /**
+   * Uses a wished thing from its "?" page: drop the food, play the game, or
+   * place the thing. A thing exists once: one in the tank stays there, and one
+   * waiting in the shop is placed again for free.
+   */
+  private useWish(w: WishItem, s: WorldState): void {
     if (w.kind === 'food') return this.startFeeding(w.id);
     if (w.kind === 'game') return this.command({ kind: 'start-game', id: 'bubble-tap', skin: w.id });
+    if (s.decor.some((d) => d.wishId === w.id)) return this.toast(`THE ${w.name} IS IN THE TANK. TAKE IT OUT TO MOVE IT.`);
+    const stored = s.stored.findIndex((i) => i.wishId === w.id);
     this.clearModes();
-    this.placingWish = w.id;
     this.panel = 'none';
+    if (stored >= 0) {
+      this.placingStored = stored;
+      this.toast(`THE ${w.name} WAITS IN THE SHOP: PLACING IT IS FREE.`);
+      return;
+    }
+    this.placingWish = w.id;
     this.toast(`${w.name}: ${w.price} PEARLS.`);
   }
 
   /**
    * The "?" cells of one kind: the mark of what the fish wants by itself, the
    * offer it is thinking over, the wished things (last used first), then
-   * question marks to ask with.
+   * question marks to ask with. Where asking does not show, only the wished
+   * things are left. A dormant question mark answers nothing when tapped: the
+   * reason is printed under it.
    */
   private wishCells(c: HudContext, kind: WishKind): Cell[] {
     const m = c.mind;
@@ -243,21 +270,27 @@ export class Hud {
     if (m.want === kind && m.canAsk && !m.pending && !m.full) cells.push({ mark: kind, locked: false, onClick: ask, label: `want:${kind}` });
     if (m.pending && (m.pending.page ?? 'thing') === kind) cells.push({ thinking: true, locked: false });
     const items = c.world.wishes.filter((w) => w.kind === kind).sort((a, b) => (b.lastUsed ?? b.t) - (a.lastUsed ?? a.t));
-    for (const w of items) cells.push({ sprite: w.sprite, frame2: w.frame2, locked: false, onClick: () => this.useWish(w), label: `wish:${w.name}` });
+    for (const w of items) cells.push({ sprite: w.sprite, frame2: w.frame2, locked: false, onClick: () => this.useWish(w, c.world), label: `wish:${w.name}` });
+    if (!m.live) return cells;
     const total = Math.max(5, cells.length + 2);
     const open = m.canAsk && !m.full;
-    const why = m.full ? 'THE "?" PAGES ARE FULL. FORGET SOMETHING IN THE ? TAB FIRST.' : m.why;
-    while (cells.length < total) cells.push({ locked: !open, onClick: open ? ask : () => this.toast(why, 6), label: `ask:${kind}` });
+    while (cells.length < total) cells.push({ locked: !open, onClick: open ? ask : () => undefined, label: `ask:${kind}` });
     return cells;
   }
 
-  /** The last page of FEED, SHOP and PLAY: question marks where wished things appear. */
+  /**
+   * The last page of FEED, SHOP and PLAY: question marks where wished things
+   * appear. Where asking does not show, the page appears only for things the
+   * fish already has.
+   */
   private wishPage(rows: Row[], c: HudContext, kind: WishKind): void {
     const head: Record<WishKind, string> = { food: 'FOOD THE FISH WISHES FOR', decor: 'THINGS THE FISH WISHES FOR', game: 'GAMES THE FISH WISHES FOR', thing: 'ANYTHING ELSE' };
     const m = c.mind;
+    if (!m.live && !c.world.wishes.some((w) => w.kind === kind)) return;
     rows.push({ text: '', pageBreak: true, wishPage: true });
     rows.push({ text: head[kind] });
     rows.push({ text: '', grid: this.wishCells(c, kind) });
+    if (!m.live) return;
     const line = m.pending
       ? 'THE FISH IS THINKING IT OVER.'
       : m.want === kind && m.canAsk && !m.full
@@ -300,6 +333,8 @@ export class Hud {
   draw(r: Raster, c: HudContext, dt: number): void {
     this.time += dt;
     this.hits = [];
+    this.bannerBottom = null;
+    this.panelTop = null;
     r.clear();
     if (this.feedMode && this.time > this.feedModeUntil) this.feedMode = false;
     this.drawTop(r, c);
@@ -397,8 +432,9 @@ export class Hud {
         fn: () => this.toggle('shop'),
       },
       { icon: 'kit', label: 'KIT', active: this.panel === 'kit', fn: () => this.toggle('kit') },
-      { icon: 'wish', label: '?', active: this.panel === 'wish', fn: () => this.toggle('wish'), iconOnly: true },
     ];
+    // The "?" tab shows where Claude can answer, and elsewhere only while the fish has wished things to keep or forget.
+    if (c.mind.live || c.world.wishes.length) items.push({ icon: 'wish', label: '?', active: this.panel === 'wish', fn: () => this.toggle('wish'), iconOnly: true });
     const bh = 22;
     const gap = 2;
     const roomy = items.length * 22 + (items.length - 1) * gap + 4 <= r.w;
@@ -453,12 +489,16 @@ export class Hud {
     const chips: { look: number | null; sprite?: string[]; label: string; page?: boolean }[] = [
       { look: null, label: 'chip:flakes' },
       ...foods.map((w) => ({ look: w.id, sprite: w.sprite, label: `chip:${w.name}` })),
-      { look: null, label: 'chip:?', page: true },
     ];
+    // The "?" chip opens the FEED "?" page, which shows where asking does or the fish has wished foods.
+    if (c.mind.live || foods.length) chips.push({ look: null, label: 'chip:?', page: true });
     const S = 13;
     const G = 2;
-    let x = Math.floor((r.w - (chips.length * S + (chips.length - 1) * G)) / 2);
+    const stripW = chips.length * S + (chips.length - 1) * G;
+    let x = Math.floor((r.w - stripW) / 2);
     const y = toolbarY - S - 3;
+    // The strip and the gaps around its chips take presses, so a tap that misses a chip drops no food.
+    this.hit(x - 2, y - 2, stripW + 4, toolbarY - (y - 2), () => undefined);
     for (const chip of chips) {
       const fn = chip.page
         ? () => {
@@ -468,7 +508,7 @@ export class Hud {
           }
         : () => {
             this.feedLook = chip.look;
-            if (chip.look !== null) this.lastFood = chip.look;
+            this.lastFood = chip.look;
             this.feedModeUntil = this.time + 8;
           };
       this.button(
@@ -544,12 +584,21 @@ export class Hud {
 
   private drawBanner(r: Raster, c: HudContext): void {
     let text = '';
-    const wished = (id: number | null) => (id === null ? undefined : c.world.wishes.find((w) => w.id === id));
+    const s = c.world;
+    const wished = (id: number | null | undefined) => (id === null || id === undefined ? undefined : s.wishes.find((w) => w.id === id));
+    // Where a thing will go: a thing hangs on the back glass; a cave or a home stands at the back, wherever it is tapped.
+    const GRAVEL = 'TAP THE FRONT GRAVEL, OR THE FLOOR BEHIND IT FOR THE BACK';
+    const GLASS = 'TAP THE BACK GLASS WHERE IT SHOULD HANG';
+    const BACK = 'TAP WHERE IT SHOULD STAND AT THE BACK';
+    const whereFor = (kind: string, item: WishItem | undefined): string =>
+      item?.kind === 'thing' ? GLASS : kind === 'cave' || item?.sprite.some((row) => row.includes('o')) ? BACK : GRAVEL;
     if (this.feedMode) text = this.feedLook !== null ? `TAP THE WATER TO DROP ${wished(this.feedLook)?.name ?? 'FOOD'}` : 'TAP THE WATER TO DROP FOOD';
-    else if (this.placingWish !== null)
-      text = wished(this.placingWish)?.kind === 'thing' ? 'TAP THE BACK GLASS WHERE IT SHOULD HANG' : 'TAP THE FRONT GRAVEL, OR THE FLOOR BEHIND IT FOR THE BACK';
+    else if (this.placingWish !== null) text = whereFor('wish', wished(this.placingWish));
     else if (this.trimMode) text = 'TAP A PLANT TO TRIM IT';
-    else if (this.placing || this.placingStored !== null) text = 'TAP THE FRONT GRAVEL, OR THE FLOOR BEHIND IT FOR THE BACK';
+    else if (this.placingStored !== null) {
+      const item = s.stored[this.placingStored];
+      text = item ? whereFor(item.kind, item.kind === 'wish' ? wished(item.wishId) : undefined) : GRAVEL;
+    } else if (this.placing) text = GRAVEL;
     else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A PLANT TO TAKE IT OUT';
     if (!text) return;
     const lines = wrap(text, r.w - 16);
@@ -562,22 +611,35 @@ export class Hud {
     }
     const cx = r.w - 14;
     this.button(r, cx, y + 2, 11, 9, () => this.clearModes(), false, (bx, by, inv) => drawIcon(r, 'close', bx + 3, by + 2, inv ? PAPER : INK));
+    // Toasts start under the banner and its close button, however many lines the banner wraps to.
+    this.bannerBottom = y + 14;
   }
 
   private drawToasts(r: Raster, c: HudContext, overPanel: boolean): void {
     this.toasts = this.toasts.filter((t) => t.until > this.time);
-    let y = c.safeTop + (this.feedMode || this.trimMode || this.placing || this.placingStored !== null || this.arranging || this.placingWish !== null ? 46 : 24);
-    for (const t of this.toasts) {
-      for (const line of wrap(t.text, r.w - 12)) {
-        const x = Math.floor((r.w - textWidth(line)) / 2);
-        if (overPanel) {
+    if (overPanel) {
+      // Over a panel, toasts sit in the top bar, newest first, above the panel's title and CLOSE; an older one
+      // shows there only where it fits, and the rest wait until the panel closes, so nothing the owner uses is hidden.
+      const top = this.panelTop ?? c.safeTop + 21;
+      let y = c.safeTop + 3;
+      for (let i = this.toasts.length - 1; i >= 0; i--) {
+        const lines = wrap(this.toasts[i].text, r.w - 12);
+        if (i < this.toasts.length - 1 && y + lines.length * (CHAR_H + 3) - 2 > top) break;
+        for (const line of lines) {
+          const x = Math.floor((r.w - textWidth(line)) / 2);
           r.fillRect(x - 2, y - 2, textWidth(line) + 4, CHAR_H + 3, INK);
           drawText(r, line, x, y, PAPER);
           y += CHAR_H + 3;
-        } else {
-          this.label(r, line, x, y);
-          y += CHAR_H + 2;
         }
+        y += 1;
+      }
+      return;
+    }
+    let y = this.bannerBottom ?? c.safeTop + 24;
+    for (const t of this.toasts) {
+      for (const line of wrap(t.text, r.w - 12)) {
+        this.label(r, line, Math.floor((r.w - textWidth(line)) / 2), y);
+        y += CHAR_H + 2;
       }
       y += 2;
     }
@@ -600,22 +662,32 @@ export class Hud {
       case 'wish': {
         title = '?';
         const m = c.mind;
-        if (m.pending) rows.push({ text: 'STOP ASKING', onClick: () => this.onCommand({ kind: 'stop-asking' }) });
-        else if (m.canAsk && !m.full)
-          rows.push({ text: m.want ? 'OFFER THE FISH WHAT IT WANTS' : 'ASK THE FISH FOR SOMETHING', onClick: () => this.onCommand({ kind: 'ask-wish', page: null }) });
-        else rows.push({ text: m.full ? 'THE "?" PAGES ARE FULL. FORGET SOMETHING TO ASK AGAIN.' : m.why, gap: true });
-        rows.push({ text: '', grid: this.wishCells(c, 'thing') });
-        rows.push({ text: 'WHAT IS NOT FOOD, DECORATION OR A GAME LANDS HERE: A SCREEN, A SIGN, ONE DAY A PLACE TO SHARE LINKS.', gap: true });
-        if (s.wishes.length) {
-          rows.push({ text: this.forgetting ? 'DONE FORGETTING' : 'FORGET A WISHED THING', onClick: () => (this.forgetting = !this.forgetting) });
-          if (this.forgetting) {
-            rows.push({ text: 'TAP A THING TO FORGET IT. ONE IN THE TANK HAS TO COME OUT FIRST.', gap: true });
-            rows.push({
-              text: '',
-              grid: s.wishes.map((w) => ({ sprite: w.sprite, locked: false, cross: true, label: `forget:${w.name}`, onClick: () => this.onCommand({ kind: 'forget-wish', id: w.id }) })),
-            });
-          }
+        if (!s.wishes.length) this.forgetting = false;
+        const toggleForget = () => {
+          this.forgetting = !this.forgetting;
+          this.page = 0;
+        };
+        // While forgetting, the crossed-out things come first, so a thing forgotten moves nothing above them.
+        if (this.forgetting && s.wishes.length) {
+          rows.push({ text: 'DONE FORGETTING', onClick: toggleForget });
+          rows.push({ text: 'TAP A THING TO FORGET IT. ONE IN THE TANK HAS TO COME OUT FIRST.', gap: true });
+          rows.push({
+            text: '',
+            grid: s.wishes.map((w) => ({ sprite: w.sprite, locked: false, cross: true, label: `forget:${w.name}`, onClick: () => this.onCommand({ kind: 'forget-wish', id: w.id }) })),
+          });
         }
+        if (m.live) {
+          if (m.pending) rows.push({ text: 'STOP ASKING', onClick: () => this.onCommand({ kind: 'stop-asking' }) });
+          else if (m.canAsk && !m.full)
+            rows.push({ text: m.want ? 'OFFER THE FISH WHAT IT WANTS' : 'ASK THE FISH FOR SOMETHING', onClick: () => this.onCommand({ kind: 'ask-wish', page: null }) });
+          else rows.push({ text: m.full ? 'THE "?" PAGES ARE FULL. FORGET SOMETHING TO ASK AGAIN.' : m.why, gap: true });
+        }
+        const things = this.wishCells(c, 'thing');
+        if (things.length) {
+          rows.push({ text: '', grid: things });
+          rows.push({ text: 'WHAT IS NOT FOOD, DECORATION OR A GAME LANDS HERE: A SCREEN, A SIGN, ONE DAY A PLACE TO SHARE LINKS.', gap: true });
+        }
+        if (s.wishes.length && !this.forgetting) rows.push({ text: 'FORGET A WISHED THING', onClick: toggleForget });
         const log = s.wishLog.slice(-4).reverse();
         if (log.length) {
           rows.push({ text: 'LATELY' });
@@ -849,26 +921,47 @@ export class Hud {
       const wrapped = wrap(row.text, inner - valueW - indent);
       wrapped.forEach((t, i) => lines.push({ row, text: t, first: i === 0, h: rowH }));
     }
-    // Pages break where the content asks (the "?" page) and where the screen runs out.
-    const maxH = r.h - c.safeTop - c.safeBottom - 40;
+    // Pages break where the content asks (the "?" page) and where the screen runs out, which is above the toolbar.
+    const maxH = r.h - c.safeTop - c.safeBottom - 47;
     const room = Math.max(rowH * 3, maxH - 20 - rowH);
+    // A page never splits a row's wrapped text, and never ends on a heading (a one-line row with no action, value or indent).
+    type Group = { lines: Line[]; h: number };
+    const groups: Group[] = [];
+    for (let i = 0; i < lines.length; ) {
+      let j = i + 1;
+      if (!lines[i].brk && !lines[i].cells) while (j < lines.length && lines[j].row === lines[i].row && !lines[j].first) j++;
+      const g = lines.slice(i, j);
+      groups.push({ lines: g, h: g.reduce((a, l) => a + l.h, 0) });
+      i = j;
+    }
+    const heading = (g: Group): boolean => {
+      const l = g.lines[0];
+      return !l.brk && !l.cells && g.lines.length === 1 && !l.row.onClick && !l.row.gap && !l.row.value && l.row.bar === undefined;
+    };
     const pages: Line[][] = [[]];
     let used = 0;
     let wishIndex = -1;
-    for (const line of lines) {
-      if (line.brk) {
-        if (pages[pages.length - 1].length) pages.push([]);
-        if (line.row.wishPage) wishIndex = pages.length - 1;
+    const newPage = (): void => {
+      pages.push([]);
+      used = 0;
+    };
+    groups.forEach((g, gi) => {
+      if (g.lines[0].brk) {
+        if (pages[pages.length - 1].length) newPage();
+        if (g.lines[0].row.wishPage) wishIndex = pages.length - 1;
         used = 0;
-        continue;
+        return;
       }
-      if (used + line.h > room && pages[pages.length - 1].length) {
-        pages.push([]);
-        used = 0;
+      const next = groups[gi + 1];
+      const need = heading(g) && next && !next.lines[0].brk && g.h + next.h <= room ? g.h + next.h : g.h;
+      if (used + need > room && pages[pages.length - 1].length) newPage();
+      for (const line of g.lines) {
+        // Only a group taller than a whole page still breaks, line by line.
+        if (used + line.h > room && pages[pages.length - 1].length) newPage();
+        pages[pages.length - 1].push(line);
+        used += line.h;
       }
-      pages[pages.length - 1].push(line);
-      used += line.h;
-    }
+    });
     const paged = pages.length > 1;
     if (this.openAtWish) {
       this.openAtWish = false;
@@ -881,6 +974,7 @@ export class Hud {
     const height = 16 + contentH + (paged ? rowH : 0) + 4;
     const px = Math.floor((r.w - pw) / 2);
     const py = Math.max(c.safeTop + 21, Math.floor((r.h - c.safeBottom - 30 - height) / 2));
+    this.panelTop = py;
     r.fillRect(px - 1, py - 1, pw + 2, height + 2, PAPER);
     r.rect(px, py, pw, height, INK);
     r.rect(px + 2, py + 2, pw - 4, height - 4, INK);
@@ -905,22 +999,29 @@ export class Hud {
     r.hline(px + 3, px + pw - 4, py + 13, INK);
     let y = py + 17;
     const x = px + 5;
-    for (const line of shown) {
+    let pressedRow: Row | null = null;
+    shown.forEach((line, li) => {
       const row = line.row;
       if (line.cells) {
         line.cells.forEach((cell, i) => this.drawCell(r, cell, x + i * (CELL + GAP), y - 1, CELL));
         y += line.h;
-        continue;
+        return;
       }
       const indent = (row.onClick ? 6 : 0) + (row.gap ? 4 : 0);
       const valueX = row.value ? px + pw - 5 - textWidth(row.value) : px + pw - 5;
-      if (row.onClick && line.first && !row.disabled) {
-        const inv = this.isPressed(x - 1, y - 2);
-        if (inv) r.fillRect(x - 1, y - 2, inner, rowH, INK);
-        drawText(r, '>', x, y, inv ? PAPER : INK);
-        drawText(r, line.text, x + indent, y, inv ? PAPER : INK);
-        if (row.value) drawText(r, row.value, valueX, y, inv ? PAPER : INK);
-        this.hit(x - 1, y - 2, inner, rowH, row.onClick, row.text);
+      if (row.onClick && !row.disabled) {
+        if (line.first) {
+          // The whole action takes the press, every line it wraps to.
+          let n = 1;
+          while (li + n < shown.length && shown[li + n].row === row && !shown[li + n].first) n++;
+          const inv = this.isPressed(x - 1, y - 2);
+          pressedRow = inv ? row : null;
+          if (inv) r.fillRect(x - 1, y - 2, inner, rowH * n, INK);
+          drawText(r, '>', x, y, inv ? PAPER : INK);
+          if (row.value) drawText(r, row.value, valueX, y, inv ? PAPER : INK);
+          this.hit(x - 1, y - 2, inner, rowH * n, row.onClick, row.text);
+        }
+        drawText(r, line.text, x + indent, y, pressedRow === row ? PAPER : INK);
       } else {
         // A disabled action shows a dash instead of an arrow and cannot be pressed.
         if (row.onClick && line.first) drawText(r, '-', x, y, INK);
@@ -936,7 +1037,7 @@ export class Hud {
         }
       }
       y += line.h;
-    }
+    });
     if (paged) {
       const fy = py + height - rowH - 3;
       const label = `MORE ${this.page + 1}/${pages.length}`;
@@ -954,7 +1055,7 @@ export class Hud {
    * something the fish wants; or dots while it thinks an offer over.
    */
   private drawCell(r: Raster, cell: Cell, x: number, y: number, size: number): void {
-    const inv = !!cell.onClick && this.isPressed(x, y);
+    const inv = !!cell.onClick && !cell.locked && this.isPressed(x, y);
     const bg = inv ? INK : PAPER;
     const fg = inv ? PAPER : INK;
     r.fillRect(x, y, size, size, bg);
@@ -1046,6 +1147,7 @@ export class Hud {
     // A short window (a phone on its side) gets the whole height and a one-row head.
     const compact = r.h - c.safeBottom - 30 - (c.safeTop + 21) < 90;
     const top = compact ? c.safeTop + 2 : c.safeTop + 21;
+    this.panelTop = top;
     const bottom = compact ? r.h - c.safeBottom - 2 : r.h - c.safeBottom - 30;
     const maxH = bottom - top;
 

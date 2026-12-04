@@ -51,6 +51,10 @@ export class Creature {
   brain = new Brain();
   /** What the fish has done since it hatched or since the page opened. */
   telemetry = new Telemetry();
+  /** Whether the owner can be asked for things in this view; where they cannot, the fish does not ask. */
+  askable = true;
+  /** Where the "?" button sits across the tank, in tank pixels, so the fish asks beside it; null when unknown. */
+  askX: number | null = null;
   private identity = '';
   private reportTimer = 0;
   /** Pellets this full fish has already turned away from. */
@@ -99,8 +103,15 @@ export class Creature {
           this.brain.startInDen(den, sn);
         }
       }
+      this.depthLook = 0;
+      this.chooseLook(this.body);
     }
     this.body!.setLength(lengthFor(fish.growth));
+  }
+
+  /** The owner has just offered the fish something. */
+  onAsked(s: WorldState): void {
+    if (this.body) this.brain.onAsked(nightness(s));
   }
 
   update(
@@ -122,6 +133,7 @@ export class Creature {
     body.buoyancy = fish.illness.swimBladder * 3;
     body.headDown = fish.illness.swimBladder * 0.8;
     const cmd = this.brain.think(dt, body, senses, out);
+    this.chooseLook(body);
     body.update(dt, cmd, senses.bounds, this.time);
     if (fish.alive) {
       this.telemetry.pellets(this.time, s.pellets.map((p) => p.id));
@@ -235,12 +247,16 @@ export class Creature {
       feedX: toX(g, s.ledger.feedFx),
       canEat: wantsFood(s),
       game,
-      want: wishesOpen(s) ? s.want?.kind ?? null : null,
+      // In a view where the owner cannot be asked, the fish does not ask either.
+      want: wishesOpen(s) && this.askable ? s.want?.kind ?? null : null,
+      askX: this.askX,
     };
   }
 
   /** Which of three depth looks the fish is drawn with: front, between, back. Steps, not a slide, with a margin so it does not flicker. */
   private depthLook = 0;
+  /** The scale the fish is drawn at: a step smaller for the depth look, and smaller still inside a hole. */
+  private lookScale = 1;
   /** Whether the turn now drawn pivots about the snout (at a hole) rather than the middle; chosen while side-on and kept until side-on again. */
   private turnsAtSnout = false;
 
@@ -250,6 +266,24 @@ export class Creature {
     else if (this.depthLook === 1 && z < 0.29) this.depthLook = 0;
     if (this.depthLook === 2 && z < 0.62) this.depthLook = 1;
     return this.depthLook;
+  }
+
+  /**
+   * Chooses how the fish is drawn, once a frame before its body moves, and tells
+   * the body: a turn through the depth mirrors the body about the point where its
+   * pivot is drawn, so the fish seen end-on does not hop sideways.
+   */
+  private chooseLook(body: FishBody): void {
+    // A fish turning in open water pivots where its turn does; at a hole it turns about its snout,
+    // which stays at the mouth. The choice is made while it is side-on and held through the turn.
+    const den = this.brain.den;
+    if (body.face >= 1 && !body.flipping) this.turnsAtSnout = !!den && den.phase !== 'approach';
+    // The depth look holds through a turn, so the fish does not change size while it turns.
+    if (!body.flipping) this.depthLevel(Math.min(1, body.z));
+    const inside = Math.max(0, body.z - 1);
+    this.lookScale = [1, 0.91, BACK_SCALE][this.depthLook] * (1 - Math.min(0.45, inside * 1.3));
+    body.snoutTurn = this.turnsAtSnout;
+    body.drawScale = this.lookScale;
   }
 
   /** The box the drawn fish covers, roughly, padded for fins. */
@@ -316,16 +350,13 @@ export class Creature {
     const body = this.body;
     if (!fish || !body) return;
     const fade = fish.alive || fish.diedAt === null ? 0 : clamp01((s.simTime - fish.diedAt) / (CORPSE_MINUTES * 60_000) * 1.4 - 0.2);
-    const z = body.z;
-    const inside = Math.max(0, z - 1);
-    const level = this.depthLevel(Math.min(1, z));
-    const scale = [1, 0.91, BACK_SCALE][level] * (1 - Math.min(0.45, inside * 1.3));
+    const inside = Math.max(0, body.z - 1);
+    // The look and the pivot were chosen before the body moved, so the body's turns agree with them.
+    const level = this.depthLook;
+    const scale = this.lookScale;
     const haze = inside > 0 ? Math.min(0.8, BACK_HAZE * 0.6 + inside * 1.4) : [0, BACK_HAZE / 2, BACK_HAZE][level];
     const sq = body.face;
     const den = this.brain.den;
-    // A fish turning in open water pivots where its turn does; at a hole it turns about its snout,
-    // which stays at the mouth. The choice is made while it is side-on and held through the turn.
-    if (sq >= 1) this.turnsAtSnout = !!den && den.phase !== 'approach';
     const head = body.joints[0];
     const pivot = this.turnsAtSnout ? head : body.joints[body.flipping ? body.flipPivot : MID_PIVOT];
     // Into a hole it shows its back; coming out, its face; in open water, whichever way it turns.

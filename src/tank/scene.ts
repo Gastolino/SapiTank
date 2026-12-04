@@ -14,7 +14,7 @@ import type { Decor, EggState, Plant, Snail, WishItem, WorldState } from '../wor
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
-import { inHole, openingNeed, rockShape, rockTopAt, wishShape } from './shapes';
+import { inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
 
 /** Decorations in drawing order: caves and homes last, so a rock placed later never covers a mouth. */
@@ -49,13 +49,8 @@ const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>
     // A wished thing standing on the floor is climbed by its outline; one hung on the glass is not.
     const item = s.wishes.find((w) => w.id === d.wishId);
     if (!item || (d.lift ?? 0) > 0) continue;
-    const sh = wishShape(g, d, item, openingNeed(s.fish));
-    tops.push((x) => {
-      const col = Math.floor((x - sh.x0) / sh.px);
-      if (col < 0 || col >= sh.w) return null;
-      const row = item.sprite.findIndex((r) => r[col] === '#' || r[col] === 'o');
-      return row < 0 ? null : sh.y0 + row * sh.px;
-    });
+    const top = wishTop(g, d, wishShape(g, d, item, openingNeed(s.fish)), item.sprite);
+    tops.push((x) => outlineTopAt(top, x));
   }
   const floor = floorAt(g, layer) - 1;
   return (x) => {
@@ -71,26 +66,30 @@ const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>
 /**
  * A snail's place on its path. On the floor it rides over the rocks, caves
  * and standing things of its layer, so it climbs them instead of passing
- * through them; while it slides between the layers its footing blends from
- * one to the other, so it never jumps.
+ * through them; while it slides between the layers its place blends from
+ * one to the other, on the walls as on the floor, so it never jumps.
  */
 export const snailPlace = (g: TankGeom, n: Snail, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>): SnailPlace => {
-  const pos = snailPos(g, n.p, n.z);
-  if (pos.wall === -1) return { x: pos.x, y: pos.y, tx: 0, ty: 1, nx: 1, ny: 0 };
-  if (pos.wall === 1) return { x: pos.x, y: pos.y, tx: 0, ty: -1, nx: -1, ny: 0 };
   const k = clamp01(n.z);
   const t = k * k * (3 - 2 * k);
+  const mix = (a: number, b: number): number => a + (b - a) * t;
   const front = supportOf(g, s, 0);
   const back = supportOf(g, s, 1);
-  const x0 = snailPos(g, n.p, 0).x;
-  const x1 = snailPos(g, n.p, 1).x;
-  const at = (dx: number): number => (t <= 0 ? front(x0 + dx) : t >= 1 ? back(x1 + dx) : front(x0 + dx) * (1 - t) + back(x1 + dx) * t);
+  const p0 = snailPos(g, n.p, 0);
+  const p1 = snailPos(g, n.p, 1);
+  const x = mix(p0.x, p1.x);
+  if (p0.wall !== 0) {
+    // Coming down a side wall it stops on whatever stands at the wall's foot, so it steps from the wall onto it without a jump.
+    const y = mix(Math.min(p0.y, front(p0.x)), Math.min(p1.y, back(p1.x)));
+    return { x, y, tx: 0, ty: -p0.wall, nx: -p0.wall, ny: 0 };
+  }
+  const at = (dx: number): number => mix(front(p0.x + dx), back(p1.x + dx));
   const y = at(0);
   const slope = (at(1.5) - at(-1.5)) / 3;
   const len = Math.hypot(1, slope);
   const tx = 1 / len;
   const ty = slope / len;
-  return { x: x0 + (x1 - x0) * t, y, tx, ty, nx: ty, ny: -tx };
+  return { x, y, tx, ty, nx: ty, ny: -tx };
 };
 
 interface Bubble {

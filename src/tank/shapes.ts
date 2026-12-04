@@ -30,21 +30,32 @@ export interface RockShape {
 
 const ARC = 9;
 
+/**
+ * The left edge of something `size` pixels wide that would start at `x`,
+ * moved inside the walls `lo`..`hi` of its layer, so nothing pokes through the
+ * side glass; centred between them when it is wider than the room.
+ */
+const inside = (x: number, size: number, lo: number, hi: number): number => (size >= hi - lo ? (lo + hi - size) / 2 : clamp(x, lo, hi - size));
+
 export const rockShape = (g: TankGeom, d: Decor): RockShape => {
   const k = d.z > 0.5 ? 1 : 0;
   const sc = scaleAt(k);
-  const cx = toXAt(g, d.fx, k);
   const base = floorAt(g, k) + 2;
   const big = g.w > 220 ? 1.15 : 1;
   const cave = d.kind === 'cave';
   // A cave is a broad, tall rock sized to the tank, so its hole fits a fish that has grown into the tank.
   const W = (cave ? 0.3 * Math.min(g.w, g.h) * (0.9 + 0.2 * d.scale) : (16 + 8 * d.scale) * big) * sc;
   const H = W * (cave ? 0.62 + hash2(d.seed, 3) * 0.1 : 0.5 + hash2(d.seed, 3) * 0.25);
+  const cx = inside(toXAt(g, d.fx, k) - W / 2, W, leftAt(g, k), rightAt(g, k)) + W / 2;
   const pts: Pt[] = [{ x: cx - W / 2, y: base }];
   for (let i = 0; i < ARC; i++) {
     const a = Math.PI - (i * Math.PI) / (ARC - 1);
     const rad = 1 + (hash2(d.seed, i) - 0.5) * (cave ? 0.2 : 0.35);
-    pts.push({ x: cx + Math.cos(a) * (W / 2) * rad, y: base - Math.sin(a) * H * rad });
+    // The bumps raise the top fully but widen the sides less toward the floor, so the outline
+    // runs from foot to foot without folding back, both feet stand on the floor, and a snail
+    // climbing it never meets an overhang.
+    const widen = 1 + (rad - 1) * Math.sin(a) ** 2;
+    pts.push({ x: cx + Math.cos(a) * (W / 2) * widen, y: base - Math.sin(a) * H * rad });
   }
   pts.push({ x: cx + W / 2, y: base });
   let hole: Hole | null = null;
@@ -60,9 +71,11 @@ export const rockShape = (g: TankGeom, d: Decor): RockShape => {
 };
 
 /** Height of the rock's top at column x, or null where the rock is not. */
-export const rockTopAt = (shape: RockShape, x: number): number | null => {
-  const p = shape.pts;
-  if (x < p[0].x || x > p[p.length - 1].x) return null;
+export const rockTopAt = (shape: RockShape, x: number): number | null => outlineTopAt(shape.pts, x);
+
+/** Height at column x of an outline whose points run from left to right, or null outside it. */
+export const outlineTopAt = (p: Pt[], x: number): number | null => {
+  if (!p.length || x < p[0].x || x > p[p.length - 1].x) return null;
   for (let i = 0; i + 1 < p.length; i++) {
     const a = p[i];
     const b = p[i + 1];
@@ -137,12 +150,39 @@ export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[] }, nee
   }
   const floor = floorAt(g, k) + 1;
   const lift = clamp01(d.lift ?? 0) * Math.max(0, floor - g.surfaceY - h * px - 2);
-  const x0 = Math.round(toXAt(g, d.fx, k) - (w * px) / 2);
+  // Within the walls of its layer, so a home placed near a side keeps its opening where the fish can reach it.
+  const x0 = Math.round(inside(toXAt(g, d.fx, k) - (w * px) / 2, w * px, Math.ceil(leftAt(g, k)), Math.floor(rightAt(g, k))));
   const y0 = Math.round(floor - lift - h * px);
   const hole: Hole | null = open
     ? { x: x0 + (open.x0 + open.w / 2) * px, y: y0 + (open.y0 + open.h / 2) * px, rx: Math.max(2, (open.w * px) / 2), ry: Math.max(2, (open.h * px) / 2) }
     : null;
   return { x0, y0, px, w, h, hole };
+};
+
+/**
+ * The top of a wished thing standing on the floor, as an outline from left to
+ * right for the snails that climb it: the middle of each column's top cell,
+ * joined to the next column's and to the floor half a cell beyond each side,
+ * or at the wall where that is nearer. A snail climbs the sprite's steps
+ * instead of jumping them, and lies on the drawn top along a level run.
+ */
+export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[]): Pt[] => {
+  const k = d.z > 0.5 ? 1 : 0;
+  const ground = floorAt(g, k);
+  const { x0, y0, px, w } = shape;
+  if (w < 1) return [];
+  const pts: Pt[] = [];
+  for (let col = 0; col < w; col++) {
+    const row = rows.findIndex((r) => r[col] === '#' || r[col] === 'o');
+    pts.push({ x: x0 + (col + 0.5) * px, y: row < 0 ? ground : y0 + row * px });
+  }
+  const first = pts[0].x;
+  const last = pts[w - 1].x;
+  const lo = leftAt(g, k);
+  const hi = rightAt(g, k);
+  pts.unshift({ x: lo > first - px && lo < first ? lo : first - px, y: ground });
+  pts.push({ x: hi < last + px && hi > last ? hi : last + px, y: ground });
+  return pts;
 };
 
 /** Whether a pixel lies inside a hole's opening. */

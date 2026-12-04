@@ -10,7 +10,7 @@
 import { clamp } from '../util/math';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
-import { decorLimit, effectiveStress, emit, logCare, newId, wishesOpen } from './world';
+import { decorLimit, effectiveStress, emit, logCare, newId, settleWant, wishesOpen } from './world';
 
 export { wishesOpen } from './world';
 
@@ -309,9 +309,12 @@ export const wishChance = (s: WorldState, j: Judgement, wanted: boolean): number
   return clamp(p, 0.02, 0.95);
 };
 
-/** The fish's answer: the same fish and the same offer give the same roll, so asking again does not re-roll it. */
-export const decideWish = (s: WorldState, offer: string, j: Judgement, wanted: boolean): boolean =>
-  hash01(`${s.fish!.genes.seed}|${offerKey(offer)}|${j.kind}`) < wishChance(s, j, wanted);
+/**
+ * The fish's answer. The roll belongs to the fish and the thing as judged, not
+ * to the owner's wording, so "a big hot dog" rolls the same as "a hot dog".
+ */
+export const decideWish = (s: WorldState, j: Judgement, wanted: boolean): boolean =>
+  hash01(`${s.fish!.genes.seed}|${key(j.name)}|${j.kind}`) < wishChance(s, j, wanted);
 
 // ------------------------------------------------------------ the record
 
@@ -319,17 +322,45 @@ const fishCalled = (s: WorldState): string => (s.fish?.name ? s.fish.name.toUppe
 
 const tidy = (offer: string): string => offer.replace(/\s+/g, ' ').trim().slice(0, 80);
 
-const logWish = (s: WorldState, asked: string, source: WishRecord['source'], answer: WishRecord['answer'], item: WishItem | null, kind?: WishKind): void => {
-  s.wishLog.push({ t: s.simTime, asked, accepted: answer === 'yes', wishId: item?.id ?? null, source, answer, ...(kind ? { kind } : {}) });
+const logWish = (
+  s: WorldState,
+  asked: string,
+  source: WishRecord['source'],
+  answer: WishRecord['answer'],
+  item: WishItem | null,
+  kind?: WishKind,
+  named?: string,
+): void => {
+  s.wishLog.push({
+    t: s.simTime,
+    asked,
+    accepted: answer === 'yes',
+    wishId: item?.id ?? null,
+    source,
+    answer,
+    ...(kind ? { kind } : {}),
+    ...(named ? { named } : {}),
+  });
   if (s.wishLog.length > LOG_LIMIT) s.wishLog.splice(0, s.wishLog.length - LOG_LIMIT);
   logCare(s, 'wish', undefined, `${answer === 'yes' ? 'YES' : answer === 'unclear' ? 'UNCLEAR' : 'NO'}: ${asked.toUpperCase().slice(0, 40)}`);
 };
 
-const turnAway = (s: WorldState, asked: string, source: WishRecord['source'], answer: 'no' | 'unclear', kind?: WishKind): WishResult => {
+const turnAway = (s: WorldState, asked: string, source: WishRecord['source'], answer: 'no' | 'unclear', kind?: WishKind, named?: string): WishResult => {
   const who = fishCalled(s);
   emit(s, 'info', answer === 'unclear' ? `${who} DID NOT UNDERSTAND.` : `${who} TURNED AWAY FROM THE ${offerName(asked) ?? 'OFFER'}.`);
-  logWish(s, asked, source, answer, null, kind);
+  logWish(s, asked, source, answer, null, kind, named);
   return { answer };
+};
+
+/** Whether the fish turned down this thing, as judged, within the last day, however the owner worded it. */
+const turnedDown = (s: WorldState, j: Judgement): boolean => {
+  const k = key(j.name);
+  for (let i = s.wishLog.length - 1; i >= 0; i--) {
+    const e = s.wishLog[i];
+    if (s.simTime - e.t > DAY_MS) break;
+    if (e.named === k && e.kind === j.kind) return e.answer === 'no';
+  }
+  return false;
 };
 
 /**
@@ -381,7 +412,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     return { answer: 'full' };
   }
   const wanted = s.want?.kind === j.kind;
-  if (!decideWish(s, asked, j, wanted)) return turnAway(s, asked, source, 'no', j.kind);
+  // A thing turned down today stays turned down, whatever words offer it again.
+  if (turnedDown(s, j) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, key(j.name));
   const item: WishItem = {
     id: newId(s),
     kind: j.kind,
@@ -397,7 +429,7 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   s.wishes.push(item);
   if (wanted) s.want = null;
   emit(s, 'info', `${fishCalled(s)} WANTS IT: THE ${item.name} IS ${whereIs(item.kind)}.`);
-  logWish(s, asked, source, 'yes', item, j.kind);
+  logWish(s, asked, source, 'yes', item, j.kind, key(j.name));
   return { answer: 'yes', item };
 };
 
@@ -449,11 +481,12 @@ export const wishFacts = (s: WorldState): FishFacts => {
   return { stage: fish.stage, temperament, now };
 };
 
-/** Puts a wished decoration or thing in the tank for its price. */
+/** Puts a wished decoration or thing in the tank for its price; a wished thing exists once, bought once. */
 export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, lift = 0): { ok: boolean; text: string } => {
   const item = s.wishes.find((w) => w.id === wishId);
   if (!item || (item.kind !== 'decor' && item.kind !== 'thing')) return { ok: false, text: 'THAT CANNOT GO IN THE TANK.' };
   if (s.decor.some((d) => d.wishId === wishId)) return { ok: false, text: `THE ${item.name} IS ALREADY IN THE TANK.` };
+  if (s.stored.some((i) => i.wishId === wishId)) return { ok: false, text: `THE ${item.name} WAITS IN THE SHOP. PLACE IT FROM THERE, FREE.` };
   if (s.pearls < item.price) return { ok: false, text: `YOU NEED ${item.price} PEARLS.` };
   if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE.' };
   s.pearls -= item.price;
@@ -462,18 +495,34 @@ export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, li
   // goes in; other decorations stand on the floor of the layer chosen.
   const thing = item.kind === 'thing';
   const home = item.sprite.some((row) => row.includes('o'));
+  const back = thing || home || z > 0.5;
   s.decor.push({
     id: newId(s),
     kind: 'wish',
     fx: clamp(fx, 0.08, 0.92),
     seed: item.id,
     scale: 1,
-    z: thing || home ? 1 : z > 0.5 ? 1 : 0,
+    z: back ? 1 : 0,
     wishId,
     ...(thing ? { lift: clamp(lift, 0.15, 0.8) } : {}),
   });
   s.ledger.lastDecorAt = s.simTime;
   touchWish(s, wishId);
+  settleWant(s);
   logCare(s, 'buy', item.price, item.name);
-  return { ok: true, text: `PLACED THE ${item.name}.` };
+  // A thing hangs on the back glass, which the owner tapped; a decoration may stand at the back without being asked to.
+  return { ok: true, text: `PLACED THE ${item.name}${back && !thing ? ' AT THE BACK' : ''}.` };
+};
+
+/** What an empty offer offers when the fish wants something by itself. */
+export const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a home', game: 'a toy', thing: 'something new to look at' };
+
+/**
+ * The words an empty offer stands for when the fish wants this kind of thing,
+ * or null when the fish already has what they name, so the owner types something new.
+ */
+export const wantOffer = (s: WorldState, kind: WishKind): string | null => {
+  const words = WANT_OFFER[kind];
+  const name = key(nameFor(words, null, kind, kind === 'decor'));
+  return s.wishes.some((w) => w.kind === kind && key(w.name) === name) ? null : words;
 };

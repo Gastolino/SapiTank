@@ -40,6 +40,8 @@ export class MindLink {
   source: 'claude' | 'offline' = 'claude';
   /** No questions until then, after Claude said it had been asked too much. */
   restUntil = 0;
+  /** Whether that rest is the viewer's own usage limit, which lasts until it resets, rather than a short pause. */
+  private restUsage = false;
   readonly ready: Promise<void>;
   private sample: SampleFn | null = null;
   private ctl: AbortController | null = null;
@@ -77,6 +79,11 @@ export class MindLink {
     return this.ctl !== null;
   }
 
+  /** Whether asking rests now, and whether for the viewer's usage limit; the page says so before the owner types. */
+  restingAt(nowMs: number): { usage: boolean } | null {
+    return nowMs < this.restUntil ? { usage: this.restUsage } : null;
+  }
+
   /**
    * Asks Claude to judge an offer. The reply says what came back: a judgement
    * for the world to clean and decide on, or why there is none.
@@ -86,7 +93,7 @@ export class MindLink {
     await this.ready;
     if (epoch !== this.epoch) return { kind: 'cancelled' };
     if (this.gate !== 'open' || !this.sample) return { kind: 'off' };
-    if (nowMs < this.restUntil) return { kind: 'resting', until: this.restUntil, usage: false };
+    if (nowMs < this.restUntil) return { kind: 'resting', until: this.restUntil, usage: this.restUsage };
     if (this.ctl) return { kind: 'busy' };
     const ctl = new AbortController();
     this.ctl = ctl;
@@ -104,6 +111,7 @@ export class MindLink {
       if (code === 'rate_limited') {
         const usage = e.reason === 'usage_limit';
         this.restUntil = nowMs + (usage ? 3_600_000 : 60_000);
+        this.restUsage = usage;
         return { kind: 'resting', until: this.restUntil, usage };
       }
       if (code === 'cancelled') return { kind: 'cancelled' };

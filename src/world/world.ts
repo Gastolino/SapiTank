@@ -354,20 +354,50 @@ const hashUnit = (text: string): number => {
   return (h >>> 0) / 4294967296;
 };
 
+/** Whether a wished home, a thing with an opening, stands in the tank. */
+const homeStands = (s: WorldState): boolean => s.decor.some((d) => d.kind === 'wish' && wishHasHole(s, d.wishId));
+
+/** Whether the fish had a treat in the last three days. */
+const treatLately = (s: WorldState): boolean => s.ledger.treatDay !== undefined && s.ledger.dayIndex - s.ledger.treatDay < 3;
+
+/** Whether something new went into the tank in the last three days. */
+const addedLately = (s: WorldState): boolean => s.ledger.lastDecorAt !== undefined && s.simTime - s.ledger.lastDecorAt < 3 * 86_400_000;
+
 /** How strongly the fish wants each kind of thing now, 0 to 1, from its temperament and what it has lacked. */
 export const wantDrives = (s: WorldState): Record<WishKind, number> => {
   const fish = s.fish!;
   const t = fish.traits;
   const L = s.ledger;
   const h = hourOfDay(s);
-  const home = s.decor.some((d) => d.kind === 'wish' && !!s.wishes.find((w) => w.id === d.wishId)?.sprite.some((r) => r.includes('o')));
-  const added = L.lastDecorAt !== undefined && s.simTime - L.lastDecorAt < 3 * 86_400_000;
   return {
-    food: L.treatDay === undefined || L.dayIndex - L.treatDay >= 3 ? t.greed : 0,
-    decor: home ? 0 : (1 - t.boldness) * Math.min(1, (L.startlesToday ?? 0) / 3),
+    food: treatLately(s) ? 0 : t.greed,
+    decor: homeStands(s) ? 0 : (1 - t.boldness) * Math.min(1, (L.startlesToday ?? 0) / 3),
     game: L.gamesToday === 0 && h >= 8 && h < 20 ? t.playfulness : 0,
-    thing: added ? 0 : t.curiosity,
+    thing: addedLately(s) ? 0 : t.curiosity,
   };
+};
+
+/**
+ * Whether the owner has given what a want of this kind lacked: a treat eaten,
+ * a game played today, a wished home standing in the tank, something new put in.
+ * The test is the lack itself, not the drive, which also fades by the clock.
+ */
+const needMet = (s: WorldState, kind: WishKind): boolean => {
+  switch (kind) {
+    case 'food':
+      return treatLately(s);
+    case 'game':
+      return s.ledger.gamesToday > 0;
+    case 'decor':
+      return homeStands(s);
+    case 'thing':
+      return addedLately(s);
+  }
+};
+
+/** Ends a want once the owner has met it, so the fish stops asking for what it has just been given. */
+export const settleWant = (s: WorldState): void => {
+  if (s.want && needMet(s, s.want.kind)) s.want = null;
 };
 
 /**
@@ -382,6 +412,7 @@ const stepWants = (s: WorldState, hourNow: number): void => {
     return;
   }
   if (s.want && s.simTime - s.want.since > 86_400_000) s.want = null;
+  settleWant(s);
   if (s.want || (s.wantAt !== undefined && s.simTime - s.wantAt < 12 * 3_600_000)) return;
   const drives = wantDrives(s);
   for (const kind of ['food', 'decor', 'game', 'thing'] as const) {
@@ -1221,6 +1252,7 @@ export const eatPellet = (s: WorldState, id: number): boolean => {
   if (pellet.look !== undefined && s.ledger.treatDay !== dayIndexOf(s)) {
     s.ledger.treatDay = dayIndexOf(s);
     fish.bond = clamp01(fish.bond + 0.02);
+    settleWant(s);
   }
   return true;
 };
@@ -1315,12 +1347,23 @@ export const itemLabel = (s: WorldState, item: { kind: string; wishId?: number; 
   return item.kind === 'cave' ? 'CAVE' : 'ROCK';
 };
 
-/** Takes a rock, the cave or a wished thing out of the tank and keeps it to be placed again. */
+/**
+ * Takes a rock, the cave or a wished thing out of the tank and keeps it to be
+ * placed again. The cave and each wished thing exist once, so the store always
+ * takes them; a plain rock taken out of a tank whose store is full is thrown
+ * away, as a lifted plant goes to compost. So a full store never locks the tank.
+ */
 export const removeDecor = (s: WorldState, id: number): string => {
   const d = s.decor.find((x) => x.id === id);
   if (!d) return 'THERE IS NOTHING THERE TO TAKE OUT.';
-  if (s.stored.length >= STORE_LIMIT) return 'THE STORE IS FULL. PLACE SOMETHING BACK FIRST.';
   const cover = coverCount(s);
+  // Rocks and homes are cover; the fish feels the loss when the tank has fewer than two.
+  const lessCover = () => (coverCount(s) < Math.min(2, cover) ? ' THE FISH HAS LESS COVER NOW.' : '');
+  if (s.stored.length >= STORE_LIMIT && d.kind === 'rock') {
+    s.decor = s.decor.filter((x) => x.id !== id);
+    logCare(s, 'arrange', undefined, 'THREW AWAY A ROCK');
+    return `THE STORE IS FULL, SO THE ROCK WAS THROWN AWAY.${lessCover()}`;
+  }
   s.decor = s.decor.filter((x) => x.id !== id);
   const item = {
     kind: d.kind,
@@ -1332,9 +1375,7 @@ export const removeDecor = (s: WorldState, id: number): string => {
   s.stored.push(item);
   const label = itemLabel(s, item);
   logCare(s, 'arrange', undefined, `TOOK OUT ${label}`);
-  // Rocks and homes are cover; the fish feels the loss when the tank has fewer than two.
-  const less = coverCount(s) < Math.min(2, cover);
-  return `TOOK OUT THE ${label}. IT WAITS IN THE SHOP.${less ? ' THE FISH HAS LESS COVER NOW.' : ''}`;
+  return `TOOK OUT THE ${label}. IT WAITS IN THE SHOP.${lessCover()}`;
 };
 
 /** Lifts a plant out to move it; it waits in the store as it was. */
@@ -1388,6 +1429,7 @@ export const placeStored = (s: WorldState, index: number, fx: number, z: number,
     });
   }
   s.ledger.lastDecorAt = s.simTime;
+  settleWant(s);
   logCare(s, 'arrange', undefined, `PLACED ${label}${back ? ' AT THE BACK' : ''}`);
   return { ok: true, text: `PLACED THE ${label}${back ? ' AT THE BACK' : ''}.` };
 };
@@ -1425,7 +1467,10 @@ export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; 
   if (result.ok) {
     logCare(s, 'buy', price ?? undefined, id.toUpperCase());
     s.ledger.pearlsSpent += price ?? 0;
-    if (id === 'rock' || id.startsWith('seed-')) s.ledger.lastDecorAt = s.simTime;
+    if (id === 'rock' || id.startsWith('seed-')) {
+      s.ledger.lastDecorAt = s.simTime;
+      settleWant(s);
+    }
   }
   return result;
 };
@@ -1484,6 +1529,7 @@ export const recordGame = (s: WorldState, score: number): number => {
   const L = s.ledger;
   const pearls = L.gamesToday < 3 ? Math.min(5, Math.floor(score / 8)) : Math.min(1, Math.floor(score / 16));
   L.gamesToday += 1;
+  settleWant(s);
   grantPearls(s, pearls, 'game');
   addToChannel(s, 'play', 1);
   logCare(s, 'game', score);

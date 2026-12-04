@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { advance, createWorld, eatPellet, dropFood } from '../src/world/world';
+import {
+  STORE_LIMIT,
+  advance,
+  buy,
+  createWorld,
+  decorLimit,
+  dropFood,
+  eatPellet,
+  newId,
+  placeStored,
+  recordGame,
+  removeDecor,
+} from '../src/world/world';
 import {
   WISH_LIMIT,
   buyWish,
@@ -15,6 +27,7 @@ import {
   priceFor,
   recordWish,
   validOpening,
+  wantOffer,
   wishChance,
   wishFacts,
   wishesOpen,
@@ -180,10 +193,24 @@ describe('judging an answer', () => {
 describe('the fish decides, with numbers that stay on the page', () => {
   const food = (appeal: number): Judgement => ({ kind: 'food', appeal, name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'] });
 
-  it('gives the same answer to the same offer', () => {
+  it('gives the same answer to the same thing, however it is worded', () => {
     const s = open();
-    const a = decideWish(s, 'a hot dog', food(2), false);
-    for (let i = 0; i < 5; i++) expect(decideWish(s, 'would you like a hot dog?', food(2), false)).toBe(a);
+    const a = decideWish(s, food(2), false);
+    for (let i = 0; i < 5; i++) expect(decideWish(s, food(2), false)).toBe(a);
+  });
+
+  it('keeps a no for a day when the owner rewords the offer, even if the mind thinks better of it', () => {
+    let checked = 0;
+    for (let seed = 1; seed < 400 && checked < 5; seed++) {
+      const s = open(seed);
+      if (recordWish(s, 'a hot dog', judged({ appeal: 1 }), 'claude').answer !== 'no') continue;
+      checked++;
+      // Asked again in other words, judged the same thing and with more appeal, it is still a no.
+      for (const words of ['a big hot dog', 'a tasty hot dog', 'two hot dogs']) expect(recordWish(s, words, judged({ appeal: 3 }), 'claude').answer).toBe('no');
+      expect(s.wishes).toHaveLength(0);
+      expect(s.wishLog.every((e) => e.named === 'HOT DOG')).toBe(true);
+    }
+    expect(checked).toBe(5);
   });
 
   it('wants more of what suits it, and less when it has said yes a lot today', () => {
@@ -310,6 +337,73 @@ describe('wishes in the world', () => {
     expect(s.want === null || s.want!.since !== since).toBe(true);
   });
 
+  it('ends a want once the owner meets it: a treat eaten, a game played, a home placed, something new put in', () => {
+    const s = open();
+    s.pearls = 100;
+    s.wishes.push(
+      { id: 701, kind: 'food', name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'], price: 0, asked: 'a hot dog', t: 0, source: 'claude' },
+      { id: 702, kind: 'decor', name: 'SKULL', sprite: ['#####', '#ooo#', '#ooo#', '#ooo#', '#####'], price: 10, asked: 'a skull', t: 0, source: 'claude' },
+    );
+    s.ledger.treatDay = undefined;
+    s.want = { kind: 'food', since: s.simTime };
+    s.fish!.stomach = 0;
+    dropFood(s, 0.5, 701);
+    expect(eatPellet(s, s.pellets[s.pellets.length - 1].id)).toBe(true);
+    expect(s.want).toBeNull();
+    s.want = { kind: 'game', since: s.simTime };
+    recordGame(s, 20);
+    expect(s.want).toBeNull();
+    s.want = { kind: 'decor', since: s.simTime };
+    expect(buyWish(s, 702, 0.5, 0).ok).toBe(true);
+    expect(s.want).toBeNull();
+    s.ledger.lastDecorAt = s.simTime - 4 * 86_400_000;
+    s.want = { kind: 'thing', since: s.simTime };
+    expect(buy(s, 'rock', 0.3, 0).ok).toBe(true);
+    expect(s.want).toBeNull();
+  });
+
+  it('offers what the fish wants on an empty offer only while the fish lacks it', () => {
+    const s = open();
+    expect(wantOffer(s, 'food')).toBe('a treat');
+    expect(wantOffer(s, 'thing')).toBe('something new to look at');
+    s.wishes.push(
+      { id: 801, kind: 'food', name: 'TREAT', sprite: ['.###.', '#####', '.###.'], price: 0, asked: 'a treat', t: 0, source: 'claude' },
+      { id: 802, kind: 'thing', name: 'THING', sprite: ['####', '#..#', '####'], price: 3, asked: 'something new to look at', t: 0, source: 'claude' },
+    );
+    expect(wantOffer(s, 'food')).toBeNull();
+    expect(wantOffer(s, 'thing')).toBeNull();
+    expect(wantOffer(s, 'game')).toBe('a toy');
+  });
+
+  it('sells a wished thing once: one waiting in the shop is placed from there, free', () => {
+    const s = open();
+    s.pearls = 100;
+    s.wishes.push({ id: 901, kind: 'decor', name: 'PIRATE SKULL', sprite: ['#####', '#ooo#', '#ooo#', '#ooo#', '#####'], price: 18, asked: 'a pirate skull', t: 0, source: 'claude' });
+    expect(buyWish(s, 901, 0.5, 0).ok).toBe(true);
+    const placed = s.decor.find((d) => d.wishId === 901)!;
+    removeDecor(s, placed.id);
+    expect(s.stored.some((i) => i.wishId === 901)).toBe(true);
+    const pearls = s.pearls;
+    expect(buyWish(s, 901, 0.4, 0).ok).toBe(false);
+    expect(s.pearls).toBe(pearls);
+    expect(placeStored(s, s.stored.findIndex((i) => i.wishId === 901), 0.4, 0).ok).toBe(true);
+    expect(s.decor.filter((d) => d.wishId === 901)).toHaveLength(1);
+  });
+
+  it('never locks the tank with a full store: a plain rock is thrown away, the cave and wished things always fit', () => {
+    const s = open();
+    s.decor = s.decor.filter((d) => d.kind === 'cave');
+    while (s.decor.length < decorLimit(s)) s.decor.push({ id: newId(s), kind: 'rock', fx: 0.2 + 0.1 * s.decor.length, seed: 7 + s.decor.length, scale: 1, z: 0 });
+    while (s.stored.length < STORE_LIMIT) s.stored.push({ kind: 'rock', seed: 100 + s.stored.length, scale: 1 });
+    const rock = s.decor.find((d) => d.kind === 'rock')!;
+    expect(removeDecor(s, rock.id)).toMatch(/THROWN AWAY/);
+    expect(s.stored).toHaveLength(STORE_LIMIT);
+    const cave = s.decor.find((d) => d.kind === 'cave')!;
+    expect(removeDecor(s, cave.id)).toMatch(/TOOK OUT THE CAVE/);
+    expect(s.stored).toHaveLength(STORE_LIMIT + 1);
+    expect(placeStored(s, s.stored.findIndex((i) => i.kind === 'cave'), 0.5, 1).ok).toBe(true);
+  });
+
   it('clears a want when the owner offers that kind of thing and the fish takes it', () => {
     const s = open();
     s.want = { kind: 'food', since: s.simTime };
@@ -358,6 +452,10 @@ describe('the link to Claude', () => {
     expect(calls).toBe(1);
     const spent = new MindLink(runtime(async () => Promise.reject({ code: 'rate_limited', reason: 'usage_limit', message: '' })));
     expect(await spent.ask(ask('a ball'), 0)).toEqual({ kind: 'resting', until: 3_600_000, usage: true });
+    // Asked again within the hour, it still says why it rests, and asks nothing.
+    expect(await spent.ask(ask('a ball'), 60_000)).toEqual({ kind: 'resting', until: 3_600_000, usage: true });
+    expect(spent.restingAt(60_000)).toEqual({ usage: true });
+    expect(spent.restingAt(3_600_000)).toBeNull();
   });
 
   it('reads a refusal as the fish turning away, and an unreadable answer as not understood', async () => {
