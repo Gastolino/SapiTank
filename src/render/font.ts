@@ -102,6 +102,17 @@ export const drawText = (r: Raster, s: string, x: number, y: number, v: Pixel = 
   }
 };
 
+/** Draws text with each pixel of the font `scale` pixels square, for big glyphs such as a question mark. */
+export const drawTextScaled = (r: Raster, s: string, x: number, y: number, scale: number, v: Pixel = INK): void => {
+  let cx = Math.round(x);
+  const cy = Math.round(y);
+  for (const raw of pixelSafe(s).toUpperCase()) {
+    const bits = BITS[raw] ?? BITS['?'];
+    for (let i = 0; i < 15; i++) if (bits[i]) r.fillRect(cx + (i % 3) * scale, cy + Math.floor(i / 3) * scale, scale, scale, v);
+    cx += CHAR_W * scale;
+  }
+};
+
 /** Wraps text into lines that fit a width in pixels. */
 export const wrap = (s: string, width: number): string[] => {
   const maxChars = Math.max(1, Math.floor((width + 1) / CHAR_W));
@@ -180,6 +191,17 @@ const ICONS: Record<string, string[]> = {
     '.#.###.#.',
     '.#######.',
     '..#####..',
+  ],
+  wish: [
+    '..#####..',
+    '.##...##.',
+    '.##...##.',
+    '......##.',
+    '....###..',
+    '...##....',
+    '...##....',
+    '.........',
+    '...##....',
   ],
   pearl: ['.##.', '#.##', '#..#', '.##.'],
   close: ['#...#', '.#.#.', '..#..', '.#.#.', '#...#'],

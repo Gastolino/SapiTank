@@ -4,7 +4,8 @@
  * them into movement and reports back what the body did (ate, surfaced).
  */
 import { clamp01 } from '../util/math';
-import type { Pt, Raster } from '../render/raster';
+import { CLEAR, INK, Raster } from '../render/raster';
+import type { Pt } from '../render/raster';
 import { CORPSE_MINUTES } from '../world/constants';
 import { hungerOf, lengthFor } from '../world/biology';
 import type { WorldState } from '../world/types';
@@ -15,15 +16,20 @@ import {
   nightness,
   reportFishPosition,
   wantsFood,
+  wishesOpen,
 } from '../world/world';
-import { fromX, snailPos, toX, toY } from '../tank/geom';
+import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
+import { BACK_HAZE, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
+import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
+import type { Hole } from '../tank/shapes';
 import type { GameTarget } from '../games/types';
-import { FishBody } from './body';
+import { FishBody, MID_PIVOT } from './body';
 import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
+import type { FishView } from './fishRender';
 import { Telemetry } from './telemetry';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
@@ -50,6 +56,18 @@ export class Creature {
   /** Pellets this full fish has already turned away from. */
   private refused = new Set<number>();
   time = 0;
+  /** The fish is drawn here first, then shaded for its depth and cut to a hole it is inside. */
+  private scratch = new Raster(1, 1);
+  /** The points of interest the fish last sensed, with the holes it can enter. */
+  private lastPois: Poi[] = [];
+  /** When the eyes of a fish hidden in a hole next glint, and until when. */
+  private glintAt = 0;
+  private glintUntil = 0;
+
+  /** The fish's depth: 0 the front layer, 1 the back layer, above 1 inside a hole. */
+  get depth(): number {
+    return this.body?.z ?? 0;
+  }
 
   /** Keeps the body in step with the world: creates it on hatching, removes it when the fish is gone. */
   sync(s: WorldState, g: TankGeom, scene: TankScene): void {
@@ -66,8 +84,21 @@ export class Creature {
       this.telemetry.reset(this.time);
       const x = toX(g, fish.lastFx);
       const y = g.gravelY - 5;
+      // A newly hatched fish starts where the egg lay, in the front layer.
       this.body = new FishBody(x, y, lengthFor(fish.growth), -Math.PI / 2 + (Math.random() - 0.5), fish.genes.seed % 1000);
+      this.turnsAtSnout = false;
       if (s.simTime - fish.bornAt < 60_000) scene.hatchAt(x, y + 1);
+      else if (nightness(s) > 0.5 || effectiveStress(fish) > 0.5) {
+        // At night, or on edge, the owner may come back to find the fish in its hole.
+        const sn = this.senses(s, g, scene, null, null);
+        const den = sn.pois.find((p) => p.kind === 'hole' && p.fits && p.z === 1 && p.hole);
+        if (den?.hole && Math.random() < 0.7) {
+          this.body = new FishBody(den.hole.x, den.hole.y, lengthFor(fish.growth), Math.random() < 0.5 ? 0 : Math.PI, fish.genes.seed % 1000);
+          this.body.settleInHole();
+          this.turnsAtSnout = true;
+          this.brain.startInDen(den, sn);
+        }
+      }
     }
     this.body!.setLength(lengthFor(fish.growth));
   }
@@ -117,9 +148,15 @@ export class Creature {
     this.reportTimer -= dt;
     if (this.reportTimer <= 0) {
       this.reportTimer = 1;
-      reportFishPosition(s, fromX(g, body.x));
+      reportFishPosition(s, fromXAt(g, body.x, clamp01(body.z)));
     }
     return out;
+  }
+
+  /** The fish answers a wish with its body. */
+  reactToWish(answer: 'yes' | 'no' | 'unclear', s: WorldState, g: TankGeom, scene: TankScene): void {
+    if (!this.body || !s.fish?.alive) return;
+    this.brain.onWish(answer, this.body, this.senses(s, g, scene, null, null));
   }
 
   /** The owner tapped the glass; returns how the fish reacted. */
@@ -133,31 +170,54 @@ export class Creature {
   senses(s: WorldState, g: TankGeom, scene: TankScene, pointer: PointerView | null, game: GameTarget[] | null): Senses {
     const fish = s.fish!;
     const body = this.body!;
-    const W = maxHalfWidth(body.length, fish.stage);
+    const k = clamp01(body.z);
+    const sc = scaleAt(k);
+    const W = maxHalfWidth(body.length, fish.stage) * sc;
     const pois: Poi[] = [];
     const depth = g.gravelY - g.surfaceY;
     for (const p of s.plants) {
-      const h = p.species === 'carpet' ? 6 : p.growth * (p.species === 'stem' ? 0.72 : 0.5) * depth;
-      pois.push({ key: `plant:${p.id}`, x: toX(g, p.fx), y: g.gravelY - Math.max(4, h * 0.5), kind: 'plant', cover: p.front && p.species !== 'carpet' });
+      const z = p.z > 0.5 ? 1 : 0;
+      const h = (p.species === 'carpet' ? 6 : p.growth * (p.species === 'stem' ? 0.72 : 0.5) * depth) * scaleAt(z);
+      pois.push({ key: `plant:${p.id}`, x: toXAt(g, p.fx, z), y: floorAt(g, z) - Math.max(4, h * 0.5), kind: 'plant', cover: p.front && p.species !== 'carpet', z });
     }
-    for (const d of s.decor) pois.push({ key: `rock:${d.id}`, x: toX(g, d.fx), y: g.gravelY - 8, kind: 'rock', cover: true });
+    // A fish fits a hole when its height with its fins, and its end-on depth, clear the opening.
+    const need = openingNeed(fish);
+    const fits = (h: Hole) => need.ry <= h.ry && need.rx <= h.rx;
+    for (const d of s.decor) {
+      const z = d.z > 0.5 ? 1 : 0;
+      if (d.kind === 'wish') {
+        const item = s.wishes.find((w) => w.id === d.wishId);
+        if (!item) continue;
+        const shape = wishShape(g, d, item, need);
+        pois.push({ key: `thing:${d.id}`, x: shape.x0 + (shape.w * shape.px) / 2, y: shape.y0 + (shape.h * shape.px) / 2, kind: 'thing', cover: false, z });
+        if (shape.hole) pois.push({ key: `hole:${d.id}`, x: shape.hole.x, y: shape.hole.y, kind: 'hole', cover: true, z, hole: shape.hole, fits: fits(shape.hole) });
+        continue;
+      }
+      const shape = rockShape(g, d);
+      pois.push({ key: `rock:${d.id}`, x: shape.cx, y: shape.base - shape.H * 0.6, kind: 'rock', cover: true, z });
+      if (shape.hole) pois.push({ key: `hole:${d.id}`, x: shape.hole.x, y: shape.hole.y, kind: 'hole', cover: true, z, hole: shape.hole, fits: fits(shape.hole) });
+    }
     for (const n of s.snails) {
-      const pos = snailPos(g, n.p);
-      pois.push({ key: `snail:${n.id}`, x: pos.x, y: pos.y - 2, kind: 'snail', cover: false });
+      const at = snailPlace(g, n, s);
+      pois.push({ key: `snail:${n.id}`, x: at.x, y: at.y - 2, kind: 'snail', cover: false, z: n.z >= 0.5 ? 1 : 0 });
     }
-    pois.push({ key: 'aerator', x: toX(g, scene.aeratorFx), y: g.gravelY - 12, kind: 'aerator', cover: false });
+    pois.push({ key: 'aerator', x: toX(g, scene.aeratorFx), y: g.gravelY - 12, kind: 'aerator', cover: false, z: 0 });
+    this.lastPois = pois;
     return {
       time: this.time,
       // The bounds limit the snout, which is narrow, so the fish can nose
-      // the surface, the gravel and the glass.
+      // the surface, the floor and the glass of the layer it swims in.
       bounds: {
-        left: g.left + 2 + W * 0.4,
-        right: g.right - 2 - W * 0.4,
+        left: leftAt(g, k) + 2 + W * 0.4,
+        right: rightAt(g, k) - 2 - W * 0.4,
         top: g.surfaceY + 2 + W * 0.4,
-        bottom: g.gravelY - 1 - W * 0.4,
+        bottom: floorAt(g, k) - 1 - W * 0.4,
+        glassLeft: leftAt(g, k) + 1,
+        glassRight: rightAt(g, k) - 1,
       },
       surfaceY: g.surfaceY,
       gravelY: g.gravelY,
+      backFloorY: floorAt(g, 1),
       width: g.w,
       night: nightness(s),
       hunger: hungerOf(fish, s.ledger),
@@ -175,29 +235,153 @@ export class Creature {
       feedX: toX(g, s.ledger.feedFx),
       canEat: wantsFood(s),
       game,
+      want: wishesOpen(s) ? s.want?.kind ?? null : null,
     };
   }
 
+  /** Which of three depth looks the fish is drawn with: front, between, back. Steps, not a slide, with a margin so it does not flicker. */
+  private depthLook = 0;
+  /** Whether the turn now drawn pivots about the snout (at a hole) rather than the middle; chosen while side-on and kept until side-on again. */
+  private turnsAtSnout = false;
+
+  private depthLevel(z: number): number {
+    if (this.depthLook === 0 && z > 0.37) this.depthLook = 1;
+    if (this.depthLook === 1 && z > 0.7) this.depthLook = 2;
+    else if (this.depthLook === 1 && z < 0.29) this.depthLook = 0;
+    if (this.depthLook === 2 && z < 0.62) this.depthLook = 1;
+    return this.depthLook;
+  }
+
+  /** The box the drawn fish covers, roughly, padded for fins. */
+  private viewBox(): { x0: number; y0: number; x1: number; y1: number } | null {
+    const body = this.body;
+    if (!body) return null;
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const j of body.joints) {
+      x0 = Math.min(x0, j.x);
+      x1 = Math.max(x1, j.x);
+      y0 = Math.min(y0, j.y);
+      y1 = Math.max(y1, j.y);
+    }
+    const pad = body.length * 0.2 + 2;
+    return { x0: x0 - pad, x1: x1 + pad, y0: y0 - pad, y1: y1 + pad };
+  }
+
+  /**
+   * Whether the fish overlaps anything standing in the front layer, so the
+   * page does not swap it in front of or behind that thing in plain view.
+   */
+  overlapsFront(s: WorldState, g: TankGeom, scene: TankScene): boolean {
+    const box = this.viewBox();
+    if (!box) return false;
+    const hit = (x0: number, x1: number, y0: number, y1: number) => box.x0 < x1 && box.x1 > x0 && box.y0 < y1 && box.y1 > y0;
+    for (const d of s.decor) {
+      if (d.z > 0.5) continue;
+      if (d.kind === 'wish') {
+        const item = s.wishes.find((w) => w.id === d.wishId);
+        if (!item) continue;
+        const sh = wishShape(g, d, item, openingNeed(s.fish));
+        if (hit(sh.x0, sh.x0 + sh.w * sh.px, sh.y0, sh.y0 + sh.h * sh.px)) return true;
+      } else {
+        const sh = rockShape(g, d);
+        if (hit(sh.cx - sh.W / 2, sh.cx + sh.W / 2, sh.base - sh.H * 1.2, sh.base)) return true;
+      }
+    }
+    const depth = g.gravelY - g.surfaceY;
+    for (const p of s.plants) {
+      if (p.z > 0.5 || p.front) continue;
+      const tall = p.species === 'carpet' ? 7 : p.growth * (p.species === 'stem' ? 0.72 : 0.5) * depth;
+      const x = toXAt(g, p.fx, 0);
+      if (hit(x - 4, x + 4, g.gravelY - tall, g.gravelY)) return true;
+    }
+    const ax = toX(g, scene.aeratorFx);
+    if (hit(ax - 5, ax + 5, g.gravelY - 4, g.gravelY + 1)) return true;
+    if (s.egg) {
+      const ex = toX(g, s.egg.fx);
+      if (hit(ex - 4, ex + 4, g.gravelY - 9, g.gravelY)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Draws the fish at its depth: a step smaller and shaded at the back, turned
+   * for a turn through the depth, and inside a hole only where the opening
+   * shows it. A fish at the front is drawn straight onto the tank.
+   */
   draw(r: Raster, s: WorldState, pointer: Pt | null): void {
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return;
     const fade = fish.alive || fish.diedAt === null ? 0 : clamp01((s.simTime - fish.diedAt) / (CORPSE_MINUTES * 60_000) * 1.4 - 0.2);
-    drawFish(
-      r,
-      body,
-      {
-        stage: fish.stage,
-        form: fish.form,
-        illness: fish.illness,
-        health: fish.health,
-        dead: !fish.alive,
-        fade,
-        seed: fish.genes.seed % 100000,
-        gulp: this.brain.gulp > 0 ? 1 : 0,
-      },
-      this.brain.lookAt ?? pointer,
-      this.time,
-    );
+    const z = body.z;
+    const inside = Math.max(0, z - 1);
+    const level = this.depthLevel(Math.min(1, z));
+    const scale = [1, 0.91, BACK_SCALE][level] * (1 - Math.min(0.45, inside * 1.3));
+    const haze = inside > 0 ? Math.min(0.8, BACK_HAZE * 0.6 + inside * 1.4) : [0, BACK_HAZE / 2, BACK_HAZE][level];
+    const sq = body.face;
+    const den = this.brain.den;
+    // A fish turning in open water pivots where its turn does; at a hole it turns about its snout,
+    // which stays at the mouth. The choice is made while it is side-on and held through the turn.
+    if (sq >= 1) this.turnsAtSnout = !!den && den.phase !== 'approach';
+    const head = body.joints[0];
+    const pivot = this.turnsAtSnout ? head : body.joints[body.flipping ? body.flipPivot : MID_PIVOT];
+    // Into a hole it shows its back; coming out, its face; in open water, whichever way it turns.
+    const away = (!!den && (den.phase === 'turn' || den.phase === 'in' || den.phase === 'inside')) || (body.flipping && body.flipAway);
+    const place = (x: number, y: number): Pt => {
+      const xs = pivot.x + (x - pivot.x) * sq;
+      return { x: head.x + (xs - head.x) * scale, y: head.y + (y - head.y) * scale };
+    };
+    const view: FishView = {
+      // Foreshortened about the pivot, then shrunk toward the snout for depth.
+      joints: body.joints.map((j) => place(j.x, j.y)),
+      length: body.length * scale,
+      segLen: body.segLen * scale,
+      baseSegLen: body.segLen,
+      tailAmp: body.tailAmp,
+      tailPhase: body.tailPhase,
+      finPhase: body.finPhase,
+      squash: sq,
+      eyes: sq < 0.35 ? (away ? 'none' : 'front') : 'side',
+      haze,
+      centre: place(pivot.x, pivot.y),
+    };
+    const look = {
+      stage: fish.stage,
+      form: fish.form,
+      illness: fish.illness,
+      health: fish.health,
+      dead: !fish.alive,
+      fade,
+      seed: fish.genes.seed % 100000,
+      gulp: this.brain.gulp > 0 ? 1 : 0,
+    };
+    const lookAt = this.brain.lookAt ?? pointer;
+    const hole = inside > 0 && den ? this.lastPois.find((p) => p.key === den.key)?.hole ?? null : null;
+    if (!hole) {
+      drawFish(r, view, look, lookAt, this.time);
+      return;
+    }
+    // Inside a hole, only what the opening shows is drawn.
+    if (this.scratch.w !== r.w || this.scratch.h !== r.h) this.scratch.resize(r.w, r.h);
+    this.scratch.clear(CLEAR);
+    drawFish(this.scratch, view, look, lookAt, this.time);
+    r.drawHazed(this.scratch, 0, (x, y) => inHole(hole, x, y));
+    // Deep in a hole, a pair of eyes glints in the dark now and then; twice, quickly, for a yes to an offer.
+    if (den?.phase === 'inside') {
+      if (this.time >= this.glintAt) {
+        this.glintUntil = this.time + 0.8 + Math.random() * 1.2;
+        this.glintAt = this.glintUntil + 3 + Math.random() * 8;
+      }
+      const yes = this.time < this.brain.glintUntil;
+      if (yes ? Math.floor((this.brain.glintUntil - this.time) / 0.25) % 2 === 1 : this.time < this.glintUntil) {
+        const ex = Math.round(hole.x);
+        const ey = Math.round(hole.y);
+        r.seti(ex - 1, ey, INK);
+        r.seti(ex + 1, ey, INK);
+      }
+    }
   }
 }

@@ -93,6 +93,8 @@ export interface Pellet {
   value: number;
   floatUntil: number;
   settledAt: number | null;
+  /** The wished food this pellet is, by wish id, drawn with its sprite; absent for flakes. */
+  look?: number;
 }
 
 export type PlantSpecies = 'stem' | 'sword' | 'carpet';
@@ -104,7 +106,10 @@ export interface Plant {
   seed: number;
   growth: number;
   health: number;
+  /** Drawn in front of the fish. */
   front: boolean;
+  /** Layer: 0 the front of the tank, 1 the shaded layer behind it. */
+  z: number;
 }
 
 export interface Snail {
@@ -116,14 +121,86 @@ export interface Snail {
   food: number;
   starving: number;
   pauseUntil: number;
+  /** Depth from the front glass (0) to the back layer (1); a snail moves between them to pass another. */
+  z: number;
+  zTarget: number;
 }
+
+export type DecorKind = 'rock' | 'cave' | 'wish';
 
 export interface Decor {
   id: number;
-  kind: 'rock';
+  /** A rock, a rock with a hole the fish can enter, or a thing the fish wished for. */
+  kind: DecorKind;
   fx: number;
   seed: number;
   scale: number;
+  /** Layer: 0 the front of the tank, 1 the shaded layer behind it. */
+  z: number;
+  /** The wished item this decoration shows, for kind 'wish'. */
+  wishId?: number;
+  /** Height above the floor as a fraction of the water, for things hung on the back glass; 0 on the gravel. */
+  lift?: number;
+}
+
+/** A decoration or a plant the owner took out of the tank, kept to be placed again for free. */
+export interface StoredItem {
+  kind: DecorKind | 'plant';
+  seed: number;
+  scale: number;
+  wishId?: number;
+  /** Height on the back glass, for a thing hung there. */
+  lift?: number;
+  /** For a plant: its kind, its growth and its health, kept while it waits. */
+  species?: PlantSpecies;
+  growth?: number;
+  health?: number;
+}
+
+/** A layer of the tank: 0 the front, 1 the shaded back. */
+export type Layer = 0 | 1;
+export const layerOf = (z: number): Layer => (z > 0.5 ? 1 : 0);
+
+export type WishKind = 'food' | 'decor' | 'game' | 'thing';
+
+/** Something the fish agreed it wanted; the code draws it from its sprite and bounds its effects. */
+export interface WishItem {
+  id: number;
+  kind: WishKind;
+  name: string;
+  /** Rows of '#' (ink) and '.' (clear); 'o' marks an opening the fish can enter in a home. */
+  sprite: string[];
+  /** A second frame for things that move, such as a screen. */
+  frame2?: string[];
+  /** Pearls to buy a decoration or thing; foods and games are free. */
+  price: number;
+  /** What the owner asked for, in their words, kept for the report. */
+  asked: string;
+  t: number;
+  /** Who judged it: Claude, or the stand-in on a developer's computer. */
+  source: 'claude' | 'offline' | 'dev';
+  /** When the owner last used it, which keeps it near the front of its page. */
+  lastUsed?: number;
+  /** The fish had shown it wanted this kind of thing before the owner offered it. */
+  wanted?: boolean;
+}
+
+/** A wish the owner made and how the fish answered it. */
+export interface WishRecord {
+  t: number;
+  asked: string;
+  accepted: boolean;
+  wishId: number | null;
+  source: 'claude' | 'offline' | 'dev';
+  /** No means the fish turned it down; unclear, that the offer could not be judged. Old records have none. */
+  answer?: 'yes' | 'no' | 'unclear';
+  kind?: WishKind;
+}
+
+/** Something the fish has started to want by itself, shown by its behaviour and a mark on the "?" button. */
+export interface Want {
+  kind: WishKind;
+  since: number;
 }
 
 export interface Water {
@@ -156,6 +233,12 @@ export interface Ledger {
   lastMealReward: number;
   lastAutoFeedSlot: number;
   lastAutoWaterDay: number;
+  /** The last day a wished-for treat was eaten; a treat warms the bond once a day. */
+  treatDay?: number;
+  /** Times the fish was startled by a knock today, which can make a shy fish want a home. */
+  startlesToday?: number;
+  /** When something was last added to the tank: a plant, a rock or a wished thing. */
+  lastDecorAt?: number;
   /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */
   foodDropped: number;
   foodEaten: number;
@@ -244,7 +327,7 @@ export interface TurningPoint {
 }
 
 /** Something the owner did to care for the tank. */
-export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name' | 'dev';
+export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name' | 'dev' | 'arrange' | 'wish';
 
 export interface CareEntry {
   t: number;
@@ -295,6 +378,8 @@ export interface AutoCare {
 
 export interface WorldState {
   version: 1;
+  /** Layout revision, raised by migrate; older builds still load a save, since version stays 1. */
+  schema?: number;
   seed: number;
   rng: RngState;
   simTime: number;
@@ -329,7 +414,22 @@ export interface WorldState {
   deaths: DeathRecord[];
   /** Readings at the moments that mattered, newest last. */
   turningPoints: TurningPoint[];
-  debug: { enrichmentOverride: number | null; autoCare: AutoCare | null };
+  /** Decorations taken out of the tank, to be placed again. */
+  stored: StoredItem[];
+  /** Things the fish wished for and has; they appear on the "?" pages. */
+  wishes: WishItem[];
+  /** Every wish the owner made, newest last. */
+  wishLog: WishRecord[];
+  /** What the fish wants by itself now, if anything; it lasts a day at most. */
+  want?: Want | null;
+  /** When the fish last began to want something, so wants come days apart. */
+  wantAt?: number;
+  debug: {
+    enrichmentOverride: number | null;
+    autoCare: AutoCare | null;
+    /** Lets the owner ask the fish for things before its mind is awake enough. */
+    wishesEarly?: boolean;
+  };
 }
 
 export interface StepContext {

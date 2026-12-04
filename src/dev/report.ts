@@ -24,6 +24,7 @@ import {
   nextTankPrice,
   plantCover,
   stressTargetOf,
+  wishesOpen,
 } from '../world/world';
 import { anticipationOf } from '../creature/creature';
 import { BEHAVIOUR_GATES } from '../creature/brain';
@@ -561,6 +562,30 @@ const careSection = (s: WorldState, input: ReportInput): RSection => {
     .map(([k, n]) => `${up(k)} ${n}`)
     .join(', ');
   lines.push({ label: 'PEARLS', value: `${s.pearls}`, note: `TODAY +${L.day.pearls}. SINCE THE TANK BEGAN: ${sources || 'NONE'}; SPENT ${L.pearlsSpent}.` });
+  if (s.wishLog.length) {
+    const yes = s.wishLog.filter((w) => w.accepted).length;
+    const recent = s.wishLog
+      .slice(-3)
+      .reverse()
+      .map((w) => `${w.answer === 'unclear' ? 'UNCLEAR' : w.accepted ? 'YES' : 'NO'} TO ${w.asked.toUpperCase().slice(0, 24)}`)
+      .join('; ');
+    const judge = { claude: 'CLAUDE', offline: 'THE STAND-IN FOR CLAUDE', dev: 'A DEVELOPER' }[s.wishLog[s.wishLog.length - 1].source];
+    lines.push({ label: 'WISHES', value: `${yes} OF ${s.wishLog.length} WANTED`, note: `LATEST: ${recent}. JUDGED BY ${judge}; THE FISH'S OWN NUMBERS DECIDED.` });
+  }
+  if (s.want) lines.push({ label: 'WANTS BY ITSELF', value: up(s.want.kind), note: `FOR ${span(s.simTime - s.want.since)}; IT LAPSES AFTER A DAY.` });
+  // What stands in the tank, layer by layer, and what waits in the store.
+  const layerList = (layer: number): string => {
+    const parts: string[] = [];
+    const count = (n: number, one: string, many: string) => n && parts.push(`${n} ${n === 1 ? one : many}`);
+    const at = (z: number) => (z > 0.5 ? 1 : 0) === layer;
+    count(s.decor.filter((d) => d.kind === 'rock' && at(d.z)).length, 'ROCK', 'ROCKS');
+    count(s.decor.filter((d) => d.kind === 'cave' && at(d.z)).length, 'CAVE', 'CAVES');
+    count(s.decor.filter((d) => d.kind === 'wish' && at(d.z)).length, 'WISHED THING', 'WISHED THINGS');
+    count(s.plants.filter((p) => at(p.z)).length, 'PLANT', 'PLANTS');
+    count(s.snails.filter((n) => at(n.z)).length, 'SNAIL', 'SNAILS');
+    return parts.join(', ') || 'NOTHING';
+  };
+  lines.push({ label: 'SCENERY', value: `${s.decor.length} THINGS`, note: `FRONT: ${layerList(0)}. BACK: ${layerList(1)}. STORED: ${s.stored.length}.` });
   const mealWait = Math.max(0, 3 * 3_600_000 - (s.simTime - L.lastMealReward));
   const waterWait = Math.max(0, 2 * 86_400_000 - (s.simTime - L.lastWaterReward));
   const hungryEnough = fish?.alive ? fish.stomach < capacity(fish.growth) * 0.55 : false;
@@ -592,7 +617,7 @@ const careSection = (s: WorldState, input: ReportInput): RSection => {
   const all = input.telemetry?.stats();
   if (all && all.events.startled + all.events.curious + all.events.ignored > 0) tried.add('tap');
   if (all?.seen.includes('follow')) tried.add('drag');
-  const verbs = ['feed', 'water', 'vacuum', 'wipe', 'trim', 'game', 'buy', 'tap', 'drag'];
+  const verbs = ['feed', 'water', 'vacuum', 'wipe', 'trim', 'game', 'buy', 'arrange', 'tap', 'drag', ...(wishesOpen(s) ? ['wish'] : [])];
   const notTried = verbs.filter((v) => !tried.has(v));
   lines.push({ label: 'NOT TRIED YET', value: notTried.length ? `${notTried.length} OF ${verbs.length}` : 'NONE', note: notTried.length ? notTried.map(up).join(', ') + '.' : undefined });
 
@@ -601,7 +626,7 @@ const careSection = (s: WorldState, input: ReportInput): RSection => {
     lines.push({ label: 'RECENT CARE', note: 'NEWEST FIRST, BY THE TANK CLOCK.' });
     for (const e of recent) {
       const amount = e.kind === 'feed' && e.amount !== undefined ? ` ${f(e.amount / Math.max(1e-6, meal), 1)} MEAL` : e.kind === 'game' && e.amount !== undefined ? ` SCORE ${e.amount}` : '';
-      lines.push({ label: `${clockAt(s, e.t)} ${up(e.kind)}${amount}`, value: e.auto ? 'AUTO' : e.kind === 'dev' ? 'DEV' : '', note: e.kind === 'dev' || e.kind === 'buy' || e.kind === 'name' ? e.detail : undefined });
+      lines.push({ label: `${clockAt(s, e.t)} ${up(e.kind)}${amount}`, value: e.auto ? 'AUTO' : e.kind === 'dev' ? 'DEV' : '', note: e.kind === 'dev' || e.kind === 'buy' || e.kind === 'name' || e.kind === 'arrange' || e.kind === 'wish' ? e.detail : undefined });
     }
   }
   return { id: 'care', title: 'CARE', lines };
@@ -801,6 +826,8 @@ export const behaviourVerdicts = (b: BehaviourStats, night = b.nightShare >= 0.5
   if (b.circlesPerMin > 1) out.push({ text: `IT TURNED ${f(b.circlesPerMin, 1)} FULL CIRCLES A MINUTE, WHICH LOOKS MECHANICAL.`, level: 'watch' });
   if (b.posture.samples >= 20 && b.posture.up + b.posture.down > 0.4)
     out.push({ text: `WHILE STILL IT POINTED ${b.posture.up >= b.posture.down ? 'NOSE UP' : 'NOSE DOWN'} ${pct(Math.max(b.posture.up, b.posture.down))} OF THE TIME; A RESTING FISH LIES LEVEL.`, level: 'watch' });
+  if (b.flipsPerMin > 8) out.push({ text: `IT TURNED ROUND ${f(b.flipsPerMin, 1)} TIMES A MINUTE, WHICH LOOKS RESTLESS; A BIG FISH IN A SMALL TANK TURNS OFTEN.`, level: 'watch' });
+  if (b.insideShare > 0.5 && !night) out.push({ text: `IT SPENT ${pct(b.insideShare)} OF THE DAY HIDDEN IN A HOLE: IT MAY BE FRIGHTENED OR UNWELL.`, level: 'watch' });
   if (b.ownerLed > 0.3) out.push({ text: `YOU STARTED ${pct(b.ownerLed)} OF WHAT IT DID WITH TAPS, DRAGS AND GAMES; JUDGE ITS OWN HABITS WITH YOUR HANDS OFF.`, level: 'ok' });
   if (!out.some((v) => v.level !== 'ok')) out.push({ text: 'NO SIGN OF LOOPING OR MECHANICAL MOVEMENT IN THIS WINDOW.', level: 'ok' });
   return out;
@@ -832,6 +859,20 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
   const judged = b.seconds >= 90;
   lines.push({ label: 'GLASS BUMPS/MIN', value: f(b.bumpsPerMin, 1), level: judged && b.bumpsPerMin > 2 ? 'watch' : 'ok', note: 'THE HEAD MEETING THE SIDE GLASS AT SPEED.' });
   lines.push({ label: 'FULL CIRCLES/MIN', value: f(b.circlesPerMin, 1), level: judged && b.circlesPerMin > 1 ? 'watch' : 'ok' });
+  lines.push({
+    label: 'TURNS THROUGH THE DEPTH/MIN',
+    value: f(b.flipsPerMin, 1),
+    level: judged && b.flipsPerMin > 8 ? 'watch' : 'ok',
+    note: 'TO REVERSE, THE FISH TURNS TOWARD OR AWAY FROM THE GLASS IN A FEW STEPS INSTEAD OF LOOPING.',
+  });
+  lines.push({ label: 'AT THE BACK', value: pct(b.backShare), bar: b.backShare, note: 'TIME IN THE SHADED LAYER BEHIND THE FRONT ONE.' });
+  if (b.holeVisits || b.insideShare > 0)
+    lines.push({
+      label: 'IN THE CAVE',
+      value: pct(b.insideShare),
+      level: judged && b.insideShare > 0.5 && !(b.nightShare >= 0.5) ? 'watch' : 'ok',
+      note: `${b.holeVisits} VISIT${b.holeVisits === 1 ? '' : 'S'}, THE LONGEST ${f(b.longestStay, 0)}S. FEAR, TIREDNESS AND CURIOSITY SEND IT IN; HUNGER AND YOUR ARRIVAL BRING IT OUT.`,
+    });
   lines.push({ label: 'STALLS', value: String(b.stalls), level: b.stalls ? 'watch' : 'ok' });
   if (b.posture.samples >= 10)
     lines.push({
@@ -1018,7 +1059,7 @@ const conditionLines = (input: ReportInput): RLine[] => {
   const presence = channelSum(s.ledger, 'presence');
   const accel = s.ledger.accelPresence.reduce((a, b) => a + b, 0);
   const devs = devSince(s, s.simTime - 86_400_000);
-  const overrides = [s.debug.autoCare ? 'AUTO CARE' : null, s.debug.enrichmentOverride !== null ? 'FULL ENRICHMENT' : null].filter(Boolean);
+  const overrides = [s.debug.autoCare ? 'AUTO CARE' : null, s.debug.enrichmentOverride !== null ? 'FULL ENRICHMENT' : null, s.debug.wishesEarly ? 'WISHES EARLY' : null].filter(Boolean);
   const distorted = input.speed !== 1 || devs.length > 0 || overrides.length > 0 || (presence > 1 && accel / presence > 0.25);
   lines.push({
     label: 'TEST CONDITIONS',
@@ -1147,6 +1188,10 @@ export const buildReport = (input: ReportInput): DevReport => {
       trigrams: b.trigrams,
       cycle: b.cycle ? { pattern: b.cycle.pattern, times: b.cycle.times } : null,
       night_share: Math.round(b.nightShare * 100) / 100,
+      flips_per_min: Math.round(b.flipsPerMin * 10) / 10,
+      back_share: Math.round(b.backShare * 100) / 100,
+      inside_share: Math.round(b.insideShare * 100) / 100,
+      hole_visits: b.holeVisits,
       live_share: Math.round(b.liveShare * 100) / 100,
       transitions: b.topTransitions.map((t) => [t.from, t.to, t.count]),
       heat_rows: Array.from({ length: b.rows }, (_, r) => b.heat.slice(r * b.cols, r * b.cols + b.cols).map((v) => Math.round(v * 100) / 100)),
@@ -1201,6 +1246,8 @@ export const flagLines = (flags: readonly Flag[]): string[] => {
       `   at x ${sn.fx} y ${sn.fy} | speed ${sn.speedBl} BL/s | tired ${sn.drives.tired} curious ${sn.drives.curious} afraid ${sn.drives.afraid} | stage ${sn.stage ?? '-'} ${sn.lengthPx ?? '-'}px | health ${sn.health ?? '-'} stress ${sn.stress ?? '-'} hunger ${sn.hunger ?? '-'} bond ${sn.bond ?? '-'}`,
     );
     out.push(`   water NH3 ${sn.water.ammonia} NO2 ${sn.water.nitrite} NO3 ${sn.water.nitrate} algae ${sn.water.algae} | night ${sn.night} | pellets ${sn.pellets} | game ${sn.game ? 'yes' : 'no'} | speed x${sn.speed}`);
+    if (sn.depth !== undefined)
+      out.push(`   depth ${sn.depth} (0 front, 1 back, over 1 in a hole)${sn.den ? ` | hole visit: ${sn.den}` : ''}${sn.turning ? ' | mid-turn' : ''}${sn.face !== undefined && sn.face < 1 ? ` | view ${sn.face}` : ''}`);
     if (sn.decision) out.push(`   decision: ${sn.decision}`);
     if (sn.alerts?.length) out.push(`   the report then said: ${sn.alerts.join('; ')}`);
     if (sn.trail?.length) out.push(`   last 20s: ${sn.trail.join(' > ')}`);
@@ -1281,9 +1328,14 @@ export const reportToShortText = (report: DevReport, flags: readonly Flag[], lim
   const variety = b?.lines.find((l) => l.label === 'VARIETY');
   const repeated = b?.lines.find((l) => l.label === 'REPEATED SEQUENCES');
   if (variety || repeated) out.push(`BEHAVIOUR: variety ${variety?.value ?? '-'}, repeats ${repeated?.value ?? '-'}${food?.note ? `; ${food.note}` : ''}`);
+  const flips = b?.lines.find((l) => l.label === 'TURNS THROUGH THE DEPTH/MIN');
+  const back = b?.lines.find((l) => l.label === 'AT THE BACK');
+  const cave = b?.lines.find((l) => l.label === 'IN THE CAVE');
+  out.push(`DEPTH: turns ${flips?.value ?? '-'}/min, at the back ${back?.value ?? '-'}, in the cave ${cave?.value ?? '-'}`);
   if (flags.length) {
     out.push(`FLAGS (${flags.length}):`);
-    for (const fl of flags.slice(-8)) out.push(`#${fl.id}${fl.tag ? ' ' + fl.tag : ''} ${fl.snap.behaviour}${fl.note ? `: ${fl.note}` : ''}`);
+    for (const fl of flags.slice(-8))
+      out.push(`#${fl.id}${fl.tag ? ' ' + fl.tag : ''} ${fl.snap.behaviour}${fl.snap.depth !== undefined ? ` z${fl.snap.depth}` : ''}${fl.snap.den ? ` ${fl.snap.den}` : ''}${fl.note ? `: ${fl.note}` : ''}`);
   }
   let text = out.join('\n');
   if (text.length > limit) text = text.slice(0, limit - 50) + '\n(CUT SHORT; COPY THE FULL REPORT FOR THE REST)';

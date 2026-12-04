@@ -5,12 +5,28 @@
  */
 import { clamp, hash2 } from '../util/math';
 import { noise2 } from '../util/noise';
-import { INK, PAPER, dither } from '../render/raster';
+import { INK, PAPER, dither, hazeDrops } from '../render/raster';
 import type { Pixel, Pt, Raster } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { AdultForm, Illness } from '../world/types';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
+
+/**
+ * The body as it is drawn: its spine already placed for depth and for a turn
+ * through the depth. `squash` is how side-on the fish is (1 side-on, small
+ * head-on); `eyes` says which eyes show.
+ */
+export type FishView = Pick<FishBody, 'joints' | 'length' | 'segLen' | 'tailAmp' | 'tailPhase' | 'finPhase'> & {
+  squash: number;
+  eyes: 'side' | 'front' | 'none';
+  /** Segment length at full size: markings and fin rays keep their spacing when the fish is drawn smaller. */
+  baseSegLen: number;
+  /** Share of ink thinned for depth, 0 to 1, applied in the body's own coordinates so it moves with the fish. */
+  haze: number;
+  /** The point the fish turns about, where an end-on fish is drawn. */
+  centre: Pt;
+};
 
 export interface FishLook {
   stage: Stage;
@@ -45,7 +61,7 @@ interface Frame {
 }
 
 /** Joint positions with the swimming wave applied, their normals and half-widths. */
-const frameOf = (body: FishBody, stage: Stage): Frame => {
+const frameOf = (body: FishView, stage: Stage): Frame => {
   const W = maxHalfWidth(body.length, stage);
   const q: Pt[] = [];
   const n: Pt[] = [];
@@ -79,10 +95,71 @@ const frameOf = (body: FishBody, stage: Stage): Frame => {
   return { q, n, w, W };
 };
 
-export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt | null, time: number): void => {
+/**
+ * A fish seen end-on, from the front or from behind, at the middle of a turn
+ * through the depth or in the mouth of a hole: an upright oval with its fins,
+ * and both eyes when it faces you.
+ */
+const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null): void => {
+  const W = maxHalfWidth(view.length, look.stage);
+  const c = view.centre;
+  const rx = Math.max(1.5, 0.55 * W, 0.5 * view.length * view.squash);
+  const ry = Math.max(1.5, W);
+  const t = Math.round(view.haze * 16);
+  const ink = (x: number, y: number): Pixel => (hazeDrops(x, y, t) ? PAPER : INK);
+  const cx = Math.round(c.x);
+  const cy = Math.round(c.y);
+  // Dorsal and ventral fins stand up and down from the oval.
+  const fin = Math.max(1, Math.round(0.55 * W * (look.form?.finScale ?? 1)));
+  for (let k = 1; k <= fin; k++) {
+    r.seti(cx, Math.round(cy - ry) - k, ink(cx, cy - k));
+    if (look.stage !== 'fry') r.seti(cx, Math.round(cy + ry) + k, ink(cx, cy + k));
+  }
+  // The pectoral fins paddle out to either side.
+  const flap = Math.sin(view.finPhase) > 0 ? 1 : 0;
+  for (const side of [-1, 1]) r.line(cx + side * rx, cy + ry * 0.2, cx + side * (rx + 2 + flap), cy + ry * 0.2 + 1 + flap, INK);
+  r.ellipseFn(cx, cy, rx, ry, (x, y, u, v) => (u * u + v * v > 0.62 ? ink(x, y) : dither(x + 1, y + 2, 2) ? ink(x, y) : PAPER));
+  if (view.eyes === 'none') {
+    // From behind, the forked tail shows over the body.
+    const tl = Math.round(ry * 1.3);
+    r.line(cx, cy - tl, cx, cy + tl, INK);
+    r.seti(cx - 1, cy - tl - 1, INK);
+    r.seti(cx + 1, cy - tl - 1, INK);
+    r.seti(cx - 1, cy + tl + 1, INK);
+    r.seti(cx + 1, cy + tl + 1, INK);
+    return;
+  }
+  if (look.dead) return;
+  // From the front, an eye on each side of the head, looking where the fish looks.
+  const ey = Math.round(cy - ry * 0.25);
+  const off = Math.max(1, Math.round(rx - 0.5));
+  for (const sx of [cx - off, cx + off]) {
+    const dx = lookAt ? Math.sign(lookAt.x - sx) : 0;
+    const dy = lookAt ? Math.sign(lookAt.y - ey) : 0;
+    if (W >= 4) {
+      r.fillCircle(sx, ey, 1, PAPER);
+      r.seti(sx + dx, ey + dy, INK);
+    } else r.seti(sx, ey, INK);
+  }
+};
+
+export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt | null, time: number): void => {
+  const squash = body.squash;
+  if (squash <= 0.3 && !look.dead) {
+    drawEndOn(r, body, look, lookAt);
+    return;
+  }
   const f = frameOf(body, look.stage);
   const { q, n, w, W } = f;
-  const seg = body.segLen;
+  // Markings and fin spacing use the full-size segment, so they do not shift as the fish changes depth.
+  const seg = body.baseSegLen;
+  const hz = Math.round(body.haze * 16);
+  /** A line of a fin, thinned for depth by its own pixel count from the root, so the thinning travels with it. */
+  const ray = (x0: number, y0: number, x1: number, y1: number, k: number): void => {
+    if (!hz) return r.line(x0, y0, x1, y1, INK);
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= steps; i++) if (((i * 5 + k) & 15) >= hz) r.set(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, INK);
+  };
   const form = look.form;
   const finScale = form?.finScale ?? 1;
   const tailScale = form?.tailScale ?? 1;
@@ -126,9 +203,9 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
         const rough = finrot > 0.2 ? 1 - finrot * hash2(i, side, look.seed) : 1;
         const tip = { x: ex + (dx / dl) * len * rough, y: ey + (dy / dl) * len * rough };
         if (keep(Math.round(tip.x), Math.round(tip.y))) {
-          r.line(ex, ey, tip.x, tip.y, INK);
+          ray(ex, ey, tip.x, tip.y, i);
           const p = prevTip[si];
-          if (p && finrot < 0.4) r.line(p.x, p.y, tip.x, tip.y, INK);
+          if (p && finrot < 0.4) ray(p.x, p.y, tip.x, tip.y, i + 3);
         }
         prevTip[si] = tip;
       }
@@ -142,7 +219,8 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
     const a = Math.atan2(end.y - before.y, end.x - before.x);
     const rays = look.stage === 'fry' ? 5 : 7;
     const spread = look.stage === 'fry' ? 0.45 : 0.62;
-    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale;
+    // Head-on, the tail fin hides behind the body; only its tips show above and below.
+    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * (squash < 0.35 ? 0.55 : 1);
     let prev: Pt | null = null;
     for (let k = 0; k < rays; k++) {
       const u = (k / (rays - 1)) * 2 - 1;
@@ -150,10 +228,11 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
       const rough = 1 - finrot * 0.7 * (0.4 + 0.6 * hash2(k, 7, look.seed));
       const len = baseLen * fork * rough;
       const ra = a + u * spread;
-      const tip = { x: end.x + Math.cos(ra) * len, y: end.y + Math.sin(ra) * len };
+      // Seen from the front the tail fin is edge-on, so it narrows with the body.
+      const tip = { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len };
       if (keep(Math.round(tip.x), Math.round(tip.y))) {
-        r.line(end.x, end.y, tip.x, tip.y, INK);
-        if (prev && look.stage !== 'fry' && finrot < 0.4) r.line(prev.x, prev.y, tip.x, tip.y, INK);
+        ray(end.x, end.y, tip.x, tip.y, k * 7);
+        if (prev && look.stage !== 'fry' && finrot < 0.4) ray(prev.x, prev.y, tip.x, tip.y, k * 7 + 2);
       }
       prev = tip;
     }
@@ -174,7 +253,7 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
         const dy = n[i].y * side * (1 - mix) + (tail.y / tl) * mix;
         const dl = Math.hypot(dx, dy) || 1;
         const len = W * 1.05 * (1 - k * 0.15);
-        r.line(ex, ey, ex + (dx / dl) * len, ey + (dy / dl) * len, INK);
+        ray(ex, ey, ex + (dx / dl) * len * (0.4 + 0.6 * squash), ey + (dy / dl) * len, k * 5 + (side > 0 ? 1 : 9));
       }
     }
   }
@@ -183,7 +262,8 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
   const blot = form?.blotches ?? 0;
   const scars = form?.scars ?? 0;
   const ich = look.illness.ich;
-  const gillS = 0.2 * body.length;
+  // The gill arc sits a fifth of the way back, measured at full size like the markings.
+  const gillS = 0.2 * body.baseSegLen * (JOINTS - 1);
   const cell = look.stage === 'behemoth' ? 6 : 5;
   for (let i = 0; i < JOINTS - 1; i++) {
     const a = q[i];
@@ -196,6 +276,14 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
     const dy = b.y - a.y;
     const d2 = dx * dx + dy * dy || 1e-6;
     const shade = (x: number, y: number): Pixel | -1 => {
+      const v0 = shadeRaw(x, y);
+      if (v0 !== INK || !hz) return v0;
+      // Depth thins the ink in the body's own coordinates, so the pattern swims with the fish.
+      return hazeDrops(lastSa, lastSb, hz) ? PAPER : INK;
+    };
+    let lastSa = 0;
+    let lastSb = 0;
+    const shadeRaw = (x: number, y: number): Pixel | -1 => {
       if (!keep(x, y)) return -1;
       const px = x + 0.5;
       const py = y + 0.5;
@@ -208,10 +296,12 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
       const lat = (px - cx) * nx + (py - cy) * ny;
       const v = lat / wv;
       const av = Math.abs(v);
-      if (av > 1 - 1.05 / wv) return INK;
       const s = (i + tau) * seg;
       const sa = Math.floor(s);
       const sb = Math.floor(lat + 64);
+      lastSa = sa;
+      lastSb = sb;
+      if (av > 1 - 1.05 / wv) return INK;
       // Gill arc behind the head.
       if (look.stage !== 'fry' && Math.abs(s - gillS - (1 - v * v) * W * 0.45) < 0.55) return INK;
       if (ich > 0.15) {
@@ -297,15 +387,20 @@ export const drawFish = (r: Raster, body: FishBody, look: FishLook, lookAt: Pt |
     lx = (dx / dl) * Math.min(1, re * 0.45);
     ly = (dy / dl) * Math.min(1, re * 0.45);
   }
-  if (re < 1.6) {
-    r.fillCircle(ex, ey, 1, PAPER);
-    r.seti(ex + Math.round(lx), ey + Math.round(ly), INK);
-  } else {
-    const rr = Math.round(re);
-    r.fillCircle(ex, ey, rr + 1, PAPER);
-    r.circle(ex, ey, rr, INK);
-    r.fillCircle(ex + Math.round(lx), ey + Math.round(ly), Math.max(0, rr - 2), INK);
-    if (rr >= 3) r.seti(ex - 1, ey - 1, PAPER);
+  if (body.eyes === 'none') return;
+  // From the front both eyes show, one on each side of the head.
+  const spots = body.eyes === 'front' ? [ex - Math.max(1, Math.round(W * 0.55)), ex + Math.max(1, Math.round(W * 0.55))] : [ex];
+  for (const sx of spots) {
+    if (re < 1.6 || body.eyes === 'front') {
+      r.fillCircle(sx, ey, 1, PAPER);
+      r.seti(sx + Math.round(lx), ey + Math.round(ly), INK);
+    } else {
+      const rr = Math.round(re);
+      r.fillCircle(sx, ey, rr + 1, PAPER);
+      r.circle(sx, ey, rr, INK);
+      r.fillCircle(sx + Math.round(lx), ey + Math.round(ly), Math.max(0, rr - 2), INK);
+      if (rr >= 3) r.seti(sx - 1, ey - 1, PAPER);
+    }
   }
   if (look.gulp > 0.5) {
     const sn = q[0];

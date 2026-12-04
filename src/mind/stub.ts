@@ -1,0 +1,101 @@
+/**
+ * A stand-in for Claude on a developer's own computer, where the page cannot
+ * reach it. It reads the offer back out of the same prompt Claude would get
+ * and answers in the same JSON, from a small library of things drawn by hand,
+ * so the whole path from prompt to world runs as it does with Claude. The
+ * page uses it only in development, or with ?mind=stub in the address.
+ */
+import type { WishKind } from '../world/types';
+import type { SampleFn } from './link';
+
+interface Entry {
+  words: RegExp;
+  kind: WishKind;
+  name: string;
+  sprite: string[];
+  frame2?: string[];
+}
+
+// Longer words come first, so a balloon is never read as a ball.
+const LIBRARY: Entry[] = [
+  { words: /\bhot ?dogs?\b|\bsausages?\b/, kind: 'food', name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'] },
+  { words: /\bcupcakes?\b|\bcakes?\b|\bmuffins?\b/, kind: 'food', name: 'CAKE', sprite: ['..#..', '.###.', '#####', '#.#.#', '#####'] },
+  { words: /\bworms?\b/, kind: 'food', name: 'WORM', sprite: ['#..#.', '.##.#', '....#'] },
+  { words: /\bshrimps?\b|\bprawns?\b/, kind: 'food', name: 'SHRIMP', sprite: ['.##..', '#..#.', '...##', '..##.'] },
+  { words: /\bberr(?:y|ies)\b|\bpeas?\b/, kind: 'food', name: 'BERRY', sprite: ['.#.', '###', '###', '.#.'] },
+  {
+    words: /\bskulls?\b/,
+    kind: 'decor',
+    name: 'PIRATE SKULL',
+    sprite: ['...######...', '.##########.', '############', '##..####..##', '##..####..##', '############', '####.##.####', '.##########.', '..#oooooo#..', '..#oooooo#..', '..#oooooo#..', '...######...'],
+  },
+  {
+    words: /\bcastles?\b|\btowers?\b/,
+    kind: 'decor',
+    name: 'CASTLE',
+    sprite: ['#.#.##.#.#', '##########', '.########.', '.##.##.##.', '.########.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '##########'],
+  },
+  { words: /\bshells?\b|\bconch\b/, kind: 'decor', name: 'SHELL', sprite: ['....##..', '..####..', '.##..##.', '##.##.##', '#.#..#.#', '########'] },
+  { words: /\bchests?\b|\btreasure\b/, kind: 'decor', name: 'TREASURE CHEST', sprite: ['.########.', '#..#..#..#', '##########', '#...##...#', '#........#', '##########'] },
+  { words: /\banchors?\b/, kind: 'decor', name: 'ANCHOR', sprite: ['..###..', '...#...', '.#####.', '...#...', '#..#..#', '##.#.##', '.#####.'] },
+  { words: /\bballoons?\b/, kind: 'game', name: 'BALLOON', sprite: ['.###.', '#####', '#####', '.###.', '..#..', '..#..'] },
+  { words: /\bballs?\b/, kind: 'game', name: 'BALL', sprite: ['.###.', '##.##', '#.#.#', '##.##', '.###.'] },
+  {
+    words: /\b(?:tv|tvs|television|televisions|telly|screens?|cartoons?)\b/,
+    kind: 'thing',
+    name: 'TELEVISION',
+    sprite: ['.##########.', '#..........#', '#.#.#.#.#..#', '#..#.#.#.#.#', '#.#.#.#.#..#', '#..........#', '.##########.', '....#..#....', '...######...'],
+    frame2: ['.##########.', '#..........#', '#.########.#', '#..........#', '#.########.#', '#..........#', '.##########.', '....#..#....', '...######...'],
+  },
+  { words: /\bclocks?\b|\bwatch\b/, kind: 'thing', name: 'CLOCK', sprite: ['..####..', '.#....#.', '#...#..#', '#...##.#', '#......#', '.#....#.', '..####..'] },
+  { words: /\bsigns?\b|\bposters?\b|\bpictures?\b/, kind: 'thing', name: 'SIGN', sprite: ['##########', '#.##.#.#.#', '#........#', '##########', '....##....', '....##....'] },
+];
+
+const LIKES: Record<WishKind, RegExp> = { food: /\bgreedy\b/, game: /\bplayful\b/, decor: /\bshy\b/, thing: /\bcurious\b/ };
+
+/** The stand-in's judgement of the offer in a wish prompt, in the JSON Claude is asked for. */
+export const stubJudge = (prompt: string): unknown => {
+  const line = /^OFFER: (".*")$/m.exec(prompt);
+  let offer = '';
+  try {
+    offer = line ? String(JSON.parse(line[1])).toLowerCase() : '';
+  } catch {
+    offer = '';
+  }
+  const found = LIBRARY.find((e) => e.words.test(offer));
+  if (!found) return { understood: false, safe: true };
+  const temperament = /^- temperament: (.*)$/m.exec(prompt)?.[1] ?? '';
+  const already = /^- it already has: (.*)$/m.exec(prompt)?.[1] ?? '[]';
+  let appeal = 2 + (LIKES[found.kind].test(temperament) ? 1 : 0);
+  if (already.includes(`"${found.name}"`)) appeal -= 2;
+  return {
+    understood: true,
+    safe: true,
+    kind: found.kind,
+    appeal: Math.max(0, Math.min(3, appeal)),
+    name: found.name,
+    sprite: [...found.sprite],
+    ...(found.frame2 ? { frame2: [...found.frame2] } : {}),
+  };
+};
+
+/** The stand-in, shaped like the sample capability: it thinks for a moment, and stops when asked to. */
+export const stubSample: SampleFn = {
+  json: (input, opts) =>
+    new Promise((resolve, reject) => {
+      const signal = opts?.signal;
+      if (signal?.aborted) {
+        reject({ code: 'cancelled', message: 'aborted' });
+        return;
+      }
+      const timer = setTimeout(() => resolve(stubJudge(String(input))), 700);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject({ code: 'cancelled', message: 'aborted' });
+        },
+        { once: true },
+      );
+    }),
+};

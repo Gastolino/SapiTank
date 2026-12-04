@@ -11,7 +11,7 @@ export const GAMES: GameInfo[] = [
     title: 'BUBBLE TAP',
     blurb: 'POP THE BUBBLES BEFORE THEY REACH THE SURFACE. YOUR FISH PLAYS TOO.',
     available: true,
-    create: (_g, playfulness) => new BubbleTap(playfulness),
+    create: (_g, playfulness, skin) => new BubbleTap(playfulness, skin ?? null),
   },
   {
     id: 'taught',

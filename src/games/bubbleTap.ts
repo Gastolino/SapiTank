@@ -43,7 +43,11 @@ export class BubbleTap implements MiniGame {
   private missed = 0;
   private countdown = 2.2;
 
-  constructor(private playfulness: number) {}
+  /** A wished thing drawn in place of the bubbles, as rows of '#' and '.'. */
+  constructor(
+    private playfulness: number,
+    private skin: string[] | null = null,
+  ) {}
 
   get over(): boolean {
     return this.elapsed >= DURATION;
@@ -91,6 +95,10 @@ export class BubbleTap implements MiniGame {
 
   draw(r: Raster, g: TankGeom): void {
     for (const b of this.bubbles) {
+      if (this.skin) {
+        this.drawSkin(r, b.x, b.y, b.r, b.golden);
+        continue;
+      }
       r.fillCircle(b.x, b.y, b.r, PAPER);
       if (b.golden) {
         r.ellipseFn(b.x, b.y, b.r, b.r, (x, y) => (dither(x, y, 8) ? INK : PAPER));
@@ -112,6 +120,19 @@ export class BubbleTap implements MiniGame {
       r.circle(cx, cy, 6 + n, INK);
       r.fillCircle(cx, cy, Math.max(1, n), INK);
     }
+  }
+
+  /** The wished thing, fitted to a bubble's size; a golden one is ringed. */
+  private drawSkin(r: Raster, cx: number, cy: number, rad: number, golden: boolean): void {
+    const rows = this.skin!;
+    const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
+    const h = rows.length;
+    const px = Math.max(1, Math.round((rad * 2) / Math.max(w, h)));
+    const ox = Math.round(cx - (w * px) / 2);
+    const oy = Math.round(cy - (h * px) / 2);
+    for (let j = 0; j < h * px; j++)
+      for (let i = 0; i < w * px; i++) if (rows[Math.floor(j / px)]?.[Math.floor(i / px)] === '#') r.seti(ox + i, oy + j, INK);
+    if (golden) r.circle(cx, cy, rad + 2, INK);
   }
 
   tap(x: number, y: number): boolean {

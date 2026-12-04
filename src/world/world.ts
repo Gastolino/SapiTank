@@ -38,7 +38,10 @@ import {
   tankTier,
 } from './biology';
 import type { NutritionParts } from './biology';
+import { layerOf } from './types';
 import type {
+  Layer,
+  Snail,
   AdultForm,
   CareEntry,
   CareKind,
@@ -52,6 +55,7 @@ import type {
   Sample,
   StepContext,
   Traits,
+  WishKind,
   WorldEvent,
   WorldState,
 } from './types';
@@ -87,7 +91,7 @@ export const nightness = (s: WorldState): number => {
 
 // ---------------------------------------------------------------- events
 
-const emit = (s: WorldState, type: WorldEvent['type'], text: string): void => {
+export const emit = (s: WorldState, type: WorldEvent['type'], text: string): void => {
   s.eventSeq += 1;
   s.events.push({ seq: s.eventSeq, t: s.simTime, type, text });
   if (s.events.length > 60) s.events.splice(0, s.events.length - 60);
@@ -125,7 +129,7 @@ const emptyBuckets = (): Record<Channel, number[]> => {
   return b;
 };
 
-const newId = (s: WorldState): number => {
+export const newId = (s: WorldState): number => {
   s.nextId += 1;
   return s.nextId;
 };
@@ -154,7 +158,7 @@ export const freshDay = (s: WorldState | null): DayAccumulator => ({
   },
 });
 
-const addPlant = (s: WorldState, species: PlantSpecies, fx: number, growth: number, front?: boolean): Plant => {
+const addPlant = (s: WorldState, species: PlantSpecies, fx: number, growth: number, front?: boolean, z = 0): Plant => {
   const p: Plant = {
     id: newId(s),
     species,
@@ -163,19 +167,23 @@ const addPlant = (s: WorldState, species: PlantSpecies, fx: number, growth: numb
     growth,
     health: 1,
     front: front ?? chance(s.rng, 0.3),
+    z: 0,
   };
+  // A plant in the back layer is never in front of the fish.
+  p.z = p.front ? 0 : z;
   s.plants.push(p);
   return p;
 };
 
-const addSnail = (s: WorldState, p: number, size: number, food: number): void => {
-  s.snails.push({ id: newId(s), p, dir: chance(s.rng, 0.5) ? 1 : -1, size, food, starving: 0, pauseUntil: 0 });
+const addSnail = (s: WorldState, p: number, size: number, food: number, z = 0): void => {
+  s.snails.push({ id: newId(s), p, dir: chance(s.rng, 0.5) ? 1 : -1, size, food, starving: 0, pauseUntil: 0, z, zTarget: z });
 };
 
 export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): WorldState => {
   const rng = makeRng(seed);
   const s: WorldState = {
     version: 1,
+    schema: SCHEMA,
     seed,
     rng,
     simTime: nowMs,
@@ -238,7 +246,11 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
     daybook: [],
     deaths: [],
     turningPoints: [],
-    debug: { enrichmentOverride: null, autoCare: null },
+    stored: [],
+    wishes: [],
+    wishLog: [],
+    want: null,
+    debug: { enrichmentOverride: null, autoCare: null, wishesEarly: false },
   };
   s.ledger.dayIndex = dayIndexOf(s);
   s.owner.lastVisitDay = s.ledger.dayIndex;
@@ -248,13 +260,14 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
     fx: 0.5,
     laidAt: nowMs,
   };
-  addPlant(s, 'stem', 0.14, 0.7, false);
+  // The tank has depth: a stem plant and a rock with a hole stand in the shaded layer at the back.
+  addPlant(s, 'stem', 0.14, 0.7, false, 1);
   addPlant(s, 'sword', 0.74, 0.55, true);
   addPlant(s, 'carpet', 0.42, 0.5, false);
   addPlant(s, 'carpet', 0.9, 0.4, true);
-  s.decor.push({ id: newId(s), kind: 'rock', fx: 0.3, seed: int(rng, 1, 1e9), scale: 1 });
-  addSnail(s, 0.4, 0.7, 0.6);
-  addSnail(s, 0.62, 0.5, 0.6);
+  s.decor.push({ id: newId(s), kind: 'cave', fx: 0.3, seed: int(rng, 1, 1e9), scale: 1.4, z: 1 });
+  addSnail(s, 0.4, 0.7, 0.6, 0);
+  addSnail(s, 0.62, 0.5, 0.6, 1);
   emit(s, 'info', 'A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
   return s;
 };
@@ -312,7 +325,7 @@ export interface ComfortParts {
 export const comfortParts = (s: WorldState): ComfortParts => {
   const cover = plantCover(s);
   const plantScore = cover < 0.25 ? cover / 0.25 : cover <= 0.6 ? 1 : clamp01(1 - (cover - 0.6) / 0.6);
-  const decorScore = clamp01(s.decor.length / 2);
+  const decorScore = clamp01(coverCount(s) / 2);
   const clean = 1 - dirtOf(s);
   const space = s.fish ? clamp01(1 - crampFor(s.fish.growth, tankTier(s).short) * 2) : 1;
   return { plantScore, decorScore, clean, space, total: 0.35 * plantScore + 0.2 * decorScore + 0.3 * clean + 0.15 * space };
@@ -327,6 +340,58 @@ export const mindStageOf = (fish: FishState): number => {
 };
 
 export const effectiveStress = (fish: FishState): number => clamp01(fish.stress + fish.acuteStress);
+
+/** Whether the owner can ask the fish for things: its mind has woken, or the developer allowed it early. */
+export const wishesOpen = (s: WorldState): boolean => {
+  const fish = s.fish;
+  if (!fish?.alive) return false;
+  return mindStageOf(fish) >= 1 || !!s.debug.wishesEarly;
+};
+
+const hashUnit = (text: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0) / 4294967296;
+};
+
+/** How strongly the fish wants each kind of thing now, 0 to 1, from its temperament and what it has lacked. */
+export const wantDrives = (s: WorldState): Record<WishKind, number> => {
+  const fish = s.fish!;
+  const t = fish.traits;
+  const L = s.ledger;
+  const h = hourOfDay(s);
+  const home = s.decor.some((d) => d.kind === 'wish' && !!s.wishes.find((w) => w.id === d.wishId)?.sprite.some((r) => r.includes('o')));
+  const added = L.lastDecorAt !== undefined && s.simTime - L.lastDecorAt < 3 * 86_400_000;
+  return {
+    food: L.treatDay === undefined || L.dayIndex - L.treatDay >= 3 ? t.greed : 0,
+    decor: home ? 0 : (1 - t.boldness) * Math.min(1, (L.startlesToday ?? 0) / 3),
+    game: L.gamesToday === 0 && h >= 8 && h < 20 ? t.playfulness : 0,
+    thing: added ? 0 : t.curiosity,
+  };
+};
+
+/**
+ * Once an hour a fish that can wish may start to want something by itself,
+ * from what it lacks and what it is like; a want lasts a day at most, and
+ * wants come at least half a day apart. The roll is a hash of the fish and
+ * the hour, so wants leave the world's random sequence untouched.
+ */
+const stepWants = (s: WorldState, hourNow: number): void => {
+  if (!wishesOpen(s)) {
+    s.want = null;
+    return;
+  }
+  if (s.want && s.simTime - s.want.since > 86_400_000) s.want = null;
+  if (s.want || (s.wantAt !== undefined && s.simTime - s.wantAt < 12 * 3_600_000)) return;
+  const drives = wantDrives(s);
+  for (const kind of ['food', 'decor', 'game', 'thing'] as const) {
+    if (hashUnit(`${s.fish!.genes.seed}|want|${hourNow}|${kind}`) < 0.03 * drives[kind]) {
+      s.want = { kind, since: s.simTime };
+      s.wantAt = s.simTime;
+      return;
+    }
+  }
+};
 
 export const hoursSinceOwner = (s: WorldState): number => (s.simTime - s.owner.lastPresentAt) / 3_600_000;
 
@@ -433,7 +498,7 @@ export const healthFlowOf = (s: WorldState, fish: FishState, nutrition: number, 
 
 // ---------------------------------------------------------------- records
 
-const logCare = (s: WorldState, kind: CareKind, amount?: number, detail?: string, auto = false): void => {
+export const logCare = (s: WorldState, kind: CareKind, amount?: number, detail?: string, auto = false): void => {
   const entry: CareEntry = { t: s.simTime, kind };
   if (amount !== undefined) entry.amount = Math.round(amount * 1000) / 1000;
   if (detail) entry.detail = detail;
@@ -528,6 +593,7 @@ const rollLedger = (s: WorldState, h: number): void => {
       L.accelPresence[idx] = 0;
     }
     L.bucketHour = hourNow;
+    stepWants(s, hourNow);
   }
   const decay = Math.exp(-h / (7 * 24));
   for (let i = 0; i < 24; i++) L.feedHours[i] *= decay;
@@ -537,6 +603,7 @@ const rollLedger = (s: WorldState, h: number): void => {
     L.dayIndex = day;
     L.pearlMealsToday = 0;
     L.gamesToday = 0;
+    L.startlesToday = 0;
   }
 };
 
@@ -956,11 +1023,14 @@ const stepPlants = (s: WorldState, h: number): void => {
     }
     if (s.plants.length + born.length >= tier.maxPlants) continue;
     if (p.species === 'carpet' && p.growth > 0.8 && chance(s.rng, 0.01 * h * nutrient)) {
-      born.push(spawnNear(s, 'carpet', p.fx + (chance(s.rng, 0.5) ? 1 : -1) * range(s.rng, 0.03, 0.07)));
+      born.push(spawnNear(s, 'carpet', p.fx + (chance(s.rng, 0.5) ? 1 : -1) * range(s.rng, 0.03, 0.07), p.z));
     } else if (p.species === 'stem' && p.growth > 1.2 && chance(s.rng, 0.004 * h * nutrient)) {
-      born.push(spawnNear(s, 'stem', range(s.rng, 0.05, 0.95)));
+      // A cutting drifts and roots anywhere, in either layer.
+      const cutting = spawnNear(s, 'stem', range(s.rng, 0.05, 0.95), 0);
+      if (!cutting.front && cutting.seed % 3 === 0) cutting.z = 1;
+      born.push(cutting);
     } else if (p.species === 'sword' && p.growth > 1.1 && chance(s.rng, 0.002 * h * nutrient)) {
-      born.push(spawnNear(s, 'sword', p.fx + range(s.rng, -0.08, 0.08)));
+      born.push(spawnNear(s, 'sword', p.fx + range(s.rng, -0.08, 0.08), p.z));
     }
   }
   if (dead.length) {
@@ -977,15 +1047,66 @@ const stepPlants = (s: WorldState, h: number): void => {
   }
 };
 
-const spawnNear = (s: WorldState, species: PlantSpecies, fx: number): Plant => ({
-  id: newId(s),
-  species,
-  fx: clamp(fx, 0.03, 0.97),
-  seed: int(s.rng, 1, 1e9),
-  growth: 0.12,
-  health: 1,
-  front: chance(s.rng, 0.3),
-});
+const spawnNear = (s: WorldState, species: PlantSpecies, fx: number, z: number): Plant => {
+  const p: Plant = {
+    id: newId(s),
+    species,
+    fx: clamp(fx, 0.03, 0.97),
+    seed: int(s.rng, 1, 1e9),
+    growth: 0.12,
+    health: 1,
+    front: chance(s.rng, 0.3),
+    z: 0,
+  };
+  // A runner roots in its parent's layer; a plant in front of the fish is always in the front layer.
+  p.z = p.front ? 0 : z;
+  return p;
+};
+
+const SNAIL_SPEED = 0.00006;
+/** A full change of layer takes a hundred seconds; the snail is drawn in the other layer after fifty. */
+const SNAIL_Z_RATE = 0.01;
+/** How far ahead along its path a snail looks for another, about a sprite and a half on a phone. */
+const SNAIL_AHEAD = 0.04;
+
+/** Each snail keeps its own pace, from its id rather than the dice, so snails crawling together drift apart. */
+const snailSpeed = (n: Snail): number => SNAIL_SPEED * (0.85 + 0.3 * ((n.id * 0.6180339887) % 1));
+const laneOf = (n: Snail): Layer => (n.zTarget > 0.5 ? 1 : 0);
+const laneFree = (s: WorldState, n: Snail, lane: Layer): boolean =>
+  !s.snails.some((o) => o !== n && laneOf(o) === lane && Math.abs(o.p - n.p) < SNAIL_AHEAD);
+
+/**
+ * Two snails in the same layer that are closing on each other do not push
+ * through each other: before they touch, the one that is moving (the smaller,
+ * if both are; the faster, if one catches the other up) slides to the other
+ * layer, if that is clear, and passes in front of or behind the other. A snail
+ * already changing layer is left to finish.
+ */
+const passSnails = (s: WorldState): void => {
+  const list = s.snails;
+  const decided = new Set<number>();
+  for (let i = 0; i < list.length; i++)
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i];
+      const b = list[j];
+      if (laneOf(a) !== laneOf(b) || decided.has(a.id) || decided.has(b.id)) continue;
+      if (Math.abs(a.z - a.zTarget) > 0.05 || Math.abs(b.z - b.zTarget) > 0.05) continue;
+      const gap = b.p - a.p;
+      if (Math.abs(gap) > SNAIL_AHEAD) continue;
+      const va = s.simTime < a.pauseUntil ? 0 : a.dir * snailSpeed(a);
+      const vb = s.simTime < b.pauseUntil ? 0 : b.dir * snailSpeed(b);
+      // Closing in, or already on top of each other.
+      if (gap * (va - vb) <= 0 && Math.abs(gap) > 0.006) continue;
+      const first = va === 0 ? b : vb === 0 ? a : Math.sign(va) !== Math.sign(vb) ? (a.size <= b.size ? a : b) : Math.abs(va) > Math.abs(vb) ? a : b;
+      const other = first === a ? b : a;
+      const lane: Layer = laneOf(first) === 1 ? 0 : 1;
+      const mover = laneFree(s, first, lane) ? first : laneFree(s, other, lane) ? other : null;
+      if (!mover) continue;
+      mover.zTarget = lane;
+      decided.add(a.id);
+      decided.add(b.id);
+    }
+};
 
 const stepSnails = (s: WorldState, dt: number, h: number): void => {
   const w = s.water;
@@ -1009,8 +1130,10 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
       n.food -= 0.25;
       babies.push(n.p);
     }
+    // A snail changing layer glides across in a few minutes.
+    if (n.z !== n.zTarget) n.z = n.zTarget > n.z ? Math.min(n.zTarget, n.z + SNAIL_Z_RATE * dt) : Math.max(n.zTarget, n.z - SNAIL_Z_RATE * dt);
     if (s.simTime < n.pauseUntil) continue;
-    n.p += n.dir * 0.00006 * dt;
+    n.p += n.dir * snailSpeed(n) * dt;
     if (n.p < 0) {
       n.p = 0;
       n.dir = 1;
@@ -1021,8 +1144,11 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
     if (chance(s.rng, 0.0008 * dt)) {
       n.pauseUntil = s.simTime + range(s.rng, 30, 300) * 1000;
       if (chance(s.rng, 0.5)) n.dir = n.dir === 1 ? -1 : 1;
+      // Now and then a resting snail wanders to the other layer; the hour and its id decide, not the dice.
+      if ((n.id + Math.floor(s.simTime / 3_600_000)) % 5 === 0) n.zTarget = n.zTarget > 0.5 ? 0 : 1;
     }
   }
+  passSnails(s);
   if (dead.length) {
     w.detritus += 0.05 * dead.length;
     s.snails = s.snails.filter((n) => !dead.includes(n.id));
@@ -1044,7 +1170,10 @@ const recordFeedTime = (s: WorldState): void => {
 };
 
 /** The owner drops a pinch of food at a horizontal position. */
-export const dropFood = (s: WorldState, fx: number): string | null => {
+/** Drops a pinch of food; `look` makes it a food the fish wished for, by wish id. */
+export const dropFood = (s: WorldState, fx: number, look?: number): string | null => {
+  // Only a food the fish wished for can be dropped as one; anything else falls as flakes.
+  if (look !== undefined && !s.wishes.some((w) => w.id === look && w.kind === 'food')) look = undefined;
   const growth = s.fish?.growth ?? 0;
   const stageIdx = s.fish ? STAGES.indexOf(s.fish.stage) : 0;
   const count = 3 + stageIdx;
@@ -1058,6 +1187,7 @@ export const dropFood = (s: WorldState, fx: number): string | null => {
       value,
       floatUntil: s.simTime + range(s.rng, 2000, 9000),
       settledAt: null,
+      ...(look !== undefined ? { look } : {}),
     });
   }
   recordFeedTime(s);
@@ -1087,6 +1217,11 @@ export const eatPellet = (s: WorldState, id: number): boolean => {
   const pellet = s.pellets[i];
   s.pellets.splice(i, 1);
   eat(s, fish, pellet.value);
+  // Food the fish wished for feeds like flakes, and once a day it warms the bond a little.
+  if (pellet.look !== undefined && s.ledger.treatDay !== dayIndexOf(s)) {
+    s.ledger.treatDay = dayIndexOf(s);
+    fish.bond = clamp01(fish.bond + 0.02);
+  }
   return true;
 };
 
@@ -1156,6 +1291,107 @@ export const wipeGlass = (s: WorldState, auto = false): string => {
   return 'WIPED THE GLASS.';
 };
 
+/** The layout revision of saves this build writes. */
+export const SCHEMA = 2;
+/** How many things the store holds. */
+export const STORE_LIMIT = 12;
+
+/** Whether a wished decoration has an opening a fish can swim into. */
+export const wishHasHole = (s: WorldState, wishId: number | undefined): boolean =>
+  !!s.wishes.find((w) => w.id === wishId)?.sprite.some((row) => row.includes('o'));
+
+/** How much cover the decorations give: rocks, caves and wished things standing in the tank count; things on the glass do not. */
+export const coverCount = (s: WorldState): number =>
+  s.decor.reduce((a, d) => a + (d.kind !== 'wish' ? 1 : s.wishes.find((w) => w.id === d.wishId)?.kind === 'decor' ? 1 : 0), 0);
+
+/** Caves and wished homes stand at the back, where the fish goes into them. */
+const holeLayer = (s: WorldState, kind: string, wishId: number | undefined, z: number): Layer =>
+  kind === 'cave' || (kind === 'wish' && wishHasHole(s, wishId)) ? 1 : layerOf(z);
+
+/** The name a stored or placed thing goes by in messages. */
+export const itemLabel = (s: WorldState, item: { kind: string; wishId?: number; species?: PlantSpecies }): string => {
+  if (item.kind === 'wish') return s.wishes.find((w) => w.id === item.wishId)?.name ?? 'THING';
+  if (item.kind === 'plant') return `${(item.species ?? 'plant').toUpperCase()} CUTTING`;
+  return item.kind === 'cave' ? 'CAVE' : 'ROCK';
+};
+
+/** Takes a rock, the cave or a wished thing out of the tank and keeps it to be placed again. */
+export const removeDecor = (s: WorldState, id: number): string => {
+  const d = s.decor.find((x) => x.id === id);
+  if (!d) return 'THERE IS NOTHING THERE TO TAKE OUT.';
+  if (s.stored.length >= STORE_LIMIT) return 'THE STORE IS FULL. PLACE SOMETHING BACK FIRST.';
+  const cover = coverCount(s);
+  s.decor = s.decor.filter((x) => x.id !== id);
+  const item = {
+    kind: d.kind,
+    seed: d.seed,
+    scale: d.scale,
+    ...(d.wishId !== undefined ? { wishId: d.wishId } : {}),
+    ...(d.lift !== undefined ? { lift: d.lift } : {}),
+  };
+  s.stored.push(item);
+  const label = itemLabel(s, item);
+  logCare(s, 'arrange', undefined, `TOOK OUT ${label}`);
+  // Rocks and homes are cover; the fish feels the loss when the tank has fewer than two.
+  const less = coverCount(s) < Math.min(2, cover);
+  return `TOOK OUT THE ${label}. IT WAITS IN THE SHOP.${less ? ' THE FISH HAS LESS COVER NOW.' : ''}`;
+};
+
+/** Lifts a plant out to move it; it waits in the store as it was. */
+export const removePlant = (s: WorldState, id: number): string => {
+  const p = s.plants.find((q) => q.id === id);
+  if (!p) return 'THERE IS NO PLANT THERE.';
+  s.plants = s.plants.filter((q) => q.id !== id);
+  if (s.stored.length >= STORE_LIMIT) {
+    // No room to keep it: it goes to compost, and rots like trimmings.
+    s.water.detritus += p.growth * 0.4;
+    logCare(s, 'arrange', undefined, `COMPOSTED ${p.species.toUpperCase()}`);
+    return `THE STORE IS FULL, SO THE ${p.species.toUpperCase()} PLANT WENT TO COMPOST.`;
+  }
+  s.stored.push({ kind: 'plant', seed: p.seed, scale: 1, species: p.species, growth: p.growth, health: p.health });
+  logCare(s, 'arrange', undefined, `LIFTED ${p.species.toUpperCase()}`);
+  return `LIFTED THE ${p.species.toUpperCase()} PLANT. IT WAITS IN THE SHOP.`;
+};
+
+/**
+ * Places a stored thing again, for free; fx is where across the tank, z its
+ * layer, lift its height on the back glass for a hung thing. Caves and homes
+ * always stand at the back; a hung thing keeps its old height unless given one.
+ */
+export const placeStored = (s: WorldState, index: number, fx: number, z: number, lift?: number): { ok: boolean; text: string } => {
+  const item = s.stored[index];
+  if (!item) return { ok: false, text: 'THAT IS NO LONGER STORED.' };
+  const label = itemLabel(s, item);
+  let back = layerOf(z) === 1;
+  if (item.kind === 'plant') {
+    if (s.plants.length >= tankTier(s).maxPlants) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE PLANTS.' };
+    s.stored.splice(index, 1);
+    const p = addPlant(s, item.species ?? 'stem', fx, Math.max(0.12, item.growth ?? 0.15), back ? false : undefined, back ? 1 : 0);
+    p.seed = item.seed;
+    p.health = item.health ?? p.health;
+  } else {
+    if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE.' };
+    const hung = item.kind === 'wish' && s.wishes.find((w) => w.id === item.wishId)?.kind === 'thing';
+    const layer: Layer = hung ? 1 : holeLayer(s, item.kind, item.wishId, z);
+    back = layer === 1;
+    s.stored.splice(index, 1);
+    const height = hung ? clamp(lift ?? item.lift ?? 0.5, 0.15, 0.8) : undefined;
+    s.decor.push({
+      id: newId(s),
+      kind: item.kind,
+      fx: clamp(fx, 0.08, 0.92),
+      seed: item.seed,
+      scale: item.scale,
+      z: layer,
+      ...(item.wishId !== undefined ? { wishId: item.wishId } : {}),
+      ...(height !== undefined ? { lift: height } : {}),
+    });
+  }
+  s.ledger.lastDecorAt = s.simTime;
+  logCare(s, 'arrange', undefined, `PLACED ${label}${back ? ' AT THE BACK' : ''}`);
+  return { ok: true, text: `PLACED THE ${label}${back ? ' AT THE BACK' : ''}.` };
+};
+
 export const trimPlant = (s: WorldState, id: number): string | null => {
   const p = s.plants.find((q) => q.id === id);
   if (!p) return null;
@@ -1178,18 +1414,23 @@ export const priceOf = (s: WorldState, id: ShopId): number | null => {
   return SHOP_ITEMS.find((i) => i.id === id)?.price ?? null;
 };
 
-export const buy = (s: WorldState, id: ShopId, fx = 0.5): { ok: boolean; text: string } => {
+/** How many rocks, caves and wished things the tank holds. */
+export const decorLimit = (s: WorldState): number => 4 + s.tankTier;
+
+/** Buys an item; fx is where it goes across the tank and z its layer (0 front, 1 back). */
+export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; text: string } => {
   // The price is read before buying: a tank upgrade changes the price of the next one.
   const price = priceOf(s, id);
-  const result = buyItem(s, id, fx);
+  const result = buyItem(s, id, fx, z);
   if (result.ok) {
     logCare(s, 'buy', price ?? undefined, id.toUpperCase());
     s.ledger.pearlsSpent += price ?? 0;
+    if (id === 'rock' || id.startsWith('seed-')) s.ledger.lastDecorAt = s.simTime;
   }
   return result;
 };
 
-const buyItem = (s: WorldState, id: ShopId, fx: number): { ok: boolean; text: string } => {
+const buyItem = (s: WorldState, id: ShopId, fx: number, z: number): { ok: boolean; text: string } => {
   const price = priceOf(s, id);
   if (price === null) return { ok: false, text: 'NOT AVAILABLE.' };
   if (s.pearls < price) return { ok: false, text: `YOU NEED ${price} PEARLS.` };
@@ -1199,19 +1440,19 @@ const buyItem = (s: WorldState, id: ShopId, fx: number): { ok: boolean; text: st
     case 'seed-sword':
     case 'seed-carpet': {
       if (s.plants.length >= tier.maxPlants) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE PLANTS.' };
-      addPlant(s, id.slice(5) as PlantSpecies, fx, 0.15);
+      addPlant(s, id.slice(5) as PlantSpecies, fx, 0.15, z > 0.5 ? false : undefined, z > 0.5 ? 1 : 0);
       s.pearls -= price;
-      return { ok: true, text: 'PLANTED.' };
+      return { ok: true, text: z > 0.5 ? 'PLANTED AT THE BACK.' : 'PLANTED.' };
     }
     case 'rock': {
-      if (s.decor.length >= 4 + s.tankTier) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE ROCKS.' };
-      s.decor.push({ id: newId(s), kind: 'rock', fx: clamp(fx, 0.08, 0.92), seed: int(s.rng, 1, 1e9), scale: range(s.rng, 0.8, 1.3) });
+      if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE ROCKS.' };
+      s.decor.push({ id: newId(s), kind: 'rock', fx: clamp(fx, 0.08, 0.92), seed: int(s.rng, 1, 1e9), scale: range(s.rng, 0.8, 1.3), z: layerOf(z) });
       s.pearls -= price;
-      return { ok: true, text: 'PLACED A ROCK.' };
+      return { ok: true, text: z > 0.5 ? 'PLACED A ROCK AT THE BACK.' : 'PLACED A ROCK.' };
     }
     case 'snail': {
       if (s.snails.length >= tier.maxSnails) return { ok: false, text: 'THE TANK HAS ENOUGH SNAILS.' };
-      addSnail(s, range(s.rng, 0.3, 0.7), 0.5, 0.6);
+      addSnail(s, range(s.rng, 0.3, 0.7), 0.5, 0.6, s.snails.length % 2);
       s.pearls -= price;
       return { ok: true, text: 'A SNAIL JOINED THE TANK.' };
     }
@@ -1254,6 +1495,7 @@ export const recordTap = (s: WorldState, startled: boolean): void => {
   const fish = s.fish;
   if (!fish?.alive) return;
   fish.acuteStress = clamp01(fish.acuteStress + (startled ? 0.04 : 0.01));
+  if (startled) s.ledger.startlesToday = (s.ledger.startlesToday ?? 0) + 1;
 };
 
 export const reportFishPosition = (s: WorldState, fx: number): void => {

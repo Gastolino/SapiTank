@@ -9,7 +9,13 @@ export const INK = 2;
 export type Pixel = 0 | 1 | 2;
 
 /** 4x4 Bayer matrix, values 0..15. */
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+export const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/**
+ * Whether shading thins this ink pixel at threshold t (0 to 16). The pattern is
+ * offset from dither()'s, so thinning keeps dithered fills and thins solid lines.
+ */
+export const hazeDrops = (x: number, y: number, t: number): boolean => t > 0 && BAYER[(((y + 2) & 3) << 2) | ((x + 1) & 3)] < t;
 
 /** Whether a pixel is ink for a tone from 0 (all paper) to 16 (all ink). */
 export const dither = (x: number, y: number, tone: number): boolean => BAYER[((y & 3) << 2) | (x & 3)] < tone;
@@ -262,6 +268,26 @@ export class Raster {
         }
       }
     }
+  }
+
+  /**
+   * Copies a raster of the same size on top of this one and turns a share of
+   * its ink into paper in a fixed ordered pattern, so that it reads as further
+   * back and in shade. `keep`, when given, hides the pixels it rejects, as for
+   * a body seen through a hole.
+   */
+  drawHazed(src: Raster, haze: number, keep?: (x: number, y: number) => boolean): void {
+    const t = Math.round(Math.min(1, Math.max(0, haze)) * 16);
+    const w = Math.min(this.w, src.w);
+    const h = Math.min(this.h, src.h);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let v = src.px[y * src.w + x];
+        if (!v) continue;
+        if (keep && !keep(x, y)) continue;
+        if (v === INK && hazeDrops(x, y, t)) v = PAPER;
+        this.px[y * this.w + x] = v;
+      }
   }
 
   /** Copies another raster on top of this one, skipping its transparent pixels. */

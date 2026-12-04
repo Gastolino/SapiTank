@@ -43,6 +43,8 @@ interface Sample {
   fy: number;
   v: number;
   night: boolean;
+  /** Depth: 0 the front layer, 1 the back layer, above 1 inside a hole. */
+  z: number;
 }
 
 interface Bout {
@@ -131,6 +133,14 @@ export interface BehaviourStats {
   circlesPerMin: number;
   /** Share of samples taken while time ran at normal speed. */
   liveShare: number;
+  /** Turns through the depth, a minute. */
+  flipsPerMin: number;
+  /** Share of the window spent in the back layer, and inside a hole. */
+  backShare: number;
+  insideShare: number;
+  /** Times the fish went into a hole in the window, and its longest stay in seconds. */
+  holeVisits: number;
+  longestStay: number;
 }
 
 const SAMPLE_EVERY = 0.5;
@@ -164,6 +174,8 @@ export class Telemetry {
   private turn = 0;
   private lastHeading: number | null = null;
   private circleTimes: number[] = [];
+  private flipTimes: number[] = [];
+  private lastFlips = -1;
   /** Whether old bouts have fallen out of the record since the last reset. */
   private boutsDropped = false;
 
@@ -189,6 +201,8 @@ export class Telemetry {
     this.turn = 0;
     this.lastHeading = null;
     this.circleTimes = [];
+    this.flipTimes = [];
+    this.lastFlips = -1;
   }
 
   /** Called each frame with the ids of the pellets in the water, to time reactions to food. */
@@ -217,6 +231,20 @@ export class Telemetry {
     this.lastLength = body.length;
     // Full turns of the heading within a bout: a fish turning circles reads as a machine.
     const heading = body.heading ?? 0;
+    // A turn through the depth mirrors the heading at once; that is not part of a circle.
+    const flips = body.flips ?? 0;
+    if (this.lastFlips >= 0 && flips !== this.lastFlips) {
+      for (let i = this.lastFlips; i < flips; i++) this.flipTimes.push(time);
+      if (this.flipTimes.length > 2000) this.flipTimes.splice(0, this.flipTimes.length - 2000);
+      this.turn = 0;
+      this.lastHeading = heading;
+    }
+    this.lastFlips = flips;
+    if (body.flipping) {
+      // Mid-turn the heading is mirrored, which is not part of a circle.
+      this.lastHeading = heading;
+      this.turn = 0;
+    }
     if (this.lastHeading !== null) {
       let d = heading - this.lastHeading;
       while (d > Math.PI) d -= Math.PI * 2;
@@ -291,6 +319,7 @@ export class Telemetry {
         fy: Math.min(0.9999, Math.max(0, (body.y - area.top) / h)),
         v: body.speed,
         night,
+        z: body.z ?? 0,
       });
       if (this.samples.length > MAX_SAMPLES) this.samples.splice(0, this.samples.length - MAX_SAMPLES);
     }
@@ -466,6 +495,20 @@ export class Telemetry {
     const share = (p: Pose) => (still.length ? still.filter((x) => x.pose === p).length / still.length : 0);
     const circles = this.circleTimes.filter((t) => t >= from).length;
 
+    // Depth: time at the back, inside a hole, and the visits to holes.
+    const backShare = samples.length ? samples.filter((x) => x.z >= 0.5 && x.z <= 1.02).length / samples.length : 0;
+    const insideShare = samples.length ? samples.filter((x) => x.z > 1.15).length / samples.length : 0;
+    let holeVisits = 0;
+    let stay = 0;
+    let longestStay = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const inside = samples[i].z > 1.15;
+      if (inside && (i === 0 || samples[i - 1].z <= 1.15)) holeVisits += 1;
+      stay = inside ? stay + SAMPLE_EVERY : 0;
+      longestStay = Math.max(longestStay, stay);
+    }
+    const flipCount = this.flipTimes.filter((t) => t >= from).length;
+
     const eps = this.episodes.filter((e) => e.t0 >= from);
     const noticeMedian = median(eps.filter((e) => e.noticed !== null).map((e) => e.noticed as number));
     const biteMedian = median(eps.filter((e) => e.bite !== null).map((e) => e.bite as number));
@@ -478,6 +521,11 @@ export class Telemetry {
       posture: { level: share(1), tilted: share(2), up: share(3), down: share(4), samples: still.length },
       circlesPerMin: (circles / span) * 60,
       liveShare: samples.length ? samples.filter((x) => x.live).length / samples.length : 1,
+      flipsPerMin: (flipCount / span) * 60,
+      backShare,
+      insideShare,
+      holeVisits,
+      longestStay,
       seen: [...this.seenAt.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id),
       foodEpisodes: eps.length,
       noticeMedian,

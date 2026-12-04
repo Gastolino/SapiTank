@@ -6,11 +6,13 @@
  * that bias these scores; the body itself never waits on Claude.
  */
 import { clamp, clamp01, dist } from '../util/math';
+import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
 import type { Stage } from '../world/constants';
-import type { Traits } from '../world/types';
+import type { Traits, WishKind } from '../world/types';
 import type { Bounds, FishBody, MoveCommand } from './body';
 import { maxHalfWidth } from './fishRender';
+import type { Hole } from '../tank/shapes';
 
 export type BehaviourId =
   | 'cruise'
@@ -28,6 +30,7 @@ export type BehaviourId =
   | 'surface'
   | 'startle'
   | 'play'
+  | 'ask'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -44,6 +47,7 @@ const CHOOSABLE: BehaviourId[] = [
   'patrol',
   'sulk',
   'surface',
+  'ask',
 ];
 
 export interface PelletView {
@@ -57,8 +61,14 @@ export interface Poi {
   key: string;
   x: number;
   y: number;
-  kind: 'plant' | 'rock' | 'snail' | 'aerator' | 'egg' | 'tap';
+  kind: 'plant' | 'rock' | 'snail' | 'aerator' | 'egg' | 'tap' | 'hole' | 'thing';
   cover: boolean;
+  /** Layer: 0 front, 1 back. */
+  z: number;
+  /** The opening of a cave or a wished home, for kind 'hole'. */
+  hole?: Hole;
+  /** Whether the fish is small enough to go in. */
+  fits?: boolean;
 }
 
 export interface PointerView {
@@ -73,7 +83,9 @@ export interface Senses {
   time: number;
   bounds: Bounds;
   surfaceY: number;
+  /** The front gravel's top row, and the floor of the back layer. */
   gravelY: number;
+  backFloorY: number;
   width: number;
   night: number;
   hunger: number;
@@ -91,6 +103,8 @@ export interface Senses {
   feedX: number;
   canEat: boolean;
   game: { id: number; x: number; y: number; r: number }[] | null;
+  /** What the fish wants by itself now, once its mind has woken; null when nothing. */
+  want: WishKind | null;
 }
 
 export interface BrainOutputs {
@@ -113,7 +127,7 @@ export interface MindHints {
 const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
 
 /** Why the fish started a behaviour: the end of the last one, a better option, or an event. */
-export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death';
+export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish';
 
 export interface Decision {
   t: number;
@@ -133,13 +147,14 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   forage: 'WHEN IT IS HUNGRY; GREEDY FISH FORAGE MORE.',
   eat: 'DROP FOOD WHILE ITS STOMACH IS NOT FULL.',
   beg: 'IN THE HOUR BEFORE A FEEDING TIME IT HAS LEARNED.',
-  hide: 'WHEN IT IS STRESSED OR FRIGHTENED; SHY FISH HIDE MORE.',
+  hide: 'WHEN IT IS STRESSED OR FRIGHTENED; SHY FISH HIDE MORE, AND A FRIGHTENED SMALL FISH MAY GO INTO THE CAVE.',
   greet: 'COME BACK AFTER AT LEAST TWO MINUTES AWAY.',
   follow: 'DRAG A FINGER THROUGH THE WATER; BOLD, BONDED FISH FOLLOW.',
   bubbles: 'BY DAY, IN PLAYFUL FISH THAT ARE NOT TIRED.',
   patrol: 'WHEN STRESS RISES ABOVE 0.35.',
   sulk: 'AFTER MORE THAN A DAY ALONE, IN A FISH WITH A WEAK BOND.',
   surface: 'NOW AND THEN BY DAY; CURIOUS FISH DO IT MORE.',
+  ask: 'ONCE ITS MIND HAS WOKEN, WHEN IT WANTS SOMETHING BY ITSELF: THE ? BUTTON GETS A DOT.',
 };
 
 export class Brain {
@@ -156,9 +171,49 @@ export class Brain {
   private fullUntil = 0;
   private greetPending = false;
   private sulkPending = false;
+  /** An answer to an offer, waiting until the fish is free to show it. */
+  private answer: { kind: 'yes' | 'no' | 'unclear'; at: number } | null = null;
+  /** The greeting under way is a yes to an offer. */
+  private answerYes = false;
+  /** Until then the fish holds still in a three-quarter view, puzzled by an offer. */
+  private puzzleUntil = 0;
+  /** Until then a fish in its hole that likes an offer glints its eyes, twice. */
+  glintUntil = 0;
   private threat: Pt | null = null;
   private wall = 1;
   private currentScore = 0.3;
+  /** The depth the current behaviour swims at: 0 front, 1 back. */
+  private depthGoal = 0;
+  /** When the fish last crossed between the layers, so it does not flit back and forth. */
+  private lastCrossAt = -1e9;
+  private lastZ = 0;
+  /** Which way along the gravel a foraging fish is working, where it has got to, how far its patch reaches, and what it still hopes to find there. */
+  private forageDir = 1;
+  private forageX = 0;
+  private patch = 12;
+  private patchValue = 1;
+  /** A resting fish settles where it arrives, until it drifts well away. */
+  private restLatched = false;
+  /**
+   * Use of a cave or another hole: going to its mouth, turning into it, going
+   * in, staying inside, peeking out, coming out. Null when the fish is out in the tank.
+   */
+  den: {
+    key: string;
+    phase: 'approach' | 'turn' | 'in' | 'inside' | 'peek' | 'out';
+    since: number;
+    /** The longest it means to stay this time, in seconds. */
+    cap: number;
+    /** It has stayed long enough and will come out whatever it does next. */
+    leave: boolean;
+    peekUntil: number;
+  } | null = null;
+  /** A behaviour waiting for the fish to come out of a hole first. */
+  private afterDen: { id: BehaviourId; trigger: Trigger } | null = null;
+  /** Grows while the fish is in a hole and fades over minutes. */
+  denUse = 0;
+  /** How well the fish knows each hiding place; a frightened fish flees to the one it knows. */
+  private known: Record<string, number> = {};
   fatigue = 0.2;
   curiosity = 0.6;
   fear = 0;
@@ -179,12 +234,24 @@ export class Brain {
     else this.greetPending = true;
   }
 
+  /** Whether the fish is in or going into a hole, out of reach. */
+  private get tucked(): boolean {
+    return !!this.den && (this.den.phase === 'turn' || this.den.phase === 'in' || this.den.phase === 'inside');
+  }
+
   /** Reaction to a tap on the glass. */
   onTap(p: Pt, body: FishBody, s: Senses): 'startled' | 'curious' | 'ignored' {
     if (this.current === 'dead' || this.current === 'play') return 'ignored';
+    if (this.tucked) {
+      // In its hole the fish feels the knock and stays put a little longer.
+      this.fear = clamp01(this.fear + 0.15);
+      if (this.den!.phase === 'inside') this.until += rnd(4, 10);
+      return 'ignored';
+    }
     const d = dist(body.x, body.y, p.x, p.y);
     const near = 26 + body.length * 0.35;
-    const threat = clamp01(1 - d / near) * (1 - 0.8 * s.bond) * (1.3 - s.traits.boldness);
+    // The glass is at the front: a fish in the back layer is further from the knock.
+    const threat = clamp01(1 - d / near) * (1 - 0.8 * s.bond) * (1.3 - s.traits.boldness) * (1 - 0.45 * clamp01(body.z));
     if (threat > 0.28) {
       this.fear = clamp01(this.fear + threat);
       this.threat = { ...p };
@@ -192,11 +259,63 @@ export class Brain {
       return 'startled';
     }
     if (s.bond > 0.3 && d < near * 2.2) {
-      this.poi = { key: 'tap', x: p.x, y: p.y, kind: 'tap', cover: false };
+      this.poi = { key: 'tap', x: p.x, y: p.y, kind: 'tap', cover: false, z: 0 };
       this.force('investigate', 'tap-curious', body, s, true);
       return 'curious';
     }
     return 'ignored';
+  }
+
+  /** The owner has just offered something: the fish is drawn to come and look while it is judged. */
+  onAsked(): void {
+    if (this.current !== 'dead') this.greetPending = true;
+  }
+
+  /**
+   * The fish's answer to an offer, shown without words once it is free to:
+   * a yes comes to the glass, faces you with both eyes and bobs; a no turns
+   * side-on, away from you, and swims to the back; an offer it did not
+   * understand gets a moment's puzzled three-quarter look. A frightened or
+   * sleeping fish, or one in its hole, does not drop what it is doing: in its
+   * hole a yes only glints its eyes, and an answer not shown in twenty
+   * seconds lapses.
+   */
+  onWish(answer: 'yes' | 'no' | 'unclear', body: FishBody, s: Senses): void {
+    if (this.current === 'dead') return;
+    this.answer = { kind: answer, at: s.time };
+    this.showAnswer(body, s);
+  }
+
+  private showAnswer(body: FishBody, s: Senses): void {
+    const a = this.answer;
+    if (!a) return;
+    if (s.time - a.at > 20 || this.current === 'dead') {
+      this.answer = null;
+      return;
+    }
+    const busy = this.current === 'startle' || this.current === 'play' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
+    if (this.fear >= 0.5 || this.den || busy) {
+      if (a.kind === 'yes' && this.tucked) {
+        this.glintUntil = s.time + 1;
+        this.answer = null;
+      }
+      return;
+    }
+    this.answer = null;
+    if (a.kind === 'unclear') {
+      this.puzzleUntil = s.time + 1.2;
+      return;
+    }
+    if (a.kind === 'yes') {
+      this.greetPending = true;
+      this.answerYes = true;
+      this.force('greet', 'wish', body, s);
+      return;
+    }
+    this.force('cruise', 'wish', body, s);
+    this.depthGoal = 1;
+    const b = s.bounds;
+    this.target = { x: body.x < s.width / 2 ? b.right - 8 : b.left + 8, y: (b.top + s.backFloorY) / 2 };
   }
 
   /** The fish tried to eat but its stomach was full. */
@@ -209,6 +328,8 @@ export class Brain {
     const now = s.time;
     this.updateDrives(dt, body, s);
     this.gulp = Math.max(0, this.gulp - dt);
+    if (this.lastZ < 0.5 !== body.z < 0.5) this.lastCrossAt = now;
+    this.lastZ = body.z;
 
     if (s.game && this.current !== 'play' && this.current !== 'dead') this.force('play', 'game', body, s);
     if (!s.game && this.current === 'play') this.until = 0;
@@ -224,16 +345,28 @@ export class Brain {
       const best = scores[0];
       if (best && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
     }
-    return this.tick(dt, body, s, out);
+    if (this.answer) this.showAnswer(body, s);
+    let command = this.den ? this.denTick(body, s) ?? this.tick(dt, body, s, out) : this.tick(dt, body, s, out);
+    // Puzzled by an offer, it holds still for a moment and looks at you sideways.
+    if (!this.den && now < this.puzzleUntil && this.current !== 'startle' && this.current !== 'play')
+      command = { tx: body.x, ty: body.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, face: 0.62, near: 4 + body.length * 0.1 };
+    if (command.depth === undefined) command.depth = this.depthGoal;
+    // A frightened fish keeps to the back until its fear fades; food, play and your finger bring it forward.
+    if (this.fear > 0.2 && !this.den && this.current !== 'eat' && this.current !== 'play' && this.current !== 'follow')
+      command.depth = Math.max(command.depth, 0.55 + 0.45 * this.fear);
+    return command;
   }
 
   private updateDrives(dt: number, body: FishBody, s: Senses): void {
     const t = s.traits;
     this.fatigue = clamp01(this.fatigue + dt * (0.0035 + 0.012 * body.thrust) * (1 + s.night * 0.8));
-    if (this.current === 'rest' && body.speed < body.cruise * 0.35) this.fatigue = clamp01(this.fatigue - dt * 0.025);
+    const restingInside = this.den?.phase === 'inside';
+    if ((this.current === 'rest' && body.speed < body.cruise * 0.35) || restingInside) this.fatigue = clamp01(this.fatigue - dt * 0.025);
     this.curiosity = clamp01(this.curiosity + dt * 0.006 * (0.4 + t.curiosity));
     if (this.current === 'investigate') this.curiosity = clamp01(this.curiosity - dt * 0.05);
-    this.fear *= Math.exp(-dt / (this.current === 'hide' ? 4 : 8));
+    // Fear fades, fastest out of sight in a hole.
+    this.fear *= Math.exp(-dt / (restingInside ? 2.5 : this.current === 'hide' ? 4 : 8));
+    this.denUse = restingInside ? Math.min(1, this.denUse + dt / 90) : this.denUse * Math.exp(-dt / 240);
     const decay = Math.exp(-dt / 150);
     for (const k of Object.keys(this.habituation) as BehaviourId[]) this.habituation[k]! *= decay;
     this.habituation[this.current] = Math.min(1, (this.habituation[this.current] ?? 0) + dt * 0.02);
@@ -273,6 +406,9 @@ export class Brain {
         return (0.6 * s.stress + 0.9 * this.fear) * (1.25 - t.boldness);
       case 'greet':
         return this.greetPending ? (0.5 + s.bond) * (0.5 + t.sociability) * 1.3 : 0;
+      case 'ask':
+        // A fish that wants something comes to show you, now and then, among everything else it does.
+        return s.want && !s.pellets.length ? (0.18 + 0.3 * s.bond) * (0.6 + 0.6 * t.sociability) * (1 - 0.7 * night) * (1 - this.fear) * ill : 0;
       case 'follow':
         return s.pointer?.down && s.pointer.dragging ? (0.3 + s.bond) * (0.4 + t.boldness) * 1.5 : 0;
       case 'bubbles':
@@ -306,7 +442,7 @@ export class Brain {
   /** Starts a behaviour that an event forces, and records why. */
   private force(id: BehaviourId, trigger: Trigger, body: FishBody, s: Senses, keepPoi = false): void {
     this.record(s.time, id, trigger, this.lastScores.slice(0, 4), 1);
-    this.begin(id, body, s, keepPoi);
+    this.begin(id, body, s, keepPoi, trigger);
   }
 
   private decide(body: FishBody, s: Senses, scores = this.scoreAll(body, s), trigger: Trigger = 'done'): void {
@@ -325,41 +461,241 @@ export class Brain {
     this.lastCheck = s.time;
     const picked = top.find((x) => x.id === chosen);
     this.record(s.time, chosen, trigger, top, picked && total > 0 ? (picked.score * picked.score) / total : 1);
-    this.begin(chosen, body, s);
+    this.begin(chosen, body, s, false, trigger);
   }
 
-  private begin(id: BehaviourId, body: FishBody, s: Senses, keepPoi = false): void {
+  /**
+   * Where to hide or rest. Every hole the fish fits, every plant and rock at
+   * the back, the back corners and, for rest, the spot it is in are scored:
+   * how good a shelter it is (a shy fish weighs that more), how near (a
+   * frightened fish takes nearer cover), whether it lies away from a threat,
+   * and how well the fish knows it. The pick is drawn in proportion to the
+   * squared scores, as behaviours are, so it varies but favours the best.
+   */
+  private pickCover(body: FishBody, s: Senses, purpose: 'hide' | 'rest'): { poi: Poi | null; x: number; y: number; z: number } {
+    const W = maxHalfWidth(body.length, s.stage);
+    const back = s.backFloorY;
+    const hide = purpose === 'hide';
+    const cands: { poi: Poi | null; x: number; y: number; z: number; q: number; key: string }[] = [];
+    for (const p of s.pois) {
+      if (p.kind === 'hole' && p.fits && p.z === 1) cands.push({ poi: p, x: p.x, y: p.y, z: 1, q: hide ? 1 : 0.3 + 0.5 * s.night, key: p.key });
+      else if (p.kind === 'plant' && p.z === 1) cands.push({ poi: p, x: p.x, y: Math.max(p.y, back - W - 8), z: 1, q: hide ? 0.6 : 0.45, key: p.key });
+      else if (p.kind === 'rock' && p.z === 1) cands.push({ poi: p, x: p.x, y: Math.max(p.y, back - W - 8), z: 1, q: hide ? 0.5 : 0.35, key: p.key });
+      // By day a resting fish is as happy beside a plant or a rock at the front, where you can see it.
+      else if (!hide && (p.kind === 'plant' || p.kind === 'rock') && p.z === 0)
+        cands.push({ poi: p, x: p.x, y: Math.max(p.y, s.gravelY - W - 8), z: 0.1, q: 0.55 * (1 - 0.6 * s.night), key: p.key });
+    }
+    for (const side of [-1, 1])
+      cands.push({ poi: null, x: side < 0 ? s.bounds.left + 6 : s.bounds.right - 6, y: back - W - 3, z: 1, q: hide ? 0.3 : 0.2, key: `corner${side}` });
+    if (!hide) cands.push({ poi: null, x: body.x, y: body.y, z: clamp01(body.z), q: 0.5, key: 'here' });
+    const reach = 90 * (1 - 0.6 * this.fear);
+    const bold = s.traits.boldness;
+    const scored = cands.map((c) => {
+      const d = Math.hypot(c.x - body.x, c.y - body.y) + 60 * Math.abs(c.z - clamp01(body.z));
+      let away = 1;
+      if (hide && this.threat) {
+        const vx = c.x - body.x;
+        const vy = c.y - body.y;
+        const tx = body.x - this.threat.x;
+        const ty = body.y - this.threat.y;
+        away = 1 + (0.5 * (vx * tx + vy * ty)) / ((Math.hypot(vx, vy) || 1) * (Math.hypot(tx, ty) || 1));
+      }
+      const known = this.known[c.key] ?? 0;
+      const recent = c.poi?.kind === 'hole' ? this.denUse : 0;
+      const score = (Math.pow(c.q, 1.5 - bold) / (1 + d / reach)) * away * (0.7 + 0.6 * known) * (1 - 0.5 * recent);
+      return { c, w: score * score };
+    });
+    let roll = Math.random() * scored.reduce((a, x) => a + x.w, 0);
+    for (const x of scored) {
+      roll -= x.w;
+      if (roll <= 0) return x.c;
+    }
+    return scored[scored.length - 1].c;
+  }
+
+  /** Behaviours a fish can carry on inside a hole. */
+  private static readonly DEN_KEEPS: BehaviourId[] = ['rest', 'hide'];
+
+  /** Begins already deep in a hole: the owner came back to find the fish hiding or asleep in it. */
+  startInDen(poi: Poi, s: Senses): void {
+    const night = s.night > 0.5;
+    this.current = night ? 'rest' : 'hide';
+    this.den = { key: poi.key, phase: 'inside', since: s.time, cap: night ? rnd(90, 180) : rnd(20, 50), leave: false, peekUntil: 0 };
+    this.depthGoal = 1;
+    this.until = s.time + (night ? rnd(60, 160) : rnd(15, 40));
+  }
+
+  /** Sets off for a hole's mouth. */
+  private enterDen(poi: Poi, s: Senses, stay: number): void {
+    const t = s.traits;
+    this.den = {
+      key: poi.key,
+      phase: 'approach',
+      since: s.time,
+      // At night it may sleep there for minutes; by day fear and shyness set how long it stays.
+      cap: s.night > 0.5 ? rnd(90, 180) : 20 + 40 * this.fear + 20 * (1 - t.boldness),
+      leave: false,
+      peekUntil: 0,
+    };
+    this.depthGoal = 1;
+    this.until = s.time + stay;
+  }
+
+  /** Steers the fish into, inside and out of a hole; null hands control back to the behaviour. */
+  private denTick(body: FishBody, s: Senses): MoveCommand | null {
+    const d = this.den!;
     const now = s.time;
+    const poi = s.pois.find((p) => p.key === d.key);
+    if (!poi?.hole) {
+      // The hole is gone, taken out by the owner: the fish is back in the open.
+      this.den = null;
+      this.resumeAfterDen(body, s);
+      return null;
+    }
+    const h = poi.hole;
+    const base = { tx: h.x, ty: h.y, arrive: 10, urgency: 0, steep: true, wander: 0 };
+    switch (d.phase) {
+      case 'approach': {
+        // A mouth it cannot reach within a while is given up, so it never hangs about in front of it.
+        if (now - d.since > 12) {
+          this.den = null;
+          this.resumeAfterDen(body, s);
+          return null;
+        }
+        if (dist(body.x, body.y, h.x, h.y) < Math.max(2.5, h.rx * 0.8) && body.z > 0.9) {
+          d.phase = 'turn';
+          d.since = now;
+        }
+        const scared = this.current === 'hide';
+        this.lookAt = { x: h.x, y: h.y };
+        return { ...base, speed: body.cruise * (scared ? 0.9 + this.fear : 0.6), arrive: 14, urgency: scared ? this.fear : 0.05, depth: 1, wander: 0.05, stop: true };
+      }
+      case 'turn':
+        // At the mouth it turns into the depth, away from the glass.
+        if (body.face <= 0.16 && dist(body.x, body.y, h.x, h.y) < 1.5) {
+          d.phase = 'in';
+          d.since = now;
+        }
+        return { ...base, speed: 0, depth: 1, face: 0.15, pin: true };
+      case 'in':
+        if (body.z >= 1.3) {
+          d.phase = 'inside';
+          d.since = now;
+        }
+        return { ...base, speed: 0, depth: 1.35, face: 0.15, pin: true };
+      case 'inside':
+        // It has stayed as long as it meant to: whatever comes next, it comes out first.
+        if (!d.leave && now - d.since > d.cap) {
+          d.leave = true;
+          this.until = 0;
+        }
+        return { ...base, speed: 0, depth: 1.35, face: 0.15, pin: true };
+      case 'peek':
+        // Head-on at the mouth, looking out.
+        if (now >= d.peekUntil) {
+          const back = 0.5 * s.night + 0.3 * this.fear - 0.3 * s.hunger;
+          if (!d.leave && Math.random() < back) {
+            d.phase = 'in';
+            d.since = now;
+            this.afterDen = null;
+            this.until = now + rnd(10, 30);
+          } else d.phase = 'out';
+        }
+        return { ...base, speed: 0, depth: 1.05, face: 0.15, pin: true };
+      case 'out':
+        if (body.z <= 1.0) {
+          // Out of the hole it turns side-on, about its snout, and goes about its business.
+          if (now - d.since > 10) this.known[d.key] = Math.min(1, (this.known[d.key] ?? 0) + 0.15);
+          this.den = null;
+          this.resumeAfterDen(body, s);
+          return null;
+        }
+        return { ...base, speed: 0, depth: 0.97, face: 0.15, pin: true };
+    }
+  }
+
+  private resumeAfterDen(body: FishBody, s: Senses): void {
+    const next = this.afterDen;
+    this.afterDen = null;
+    if (next) this.begin(next.id, body, s, false, next.trigger);
+    else this.until = 0;
+  }
+
+  /** The depth to aim for: where the fish already is, if that lies in the range; otherwise just inside it. */
+  private within(body: FishBody, lo: number, hi: number): number {
+    const z = clamp01(body.z);
+    return z >= lo && z <= hi ? z : z < lo ? Math.min(hi, lo + 0.05) : Math.max(lo, hi - 0.05);
+  }
+
+  /** Whether the fish crossed between the layers so lately that it should stay put, unless frightened. */
+  private settled(s: Senses): boolean {
+    return s.time - this.lastCrossAt < 8 && this.fear <= 0.3;
+  }
+
+  private begin(id: BehaviourId, body: FishBody, s: Senses, keepPoi = false, trigger: Trigger = 'done'): void {
+    const now = s.time;
+    if (this.den && this.den.phase !== 'approach') {
+      if (id === 'dead') {
+        this.den = null;
+      } else if (this.den.phase === 'peek' || this.den.phase === 'out') {
+        // Already on its way out: keep the first plan, unless food, a fright or you come first.
+        if (!this.afterDen || id === 'eat' || id === 'startle' || id === 'greet') this.afterDen = { id, trigger };
+        this.until = Infinity;
+        return;
+      } else if (Brain.DEN_KEEPS.includes(id) && !this.den.leave) {
+        // Still safe in the hole: it stays for another while.
+        this.current = id;
+        this.until = now + (id === 'rest' ? (s.night > 0.5 ? rnd(60, 160) : rnd(15, 45)) : rnd(10, 30) * (0.6 + this.fear));
+        return;
+      } else {
+        // Anything else starts once the fish has come out; often it peeks first.
+        const peek = Math.random() < 0.4 + 0.4 * this.fear && id !== 'startle';
+        this.den.phase = peek ? 'peek' : 'out';
+        this.den.peekUntil = now + rnd(0.6, 2.5);
+        this.afterDen = { id, trigger };
+        this.until = Infinity;
+        return;
+      }
+    } else if (this.den) this.den = null;
     if (id !== this.current) {
       this.history.push({ id, t: now });
       if (this.history.length > 60) this.history.shift();
     }
     this.current = id;
+    if (id !== 'greet') this.answerYes = false;
     this.sub = 0;
     this.count = 0;
     this.subUntil = now;
     this.lookAt = null;
+    this.restLatched = false;
     const b = s.bounds;
     const W = maxHalfWidth(body.length, s.stage);
+    const t = s.traits;
+    const z = clamp01(body.z);
+    const floorFor = (k: number) => s.gravelY + (s.backFloorY - s.gravelY) * clamp01(k);
+    // The chance a fish picks the shaded back layer for a cruise: shy fish and night favour it, a close bond less so.
+    const backWeight = clamp(0.2 + 0.3 * (1 - t.boldness) + 0.15 * s.night - 0.2 * s.bond, 0.05, 0.8);
     switch (id) {
       case 'cruise':
         this.until = now + rnd(6, 14);
         this.count = 1 + Math.floor(Math.random() * 3);
+        this.depthGoal = this.cruiseLayer(body, s, backWeight);
         this.pickWaypoint(body, s);
         break;
       case 'rest': {
         this.until = now + (s.night > 0.5 ? rnd(40, 110) : rnd(10, 35));
-        const covers = s.pois.filter((p) => p.kind === 'plant' || p.kind === 'rock');
-        const shy = s.traits.boldness < 0.5;
-        if (shy && covers.length) {
-          const c = covers[Math.floor(Math.random() * covers.length)];
-          this.target = { x: clamp(c.x + rnd(-6, 6), b.left + 4, b.right - 4), y: s.gravelY - W - 2 - rnd(0, 5) };
-        } else {
-          this.target = {
-            x: clamp(body.x + rnd(-30, 30), b.left + 6, b.right - 6),
-            y: clamp(s.gravelY - W - 3 - rnd(0, (s.gravelY - s.surfaceY) * 0.4), b.top + 4, b.bottom),
-          };
+        const spot = this.pickCover(body, s, 'rest');
+        if (spot.poi?.kind === 'hole') {
+          this.enterDen(spot.poi, s, s.night > 0.5 ? rnd(70, 180) : rnd(20, 60));
+          break;
         }
+        const goBack = Math.random() < (s.night > 0.5 ? 0.5 + 0.3 * (1 - t.boldness) : 0.15 + 0.35 * (1 - t.boldness) - 0.15 * s.bond);
+        this.depthGoal = spot.poi || spot.x !== body.x ? spot.z : this.settled(s) ? z : goBack ? 1 : this.within(body, 0, 0.35);
+        const floor = floorFor(this.depthGoal);
+        this.target =
+          spot.poi || spot.x !== body.x
+            ? { x: clamp(spot.x + rnd(-6, 6), b.left + 4, b.right - 4), y: Math.min(spot.y, floor - W - 2) }
+            : { x: body.x, y: clamp(body.y, b.top + 4, floor - W - 2) };
         break;
       }
       case 'investigate': {
@@ -372,73 +708,123 @@ export class Brain {
           this.until = 0;
           break;
         }
+        this.depthGoal = this.poi.z;
+        // A hole draws a curious, bold fish in now and then; a timid one only noses at the mouth.
+        if (this.poi.kind === 'hole' && this.poi.fits && this.poi.z === 1 && Math.random() < this.curiosity * (0.3 + 0.7 * t.boldness) * 0.6 * (1 - 0.75 * this.denUse)) {
+          this.enterDen(this.poi, s, rnd(4, 14));
+          break;
+        }
         const side = body.x < this.poi.x ? -1 : 1;
         this.anchor = { x: this.poi.x + side * (4 + body.length * 0.18), y: this.poi.y };
         this.target = this.anchor;
         break;
       }
       case 'forage': {
-        this.until = now + rnd(8, 16);
-        const plants = s.pois.filter((p) => p.kind === 'plant');
+        // The giving-up rule ends the bout; this is only a ceiling.
+        this.until = now + 30;
+        // Hungry fish forage where the food falls, at the front; otherwise where they are.
+        this.depthGoal = s.hunger > 0.5 ? this.within(body, 0, 0.3) : z;
+        const layer = this.depthGoal >= 0.5 ? 1 : 0;
+        const plants = s.pois.filter((p) => p.kind === 'plant' && p.z === layer);
         const x = plants.length && Math.random() < 0.6 ? plants[Math.floor(Math.random() * plants.length)].x + rnd(-8, 8) : rnd(b.left + 8, b.right - 8);
-        this.anchor = { x: clamp(x, b.left + 4, b.right - 4), y: s.gravelY - 1 };
-        this.target = { x: this.anchor.x, y: s.gravelY - W - 4 };
+        const floor = floorFor(this.depthGoal);
+        this.anchor = { x: clamp(x, b.left + 4, b.right - 4), y: floor - 1 };
+        this.target = { x: this.anchor.x, y: floor - W - 4 };
+        // It works along the gravel the way it already faces, and turns at the end of its patch.
+        this.forageDir = body.facing;
+        this.forageX = this.anchor.x;
+        this.patch = Math.max(0.75 * body.length + 10, 18);
+        this.patchValue = 1;
         break;
       }
       case 'eat':
         this.until = now + 20;
+        this.depthGoal = this.within(body, 0, 0.25);
         break;
       case 'beg':
         this.until = now + rnd(8, 20);
+        this.depthGoal = this.within(body, 0, 0.25);
         break;
       case 'hide': {
         this.until = now + rnd(10, 30);
-        const covers = s.pois.filter((p) => p.cover || p.kind === 'rock');
-        const nearest = covers.sort((p, q) => dist(body.x, body.y, p.x, p.y) - dist(body.x, body.y, q.x, q.y))[0];
-        this.target = nearest
-          ? { x: nearest.x + rnd(-3, 3), y: Math.max(nearest.y, s.gravelY - W - 8) }
-          : { x: body.x < s.width / 2 ? b.left + 6 : b.right - 6, y: b.bottom };
+        const spot = this.pickCover(body, s, 'hide');
+        if (spot.poi?.kind === 'hole') {
+          this.enterDen(spot.poi, s, rnd(12, 40) * (0.6 + this.fear));
+          break;
+        }
+        this.depthGoal = this.within(body, 0.75, 1);
+        this.target = { x: clamp(spot.x + rnd(-3, 3), b.left + 4, b.right - 4), y: Math.min(spot.y, floorFor(1) - W - 2) };
         break;
       }
       case 'greet':
         this.greetPending = false;
-        this.until = now + rnd(4, 7);
+        this.until = now + rnd(5, 8);
+        this.depthGoal = this.within(body, 0, 0.25);
+        break;
+      case 'ask':
+        // It goes to the glass by the "?" in the corner and shows you it wants something.
+        this.until = now + rnd(6, 10);
+        this.depthGoal = this.within(body, 0, 0.2);
+        this.target = { x: clamp(s.width * 0.86, b.left + 6, b.right - 6), y: Math.max(b.top + 4, s.gravelY - W - 10) };
         break;
       case 'follow':
         this.until = now + 600;
+        this.depthGoal = this.within(body, 0, 0.25);
         break;
       case 'bubbles':
         this.until = now + rnd(10, 16);
         this.wall = Math.random() < 0.5 ? -1 : 1;
+        this.depthGoal = this.within(body, 0, 0.35);
         break;
       case 'patrol':
         this.until = now + rnd(8, 20);
         this.wall = body.x < s.width / 2 ? -1 : 1;
         this.sub = Math.random() < 0.5 ? 0 : 1;
+        this.depthGoal = this.within(body, 0, 0.35);
         break;
       case 'sulk': {
         this.sulkPending = false;
         this.until = now + rnd(20, 50);
+        // It sulks at the back, away from the glass and from you.
+        this.depthGoal = this.within(body, 0.75, 1);
         const farLeft = (s.pointer?.x ?? s.feedX) > s.width / 2;
         this.wall = farLeft ? -1 : 1;
-        this.target = { x: farLeft ? b.left + W + 3 : b.right - W - 3, y: b.bottom - 1 };
+        this.target = { x: farLeft ? b.left + W + 3 : b.right - W - 3, y: floorFor(1) - W - 2 };
         break;
       }
       case 'surface':
         this.until = now + 8;
+        this.depthGoal = this.within(body, 0, 0.35);
         this.target = { x: clamp(body.x + rnd(-25, 25), b.left + 6, b.right - 6), y: s.surfaceY + 1 };
         break;
       case 'startle':
-        this.until = now + rnd(0.5, 0.9);
+        // A knock on the glass sends it away from the glass, into the back; fear keeps it there a while.
+        this.until = now + rnd(0.6, 1);
+        this.depthGoal = 1;
         break;
       case 'play':
         this.until = now + 1e6;
+        this.depthGoal = this.within(body, 0, 0.25);
         break;
       case 'dead':
         this.until = now + 1e9;
         body.limp = true;
         break;
     }
+  }
+
+  /**
+   * The layer for the next stretch of a cruise. It drifts back now and then,
+   * more often if shy or at night, and comes forward again more readily, so
+   * the front stays its home and the back a place it visits.
+   */
+  private cruiseLayer(body: FishBody, s: Senses, backWeight: number): number {
+    const z = clamp01(body.z);
+    const atBack = z >= 0.5;
+    const keep = atBack ? Math.max(0.6, z) : Math.min(0.4, z);
+    if (this.settled(s)) return keep;
+    if (atBack) return Math.random() < 0.45 ? rnd(0, 0.2) : keep;
+    return Math.random() < 0.4 * backWeight ? rnd(0.8, 1) : keep;
   }
 
   private pickPoi(s: Senses): Poi | null {
@@ -454,16 +840,28 @@ export class Brain {
     return best;
   }
 
+  /**
+   * The next point of a cruise. Mostly it carries on the way it faces, for a
+   * run of its own choosing; now and then, and whenever the glass is close, it
+   * heads back the other way.
+   */
   private pickWaypoint(body: FishBody, s: Senses): void {
     const b = s.bounds;
-    let x = body.x;
-    for (let k = 0; k < 5; k++) {
-      x = rnd(b.left + 8, b.right - 8);
-      if (Math.abs(x - body.x) > (b.right - b.left) * 0.25) break;
-    }
+    const span = b.right - b.left;
+    const facing = body.facing;
+    const roomOf = (dir: number) => (dir > 0 ? b.right - 8 - body.x : body.x - (b.left + 8));
+    const ahead = roomOf(facing);
+    const keep = ahead >= Math.max(0.2 * span, 0.5 * body.length) && Math.random() < 0.7 + 0.2 * (1 - s.traits.curiosity);
+    const dir = keep ? facing : -facing;
+    const room = Math.max(0, roomOf(dir));
+    const minRun = Math.min(room, Math.max(0.15 * span, 0.5 * body.length));
+    const x = clamp(body.x + dir * rnd(minRun, Math.max(minRun, room)), b.left + 8, b.right - 8);
     const gauss = (Math.random() + Math.random() + Math.random() - 1.5) * 0.5;
     const depth = clamp(s.traits.depth + gauss * 0.5, 0.05, 0.95);
-    this.target = { x, y: b.top + depth * (b.bottom - b.top) };
+    // The floor of the layer it heads for: the back floor sits higher.
+    const floor = s.gravelY + (s.backFloorY - s.gravelY) * clamp01(this.depthGoal);
+    const bottom = Math.min(b.bottom, floor - maxHalfWidth(body.length, s.stage) * 0.4 - 1);
+    this.target = { x, y: b.top + depth * (bottom - b.top) };
   }
 
   private tick(dt: number, body: FishBody, s: Senses, out: BrainOutputs): MoveCommand {
@@ -484,29 +882,35 @@ export class Brain {
     });
     const b = s.bounds;
     const here = (p: Pt, r: number) => dist(body.x, body.y, p.x, p.y) < r;
+    const hold = 4 + W;
 
     switch (this.current) {
       case 'cruise': {
         if (here(this.target, 6 + body.length * 0.1)) {
           this.count -= 1;
           if (this.count <= 0) this.until = 0;
-          else this.pickWaypoint(body, s);
+          else {
+            const backWeight = clamp(0.2 + 0.3 * (1 - t.boldness) + 0.15 * s.night - 0.2 * s.bond, 0.05, 0.8);
+            this.depthGoal = this.cruiseLayer(body, s, backWeight);
+            this.pickWaypoint(body, s);
+          }
         }
         if (now > this.zoomUntil && Math.random() < dt * 0.03 * t.playfulness) this.zoomUntil = now + rnd(0.6, 1.2);
         const zoom = now < this.zoomUntil;
-        return cmd(this.target.x, this.target.y, cruise * (zoom ? 2.4 : 0.75 + 0.4 * t.activity), 12, zoom ? 0.8 : 0.1, false, 0.5);
+        return { ...cmd(this.target.x, this.target.y, cruise * (zoom ? 2.4 : 0.75 + 0.4 * t.activity), 12, zoom ? 0.8 : 0.1, false, 0.5), free: true };
       }
       case 'rest': {
-        const close = here(this.target, 5);
-        return cmd(
-          this.target.x + Math.sin(now * 0.21) * 1.5,
-          this.target.y + Math.sin(now * 0.13) * 1,
-          close ? 0 : cruise * 0.55,
-          10,
-          0,
-          true,
-          0.1,
-        );
+        // It glides in, slowing well before its spot, and settles where it arrives until it drifts well away.
+        if (!this.restLatched && here(this.target, hold)) {
+          this.restLatched = true;
+          this.target = { x: body.x, y: body.y };
+        } else if (this.restLatched && !here(this.target, 1.5 * body.length)) this.restLatched = false;
+        const close = this.restLatched || here(this.target, hold);
+        return {
+          ...cmd(this.target.x + Math.sin(now * 0.21) * 1.5, this.target.y + Math.sin(now * 0.13) * 1, close ? 0 : cruise * 0.55, 10 + body.length * 0.3, 0, true, 0.1),
+          near: hold,
+          stop: true,
+        };
       }
       case 'investigate': {
         const p = this.poi;
@@ -516,11 +920,11 @@ export class Brain {
         }
         this.lookAt = { x: p.x, y: p.y };
         if (this.sub === 0) {
-          if (here(this.anchor, 4 + W)) {
+          if (here(this.anchor, hold)) {
             this.sub = 1;
             this.subUntil = now + rnd(1.2, 2.6);
           }
-          return cmd(this.anchor.x, this.anchor.y, cruise * 0.8, 14, 0.05, true, 0.15);
+          return { ...cmd(this.anchor.x, this.anchor.y, cruise * 0.8, 14, 0.05, true, 0.15), stop: true, near: hold };
         }
         if (now > this.subUntil) {
           this.count += 1;
@@ -532,27 +936,44 @@ export class Brain {
             this.subUntil = now + rnd(1, 2.4);
           }
         }
-        if (this.sub === 1) return cmd(p.x, p.y, cruise * 0.18, 30, 0, true, 0.05);
-        const away = { x: body.x + (body.x - p.x) * 0.6, y: body.y + rnd(-1, 1) };
-        return cmd(away.x, away.y, cruise * 0.3, 10, 0, true, 0.1);
+        if (this.sub === 1) return { ...cmd(p.x, p.y, cruise * 0.18, 30, 0, true, 0.05), stop: true, near: hold };
+        // It backs off by finning backwards, still facing the thing, instead of turning round.
+        return { ...cmd(p.x, p.y, cruise * 0.2, 30, 0, true, 0.05), back: true };
       }
       case 'forage': {
-        this.lookAt = { x: this.anchor.x, y: s.gravelY };
+        this.lookAt = { x: this.anchor.x, y: this.anchor.y + 1 };
         const settled = s.pellets.find((p) => p.settled && dist(p.x, p.y, body.x, body.y) < 10 + W);
         if (settled && s.canEat && (now >= this.fullUntil || s.hunger >= 0.5)) {
           this.force('eat', 'food-found', body, s);
-          return cmd(settled.x, settled.y, cruise, 4, 0.3, true, 0);
+          return { ...cmd(settled.x, settled.y, cruise, 4, 0.3, true, 0), free: true };
         }
         if (this.sub === 0) {
-          if (here(this.target, 5 + W)) this.sub = 1;
-          return cmd(this.target.x, this.target.y, cruise * 0.7, 10, 0.05, true, 0.2);
+          if (here(this.target, hold)) this.sub = 1;
+          return { ...cmd(this.target.x, this.target.y, cruise * 0.7, 10, 0.05, true, 0.2), stop: true, near: hold };
         }
         if (now > this.subUntil) {
           this.count += 1;
-          this.subUntil = now + rnd(0.7, 1.6);
-          this.target = { x: clamp(this.anchor.x + rnd(-6, 6), b.left + 3, b.right - 3), y: this.count % 2 ? s.gravelY - 1 : s.gravelY - W - 5 };
+          // A stride on, by its own length. At the end of its patch it turns back, or moves on to fresh gravel.
+          const stride = rnd(0.15, 0.45) * body.length + 2;
+          let x = this.forageX + this.forageDir * stride;
+          if (Math.abs(x - this.anchor.x) > this.patch || x < b.left + 6 || x > b.right - 6) {
+            const onward = this.anchor.x + this.forageDir * this.patch * rnd(1, 2);
+            if (Math.random() < 0.4 && onward > b.left + 10 && onward < b.right - 10) this.anchor = { x: onward, y: this.anchor.y };
+            else this.forageDir = -this.forageDir as 1 | -1;
+            x = this.forageX + this.forageDir * stride;
+          }
+          this.forageX = clamp(x, b.left + 3, b.right - 3);
+          const floor = this.anchor.y + 1;
+          const peck = Math.random() < 0.6;
+          this.target = { x: this.forageX, y: peck ? floor - 1 - W * 0.3 : floor - W - 3 };
+          this.subUntil = now + (peck ? rnd(0.8, 2) : rnd(0.6, 1.2));
+          // Pecks that find nothing wear its hope down; a hungrier fish keeps at it longer.
+          if (peck) {
+            this.patchValue *= 0.85;
+            if (this.patchValue < 0.35 + 0.3 * (1 - s.hunger)) this.until = 0;
+          }
         }
-        return cmd(this.target.x, this.target.y, cruise * 0.35, 6, 0, true, 0.05);
+        return { ...cmd(this.target.x, this.target.y, cruise * 0.35, 6, 0, true, 0.05), stop: true, near: 3 };
       }
       case 'eat': {
         if (!s.pellets.length || !s.canEat) {
@@ -573,22 +994,72 @@ export class Brain {
           out.eat.push(best.id);
           this.gulp = 0.25;
         }
-        return cmd(best.x, best.y, cruise * (2 + 0.6 * t.greed), 3, 0.7, true, 0);
+        return { ...cmd(best.x, best.y, cruise * (2 + 0.6 * t.greed), 3, 0.7, true, 0), free: true };
       }
       case 'beg': {
-        const x = clamp(s.feedX + Math.sin(now * 0.7) * 8, b.left + 4, b.right - 4);
+        // It hangs under the feeding spot, drifting a little, looking up.
+        const x = clamp(s.feedX + noise1(now * 0.25, body.seed) * 8, b.left + 4, b.right - 4);
         const y = s.surfaceY + 4 + W;
         this.lookAt = { x: s.feedX, y: s.surfaceY };
-        return cmd(x, y, here({ x, y }, 6) ? cruise * 0.25 : cruise * 0.75, 12, 0.05, true, 0.1);
+        return { ...cmd(x, y, here({ x, y }, hold) ? cruise * 0.25 : cruise * 0.75, 12, 0.05, true, 0.1), near: hold };
       }
       case 'hide':
-        return cmd(this.target.x, this.target.y, here(this.target, 5) ? 0 : cruise * (1 + this.fear), 8, this.fear, true, 0.05);
+        return {
+          ...cmd(this.target.x, this.target.y, here(this.target, hold) ? 0 : cruise * (1 + this.fear), 8, this.fear, true, 0.05),
+          near: hold,
+          stop: this.fear < 0.5,
+        };
       case 'greet': {
         const p = s.pointer && s.pointer.idleFor < 6 ? { x: s.pointer.x, y: s.pointer.y } : { x: s.width / 2, y: s.surfaceY + (s.gravelY - s.surfaceY) * 0.35 };
         this.lookAt = p;
-        if (!here(p, 10 + W)) return cmd(p.x, p.y, cruise * 1.3, 10, 0.3, true, 0.1);
-        const side = Math.floor(now * 2) % 2 ? 1 : -1;
-        return cmd(p.x + side * (5 + body.length * 0.12), p.y + Math.sin(now * 3) * 2, cruise * 0.9, 4, 0.4, true, 0);
+        if (this.sub === 0) {
+          // It comes up to the glass where you are.
+          if (here(p, 10 + W) && body.z < 0.3) {
+            this.sub = 1;
+            this.subUntil = now + (this.answerYes ? 1.4 : rnd(1, 3));
+          }
+          return { ...cmd(p.x, p.y, cruise * 1.3, 10, 0.3, true, 0.1), stop: true, near: 10 + W };
+        }
+        if (this.sub === 1) {
+          if (now >= this.subUntil) {
+            this.sub = 2;
+            this.answerYes = false;
+            this.target = { x: clamp(p.x + body.facing * (25 + body.length * 0.3), b.left + 6, b.right - 6), y: p.y + rnd(-6, 6) };
+          }
+          if (this.answerYes) {
+            // A yes: it looks at you with both eyes and bobs twice.
+            const bob = Math.sin(((this.subUntil - now) / 1.4) * Math.PI * 4) * 2;
+            return { ...cmd(p.x, p.y + bob, 0, 6, 0, true, 0), face: 0.15, near: 12 + W };
+          }
+          // Then it faces you, shimmying a little.
+          return { ...cmd(p.x + noise1(now * 1.7, body.seed) * 2, p.y + noise1(now * 1.3, body.seed + 7) * 2, 0, 6, 0, true, 0), face: 0.3, near: 12 + W };
+        }
+        // And swims a pass along the glass before it goes on its way.
+        if (here(this.target, 6 + W)) this.until = 0;
+        return { ...cmd(this.target.x, this.target.y, cruise * 0.9, 8, 0.2, true, 0.1), free: true };
+      }
+      case 'ask': {
+        if (!s.want) {
+          this.until = 0;
+          return cmd(body.x, body.y, 0);
+        }
+        const p = this.target;
+        this.lookAt = { x: p.x, y: s.gravelY + 20 };
+        if (this.sub === 0) {
+          if (here(p, 8 + W) && body.z < 0.3) {
+            this.sub = 1;
+            this.count = 0;
+            this.subUntil = now + 0.8;
+          }
+          return { ...cmd(p.x, p.y, cruise * 0.9, 10, 0.1, true, 0.05), stop: true, near: 8 + W };
+        }
+        // Facing you, it nudges the glass twice, waits, and nudges again.
+        if (now >= this.subUntil) {
+          this.count += 1;
+          this.subUntil = now + (this.count % 3 === 0 ? 1.6 : 0.45);
+        }
+        const nudge = this.count % 3 !== 0 && this.subUntil - now < 0.2 ? 2 : 0;
+        return { ...cmd(p.x, p.y + nudge, 0, 6, 0, true, 0), face: 0.15, near: 10 + W };
       }
       case 'follow': {
         if (!s.pointer?.down) {
@@ -596,14 +1067,14 @@ export class Brain {
           return cmd(body.x, body.y, 0);
         }
         this.lookAt = { x: s.pointer.x, y: s.pointer.y };
-        return cmd(s.pointer.x, s.pointer.y, cruise * 1.6, 10 + W, 0.3, true, 0);
+        return { ...cmd(s.pointer.x, s.pointer.y, cruise * 1.6, 10 + W, 0.3, true, 0), free: true, near: 6 + W };
       }
       case 'bubbles': {
         const ax = s.aerator.x;
         if (this.sub === 0) {
           const p = { x: ax, y: s.gravelY - 10 - W };
           if (here(p, 6 + W)) this.sub = 1;
-          return cmd(p.x, p.y, cruise * 0.9, 8, 0.1, true, 0.1);
+          return { ...cmd(p.x, p.y, cruise * 0.9, 8, 0.1, true, 0.1), stop: true };
         }
         if (this.sub === 1) {
           const p = { x: ax + Math.sin(now * 2) * 2, y: s.surfaceY + 6 + W };
@@ -622,13 +1093,13 @@ export class Brain {
         const x = this.wall < 0 ? b.left + W + 2 : b.right - W - 2;
         const y = this.sub === 0 ? b.top + 6 : b.bottom - 4;
         if (here({ x, y }, 6 + W)) this.sub = 1 - this.sub;
-        return cmd(x, y, cruise * 0.9, 6, 0.2, true, 0.05);
+        return { ...cmd(x, y, cruise * 0.9, 6, 0.2, true, 0.05), free: true };
       }
       case 'sulk': {
         this.lookAt = { x: this.wall < 0 ? 0 : s.width, y: this.target.y };
-        const close = here(this.target, 5);
-        if (close) return cmd(this.target.x + this.wall * 3, this.target.y, 0, 6, 0, true, 0.05);
-        return cmd(this.target.x, this.target.y, cruise * 0.5, 8, 0, true, 0.1);
+        const close = here(this.target, hold);
+        if (close) return { ...cmd(this.target.x + this.wall * 3, this.target.y, 0, 6, 0, true, 0.05), near: hold };
+        return { ...cmd(this.target.x, this.target.y, cruise * 0.5, 8, 0, true, 0.1), stop: true, near: hold };
       }
       case 'surface': {
         if (body.y < s.surfaceY + 3 + W * 0.5) {
@@ -642,8 +1113,9 @@ export class Brain {
         const dx = body.x - from.x;
         const dy = body.y - from.y;
         const dl = Math.hypot(dx, dy) || 1;
-        if (now >= this.until) this.until = 0;
-        return cmd(body.x + (dx / dl) * 80, body.y + (dy / dl) * 80, cruise * 4, 1, 1, true, 0);
+        // The escape lasts until the fast turn is done and it has burst away.
+        if (now >= this.until && !body.flipping) this.until = 0;
+        return { ...cmd(body.x + (dx / dl) * 80, body.y + (dy / dl) * 80, cruise * 4, 1, 1, true, 0), free: true };
       }
       case 'play': {
         const targets = s.game ?? [];
@@ -659,7 +1131,7 @@ export class Brain {
         }
         this.lookAt = { x: best.x, y: best.y };
         if (bestD < W + best.r + 2) out.pops.push(best.id);
-        return cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0);
+        return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
       }
       case 'dead':
       default:

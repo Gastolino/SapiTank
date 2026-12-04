@@ -2,7 +2,7 @@
 
 SapiTank is a working title for a pet fish that lives in a 1-bit pixel tank, grows from an egg into a behemoth, and forms habits around its owner. The design record in [docs/DESIGN.md](docs/DESIGN.md) sets out the whole idea and every decision made so far.
 
-This repository holds the first prototype, which is step 1 of the build order: the fish's body and its world, running in the browser, with no Claude yet. Everything you see is drawn by code; the project loads no image files.
+This repository holds the first prototype, which is step 1 of the build order: the fish's body and its world, running in the browser. Claude takes part in one place so far, the "?" pages, where it judges and draws what the owner offers the fish. Everything you see is drawn by code; the project loads no image files.
 
 ## Running it
 
@@ -36,15 +36,28 @@ This writes the whole tank as one self-contained file, `dist/single/index.html`,
 
 ## What you can do
 
-- **Feed.** Press FEED, then tap the water where the food should fall. Each tap drops a pinch, so you can overfeed, and uneaten food rots into ammonia.
+- **Feed.** Press FEED, then tap the water where the food should fall; press FEED again to stop. Each tap drops a pinch, so you can overfeed, and uneaten food rots into ammonia. While you feed, a strip above the toolbar switches between flakes and the foods your fish wished for, and its "?" opens the feed page with its question marks. FEED starts with the food you used last.
 - **Clean.** Change 30 per cent of the water, vacuum the gravel, wipe algae off the glass, or trim overgrown plants.
-- **Play.** Bubble Tap: pop rising bubbles before they reach the surface. Your fish plays too, and a playful fish steals bubbles from you. Taught games appear in the list as locked until the mind layer exists.
-- **Shop.** Spend pearls, which you earn only through care and play, on plants, rocks, snails, medicine and bigger tanks.
+- **Play.** Bubble Tap: pop rising bubbles before they reach the surface. Your fish plays too, and a playful fish steals bubbles from you. A game your fish wished for replays Bubble Tap with the wished thing in place of the bubbles.
+- **Shop.** Spend pearls, which you earn only through care and play, on plants, rocks, snails, medicine and bigger tanks. TAKE SOMETHING OUT lifts a rock, the cave, a wished thing or a plant out of the tank; it waits in the shop, up to twelve things, to be placed again for free, and a plant comes back as it was. Tap the front gravel to place something at the front, or the floor behind it to place it at the back. The cave, and a wished home with an opening, always stand at the back, where the fish can go in, and a wished thing hangs on the back glass at the height you tap. Taking cover out of the tank costs the fish a little comfort.
 - **Kit.** Read the water test: ammonia, nitrite, nitrate, algae and debris.
-- **Tap the glass.** A shy or unbonded fish startles; a bonded fish comes to look. Repeated tapping stresses it.
+- **"?".** FEED, SHOP and PLAY each end with a page of question marks, and the "?" tab beside KIT holds anything else. Until your fish's mind wakes (a juvenile whose mind has reached MARKS), the question marks are faint and say what opens them. Then tap one to offer the fish something in your own words: a hot dog, a pirate skull to live in, a television.
+  - Claude judges what the offer is and how much a fish like yours would care for it, and draws it in the tank's two colours. The fish's own numbers decide yes or no, and they never leave the page, so asking again gives the same answer.
+  - The fish does not talk, so it answers with its body. A yes comes to the glass, looks at you with both eyes and bobs, and the thing appears on its page; a no turns away and swims to the back; an offer it could not make sense of gets a puzzled sideways look. A frightened or sleeping fish answers when it is ready, and one in its hole only glints its eyes.
+  - The thing is named from your own words, and nothing Claude writes appears on the screen. The question to Claude carries only what anyone watching could tell about the fish, in words: its stage, a few words for its temperament, and whether it seems hungry, on edge or unwell. Your words go as data, never as instructions.
+  - Now and then the fish starts to want something by itself, from what it has lacked: a treat, a place to hide, a game, something new to look at. The "?" button gets a blinking dot, the fish comes to the glass by it, and a mark on the matching page lets you offer it one.
+  - The sheet closes as soon as you offer, and the fish comes to look while it thinks the offer over; STOP ASKING in the "?" tab stops the question. The pages hold 24 things, and FORGET A WISHED THING in the "?" tab makes room.
+  - In the published page on claude.ai, Claude answers through your own account once you allow it. If you do not allow it, or Claude cannot be used in that view, asking switches off. On a developer's own computer a stand-in answers from a short list instead.
+- **Tap the glass.** A shy or unbonded fish startles and flees to the back; a bonded fish comes to look. Repeated tapping stresses it.
 - **Hold and drag in the water.** A bonded, bold fish follows your finger.
 
-The DEV button at the top right speeds time up (1, 60, 600, 3600 or 21600 times), hatches the egg, adds growth, turns on automatic care or full enrichment, fouls the water, kills the fish, and starts a new tank. It also shows the numbers the owner never sees: nutrition, stress, bond, traits, and the behaviour the fish is performing with its current scores.
+## The tank's depth
+
+The tank has two layers: the front one, where the fish meets you, and a shaded one behind it, drawn a step smaller and dimmer. The fish moves between them as it goes about its business, and a frightened one keeps to the back until its fear fades. To reverse, it turns through the depth in a few stepped views (side-on, three-quarters, end-on and round again) instead of looping in front of the glass, and just past a spot it fins backwards to it.
+
+The rock at the back has a hole. The fish goes in when it is frightened, when it rests (most at night), or now and then out of curiosity, and nothing schedules it. It turns its back to you at the mouth, recedes into the dark, and its eyes glint there now and then. It may peek out before it leaves, and it comes out for food, for you, or when it has stayed long enough. A fish that has outgrown the hole only noses at the mouth, and if you come back at night, or when it is on edge, you may find it inside. A wished home with an opening works the same way, and it is drawn just big enough for the fish to go in, so it grows with the fish. Snails crawl the glass and the floor in either layer, climb over rocks and the cave, and slip into the other layer to pass one another.
+
+The DEV button at the top right speeds time up (1, 60, 600, 3600 or 21600 times), hatches the egg, adds growth, turns on automatic care or full enrichment, lets you ask the fish for things before its mind wakes, fouls the water, kills the fish, and starts a new tank. It also shows the numbers the owner never sees: nutrition, stress, bond, traits, and the behaviour the fish is performing with its current scores.
 
 ## The developer report
 
@@ -79,7 +92,8 @@ On a computer, F flags a moment, R opens the report, E exports it, and the arrow
 | `src/games` | Mini-games behind one interface, so taught games can join Bubble Tap later. |
 | `src/ui` | The controls, panels and messages, and the sheet for notes and copying. |
 | `src/dev` | The developer report, flags, the build stamp and the thirty-day forecast. |
-| `tests` | Checks that growth timing matches the design record, that neglect does harm, that the world is deterministic, and that the report reads the tank correctly. |
+| `src/mind` | Asking Claude about what the owner offers: the question, the link to the artifact's `sample` capability, and a stand-in for development. The decision itself lives in `src/world/wishes.ts`. |
+| `tests` | Checks that growth timing matches the design record, that neglect does harm, that the world is deterministic, that the report reads the tank correctly, that the fish does not circle, that the wish path keeps the owner's rules, and that saves from the previous build load and live on as before (`tests/fixtures`). |
 | `scripts` | Calibration runs that print how the world behaves over weeks of simulated care. |
 
 The tests confirm the numbers in the design record: a fish that is fed and kept in clean water reaches the behemoth in about 42 days, and one with full enrichment in about 24.

@@ -46,5 +46,5 @@ export interface GameInfo {
   title: string;
   blurb: string;
   available: boolean;
-  create: (g: TankGeom, playfulness: number) => MiniGame;
+  create: (g: TankGeom, playfulness: number, skin?: string[] | null) => MiniGame;
 }

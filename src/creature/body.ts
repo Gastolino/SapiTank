@@ -2,6 +2,12 @@
  * The fish's body: a chain of joints that follows the head, moved by a
  * burst-and-glide swimming rhythm. Nothing here loops: speed, tail beat and
  * the bend of the body all follow from the head's motion.
+ *
+ * The tank has depth. The body swims between the front layer (z 0) and the
+ * shaded back layer (z 1), and deeper than 1 into a cave. Its heading never
+ * passes the vertical, so it cannot loop in the plane of the glass: to reverse
+ * it turns through the depth in a few stepped views, from side-on to head-on
+ * and round again.
  */
 import { TAU, angleDiff, clamp } from '../util/math';
 import { noise1 } from '../util/noise';
@@ -9,6 +15,8 @@ import type { Pt } from '../render/raster';
 
 export const JOINTS = 40;
 const MAX_BEND = 0.32;
+/** The joint a fish turning in open water pivots about, a third of the way back. */
+export const MID_PIVOT = Math.round(JOINTS * 0.35);
 
 export interface MoveCommand {
   tx: number;
@@ -23,13 +31,34 @@ export interface MoveCommand {
   steep: boolean;
   /** Amount of noise on the heading, in radians. */
   wander: number;
+  /** Depth to swim toward: 0 the front layer, 1 the back layer, above 1 into a cave. */
+  depth?: number;
+  /** Fin backwards, away from the target, while facing it. */
+  back?: boolean;
+  /** Hold a view into the depth: 1 side-on, 0.15 head-on, as when entering a cave. */
+  face?: number;
+  /** Ease the snout onto the target and keep it there, as at the mouth of a hole. */
+  pin?: boolean;
+  /** Radius within which the fish hovers at its spot instead of steering for it. */
+  near?: number;
+  /** Arrive without overshooting: the fish slows in proportion to the distance left. */
+  stop?: boolean;
+  /** Swim freely, without braking for tight turns: cruising, patrolling, fleeing, chasing food. */
+  free?: boolean;
 }
+
+/** The stepped views of a turn through the depth, from side-on to head-on. */
+export const FACE_STEPS = [1, 0.62, 0.3, 0.15];
+const HEAD_ON = FACE_STEPS.length - 1;
 
 export interface Bounds {
   left: number;
   right: number;
   top: number;
   bottom: number;
+  /** The glass at the fish's depth, which no part of the body may pass. */
+  glassLeft: number;
+  glassRight: number;
 }
 
 export const cruiseSpeedFor = (length: number): number => 5 + 0.45 * Math.pow(length, 0.9);
@@ -58,6 +87,30 @@ export class FishBody {
   limp = false;
   seed: number;
   turnRate = 0;
+  /** Depth: 0 the front layer, 1 the back layer, above 1 inside a cave. */
+  z = 0;
+  zTarget = 0;
+  /** How side-on the fish is drawn, one of FACE_STEPS. */
+  face = 1;
+  private faceStep = 0;
+  private faceGoal = 0;
+  private faceTimer = 0;
+  /** A view into the depth the brain asks to hold, as an index into FACE_STEPS, or null. */
+  private faceGoalHeld: number | null = null;
+  /** A turn through the depth in progress, and the count of them. */
+  flipping = false;
+  flips = 0;
+  /** The joint the current turn pivots about, chosen so the snout lands on a near target. */
+  flipPivot = MID_PIVOT;
+  /** Whether this turn shows the fish's back (it turns away from the viewer) or its face. */
+  flipAway = false;
+  private flipFast = false;
+  private flipBurst = 0;
+  private flipCooldown = 0;
+  /** Whether the body is finning backwards. */
+  backing = false;
+  private lastBounds: Bounds | null = null;
+  private lastDt = 1 / 60;
 
   constructor(x: number, y: number, length: number, heading: number, seed: number) {
     this.x = x;
@@ -75,6 +128,17 @@ export class FishBody {
     this.segLen = length / (JOINTS - 1);
   }
 
+  /** Places the fish deep in a hole, facing out of it, as it would be after going in. */
+  settleInHole(): void {
+    this.z = 1.35;
+    this.zTarget = 1.35;
+    this.faceStep = FACE_STEPS.length - 1;
+    this.faceGoal = this.faceStep;
+    this.faceGoalHeld = this.faceStep;
+    this.face = FACE_STEPS[this.faceStep];
+    this.speed = 0;
+  }
+
   get cruise(): number {
     return cruiseSpeedFor(this.length);
   }
@@ -84,29 +148,185 @@ export class FishBody {
     return this.burst > 0 ? 1 : 0;
   }
 
+  /** Which way the fish faces across the tank: 1 right, -1 left. */
+  get facing(): 1 | -1 {
+    return Math.cos(this.heading) >= 0 ? 1 : -1;
+  }
+
   update(dt: number, cmd: MoveCommand, b: Bounds, time: number): void {
     const prevHeading = this.heading;
+    this.lastBounds = b;
+    this.lastDt = dt;
+    if (!this.flipping) this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     if (this.limp) this.updateLimp(dt, b);
     else this.steer(dt, cmd, b, time);
-    this.turnRate = angleDiff(this.heading, prevHeading) / Math.max(dt, 1e-4);
+    this.updateDepth(dt, cmd);
+    this.updateFace(dt);
+    // A turn through the depth mirrors the heading at its midpoint; that is not a turn rate.
+    this.turnRate = this.flipping ? 0 : angleDiff(this.heading, prevHeading) / Math.max(dt, 1e-4);
     this.followChain(dt);
     this.updateRhythm(dt, cmd);
   }
 
+  /** Seconds each stepped view of a turn lasts: a long body turns more slowly, a startled one fast. */
+  private get stepSeconds(): number {
+    if (this.flipFast) return 0.035;
+    // A little unevenness keeps any two turns from matching frame for frame.
+    return Math.min(0.12, 0.055 + this.length * 0.0011) * (0.85 + Math.random() * 0.3);
+  }
+
+  private updateDepth(dt: number, cmd: MoveCommand): void {
+    if (cmd.depth !== undefined) this.zTarget = cmd.depth;
+    if (this.limp) this.zTarget = Math.min(this.zTarget, 1);
+    const inCave = this.z > 1 || this.zTarget > 1;
+    const rate = inCave ? 0.3 : 0.22 + 0.45 * Math.min(1, this.speed / Math.max(1, this.cruise));
+    const dz = this.zTarget - this.z;
+    this.z += Math.sign(dz) * Math.min(Math.abs(dz), rate * dt);
+  }
+
+  private updateFace(dt: number): void {
+    if (!this.flipping) {
+      // Only a fish swimming mostly into or out of the picture shows three-quarters of its side;
+      // one crossing the glass at speed keeps its side-on swim while it changes layer.
+      const crossing =
+        !this.limp && this.z <= 1 && this.zTarget <= 1 && Math.abs(this.zTarget - this.z) > 0.22 && this.speed < this.cruise * 0.35;
+      this.faceGoal = this.faceGoalHeld ?? (crossing ? 1 : 0);
+    }
+    this.faceTimer -= dt;
+    if (this.faceTimer > 0 || this.faceStep === this.faceGoal) return;
+    this.faceTimer = this.stepSeconds;
+    let next = this.faceStep + (this.faceGoal > this.faceStep ? 1 : -1);
+    // A startled fish snaps round, skipping the three-quarter view.
+    if (this.flipFast && next === 1) next = this.faceGoal > this.faceStep ? 2 : 0;
+    this.faceStep = next;
+    this.face = FACE_STEPS[this.faceStep];
+    if (this.flipping && this.faceStep === HEAD_ON && this.faceGoal === HEAD_ON) {
+      // Head-on: the body has turned through the depth and now faces the other way.
+      this.mirror();
+      this.faceGoal = 0;
+    } else if (this.flipping && this.faceStep === 0 && this.faceGoal === 0) {
+      this.flipping = false;
+      this.flipCooldown = 1 + this.length * 0.004;
+      if (this.flipFast) {
+        // The escape: a hard burst straight away.
+        this.burst = 0.35;
+        this.burstTarget = Math.max(this.flipBurst, this.cruise);
+      }
+      this.flipFast = false;
+    }
+  }
+
+  /** Starts a turn through the depth toward a target behind the fish. */
+  private startFlip(cmd: MoveCommand): void {
+    this.flipping = true;
+    this.flips += 1;
+    const behind = (this.x - cmd.tx) * this.facing;
+    // A near target: pivot near the snout, so it lands on the target instead of past it.
+    this.flipPivot = Math.round((JOINTS - 1) * clamp(behind / (2 * this.length), 0.03, 0.35));
+    this.flipFast = cmd.urgency >= 0.7;
+    this.flipBurst = cmd.speed;
+    // Near the front glass it turns away from the viewer; at the back, toward them; between, either way.
+    this.flipAway = this.z < 0.35 ? true : this.z > 0.65 ? false : Math.random() < 0.5;
+    if (this.faceStep === HEAD_ON) {
+      this.mirror();
+      this.faceGoal = 0;
+    } else this.faceGoal = HEAD_ON;
+  }
+
+  /** Keeps the heading within `limit` of level, on the side the fish faces, so it never passes the vertical. */
+  private clampPitch(limit: number): void {
+    const facing = this.facing;
+    const p = clamp(Math.atan2(Math.sin(this.heading), Math.cos(this.heading) * facing), -limit, limit);
+    this.heading = facing > 0 ? p : Math.PI - p;
+  }
+
+  /** Mirrors the body about the turn's pivot and keeps every joint inside the glass. */
+  private mirror(): void {
+    const pivot = this.joints[this.flipPivot].x;
+    for (const j of this.joints) j.x = 2 * pivot - j.x;
+    const b = this.lastBounds;
+    if (b) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (const j of this.joints) {
+        minX = Math.min(minX, j.x);
+        maxX = Math.max(maxX, j.x);
+      }
+      // Seen head-on, a small shift does not show; it keeps the tail out of the glass.
+      const shift = Math.max(b.glassLeft - minX, 0) - Math.max(maxX - b.glassRight, 0);
+      if (shift) for (const j of this.joints) j.x += shift;
+    }
+    this.x = this.joints[0].x;
+    this.heading = Math.atan2(Math.sin(Math.PI - this.heading), Math.cos(Math.PI - this.heading));
+    // Turning away from the viewer carries it a little deeper; turning toward them, a little nearer.
+    if (this.z <= 1) this.z = clamp(this.z + (this.flipAway ? 0.06 : -0.06), 0, 1);
+  }
+
   private steer(dt: number, cmd: MoveCommand, b: Bounds, time: number): void {
     let dx = cmd.tx - this.x;
-    let dy = cmd.ty - this.y;
+    const dy = cmd.ty - this.y;
     const dist = Math.hypot(dx, dy);
+    this.backing = !!cmd.back;
+    this.faceGoalHeld =
+      cmd.face === undefined ? null : FACE_STEPS.reduce((best, v, i) => (Math.abs(v - cmd.face!) < Math.abs(FACE_STEPS[best] - cmd.face!) ? i : best), 0);
+    if (cmd.pin) {
+      // Nosing into a crevice: the snout settles onto the spot and the body hangs behind it.
+      this.speed *= Math.exp(-dt * 6);
+      const k = 1 - Math.exp(-dt * 4);
+      this.x += (cmd.tx - this.x) * k;
+      this.y += (cmd.ty - this.y) * k;
+      return;
+    }
+    this.clampPitch(1.2);
+    if (this.flipping) {
+      // Mid-turn the fish pivots where it is, losing way; a startled fish keeps its way.
+      if (!this.flipFast) this.speed *= Math.exp(-dt * 5);
+      this.x += Math.cos(this.heading) * this.speed * dt;
+      this.y += Math.sin(this.heading) * this.speed * dt - this.buoyancy * dt;
+      this.contain(b);
+      return;
+    }
+    const facing = this.facing;
+    const near = cmd.near ?? 6;
+    const hovering = cmd.speed <= 0.4;
+    // A target behind the snout (more behind it than above or below it) is reached by
+    // turning through the depth; the heading below cannot pass the vertical.
+    const behind = (this.x - cmd.tx) * facing;
+    // Just past a spot, a fish fins back to it rather than turning round.
+    if (!cmd.free && !cmd.back && behind > 0 && behind > 0.5 * Math.abs(dy) && dist < near + 0.4 * this.length) {
+      this.backing = true;
+      this.burst = 0;
+      const want = Math.min(cmd.speed * 0.3 + 1, 0.8 * dist);
+      this.speed += (want - this.speed) * (1 - Math.exp(-dt * 3));
+      const level = facing > 0 ? 0 : Math.PI;
+      this.heading += clamp(angleDiff(level, this.heading), -1.5 * dt, 1.5 * dt);
+      this.clampPitch(1.2);
+      this.x -= Math.cos(this.heading) * this.speed * dt;
+      this.y += clamp(dy, -0.6 * this.speed * dt - 0.2, 0.6 * this.speed * dt + 0.2) - this.buoyancy * dt;
+      this.contain(b);
+      return;
+    }
+    if (
+      !cmd.back &&
+      cmd.face === undefined &&
+      !hovering &&
+      this.flipCooldown <= 0 &&
+      dist > near &&
+      behind > Math.max(3, this.length * 0.12) &&
+      behind > 0.5 * Math.abs(dy)
+    ) {
+      this.startFlip(cmd);
+      return;
+    }
     if (!cmd.steep && Math.abs(dx) < Math.abs(dy) * 0.6 && dist > 6) {
       // Fish rarely swim straight up or down; it rises or sinks on a slant.
-      dx = Math.sign(Math.cos(this.heading) || 1) * Math.abs(dy) * 0.8;
+      dx = facing * Math.abs(dy) * 0.8;
     }
     let desired = Math.atan2(dy, dx);
-    if (cmd.speed <= 0.4 && dist < 6) {
+    if (hovering && dist < near) {
       // Hovering at its spot: the fish levels out facing the way it was going, instead of
       // pointing at a target beneath its nose or turning circles around it.
-      const level = Math.cos(this.heading) >= 0 ? 0 : Math.PI;
-      desired = level + noise1(time * 0.2 + this.seed, this.seed + 1) * 0.12;
+      desired = (facing > 0 ? 0 : Math.PI) + noise1(time * 0.2 + this.seed, this.seed + 1) * 0.12;
     }
     desired += noise1(time * 0.35 + this.seed * 0.01, this.seed) * cmd.wander;
 
@@ -119,15 +339,40 @@ export class FishBody {
     ay += push(this.y - b.top) * 2.2 - push(b.bottom - this.y) * 2.2;
     desired = Math.atan2(ay, ax);
     desired += this.headDown * 0.6;
+    // The heading keeps its facing: it may point up or down, never back over the top.
+    const limit = cmd.steep ? 1.2 : 0.8;
+    const pitchOf = (a: number) => clamp(Math.atan2(Math.sin(a), Math.cos(a) * facing), -limit, limit);
+    const fromPitch = (p: number) => (facing > 0 ? p : Math.PI - p);
+    desired = fromPitch(pitchOf(desired));
 
     // Pectoral fins let a small fish turn on the spot; a long body cannot, so
     // it turns in wide arcs instead of wrapping itself around its head.
     const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
     const maxTurn = 2.4 / (1 + this.length / 45) + (1.3 * slow) / (1 + this.length / 30);
+    const maxTurnSlow = 2.4 / (1 + this.length / 45) + 1.3 / (1 + this.length / 30);
     this.heading += clamp(angleDiff(desired, this.heading), -maxTurn * dt, maxTurn * dt);
+    this.heading = fromPitch(pitchOf(this.heading));
 
-    const want = cmd.speed * clamp(dist / Math.max(1, cmd.arrive), 0, 1);
-    if (this.burst > 0) {
+    let want = cmd.speed * clamp(dist / Math.max(1, cmd.arrive), 0, 1);
+    if (cmd.stop) want = Math.min(want, 0.7 * dist);
+    // A target steeper than the fish may point is reached by rising or sinking on the fins.
+    let lift = 0;
+    if (!hovering && dist > near && Math.abs(Math.atan2(dy, Math.abs(dx))) > limit) {
+      lift = Math.sign(dy) * Math.min(0.3 * this.cruise, 0.8 * Math.abs(dy));
+      want = Math.min(want, (Math.abs(lift) * Math.max(0, dx * facing)) / Math.max(1, Math.abs(dy)));
+    }
+    // Brake only for a target inside the turning circle, which the fish would otherwise orbit.
+    if (!cmd.free && this.burst <= 0) {
+      const theta = Math.abs(angleDiff(Math.atan2(dy, dx), this.heading));
+      const r = this.speed / Math.max(0.3, maxTurn);
+      const s = Math.sin(theta);
+      if (theta < Math.PI / 2 && s > 0.05 && dist < 2 * r * s) want = Math.min(want, (0.9 * maxTurnSlow * dist) / (2 * s));
+    }
+    if (cmd.back) {
+      // Finning backwards: the pectoral fins push gently; no tail bursts.
+      this.burst = 0;
+      this.speed += (cmd.speed - this.speed) * (1 - Math.exp(-dt * 2));
+    } else if (this.burst > 0) {
       this.burst -= dt;
       this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5));
     } else {
@@ -143,9 +388,10 @@ export class FishBody {
       }
     }
 
-    this.x += Math.cos(this.heading) * this.speed * dt;
-    this.y += Math.sin(this.heading) * this.speed * dt - this.buoyancy * dt;
-    if (cmd.speed <= 0.4) this.y += Math.sin(time * 0.9 + this.seed) * 0.6 * dt;
+    const way = cmd.back ? -1 : 1;
+    this.x += Math.cos(this.heading) * this.speed * dt * way;
+    this.y += Math.sin(this.heading) * this.speed * dt * way - this.buoyancy * dt + lift * dt;
+    if (hovering) this.y += Math.sin(time * 0.9 + this.seed) * 0.6 * dt;
     this.contain(b);
   }
 
@@ -173,24 +419,37 @@ export class FishBody {
 
   /**
    * Keeps the head inside the water. The fish slides along the glass and loses
-   * speed instead of flipping round in a single frame; steering turns it away.
+   * speed when it swims into a bound; when a bound moves under it, as the
+   * floor rises toward the back layer, it is eased along without losing way.
    */
   private clamp(b: Bounds): boolean {
+    const way = this.backing ? -1 : 1;
+    const vx = Math.cos(this.heading) * this.speed * way;
+    const vy = Math.sin(this.heading) * this.speed * way;
+    const ease = 20 * this.lastDt;
     let hit = false;
     let side = false;
     if (this.x < b.left) {
-      this.x = b.left;
-      hit = side = true;
+      if (vx < 0) {
+        this.x = b.left;
+        hit = side = true;
+      } else this.x = Math.min(b.left, this.x + ease);
     } else if (this.x > b.right) {
-      this.x = b.right;
-      hit = side = true;
+      if (vx > 0) {
+        this.x = b.right;
+        hit = side = true;
+      } else this.x = Math.max(b.right, this.x - ease);
     }
     if (this.y < b.top) {
-      this.y = b.top;
-      hit = true;
+      if (vy < 0) {
+        this.y = b.top;
+        hit = true;
+      } else this.y = Math.min(b.top, this.y + ease);
     } else if (this.y > b.bottom) {
-      this.y = b.bottom;
-      hit = true;
+      if (vy > 0) {
+        this.y = b.bottom;
+        hit = true;
+      } else this.y = Math.max(b.bottom, this.y - ease);
     }
     if (hit && !this.limp) this.speed *= 0.85;
     return side;

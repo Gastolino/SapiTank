@@ -1,4 +1,5 @@
-import { advance, createWorld, freshDay, freshSeed } from './world';
+import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from './world';
+import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import type { WorldEvent, WorldState } from './types';
 
@@ -13,6 +14,8 @@ interface SaveFile {
 
 export interface LoadResult {
   state: WorldState;
+  /** A save was found but could not be read; it was kept aside rather than lost. */
+  unreadable?: boolean;
   /** Real seconds that passed since the last save, and were simulated. */
   awaySeconds: number;
   /** Events that happened while the owner was away. */
@@ -53,6 +56,35 @@ export const migrate = (state: WorldState): WorldState => {
   s.deaths ??= [];
   s.turningPoints ??= [];
   s.debug ??= { enrichmentOverride: null, autoCare: null };
+  s.debug.wishesEarly ??= false;
+  s.stored ??= [];
+  s.wishes ??= [];
+  s.wishLog ??= [];
+  s.want ??= null;
+  const from = s.schema ?? 1;
+  // Every load: layers are whole, a snail's depth is a number, holes stand at the back,
+  // and a wished thing whose wish is gone leaves the tank. A save that passed through an
+  // older build may have gained plants or snails without these fields.
+  for (const p of s.plants) p.z = !p.front && (p.z ?? 0) > 0.5 ? 1 : 0;
+  for (const n of s.snails) {
+    n.z = Number.isFinite(n.z) ? clamp01(n.z) : 0;
+    n.zTarget = (n.zTarget ?? n.z) > 0.5 ? 1 : 0;
+  }
+  s.decor = s.decor.filter((d) => d.kind !== 'wish' || s.wishes.some((w) => w.id === d.wishId));
+  for (const d of s.decor) {
+    d.kind ??= 'rock';
+    d.z = d.kind === 'cave' || (d.kind === 'wish' && wishHasHole(state, d.wishId)) ? 1 : (d.z ?? 0) > 0.5 ? 1 : 0;
+  }
+  // Once, when a save first reaches the layout with depth: its first rock becomes the cave at the back.
+  if (from < 2 && !s.decor.some((d) => d.kind === 'cave') && !s.stored.some((i) => i.kind === 'cave')) {
+    const first = [...s.decor].filter((d) => d.kind === 'rock').sort((a, b) => a.id - b.id)[0];
+    if (first) {
+      first.kind = 'cave';
+      first.z = 1;
+      first.scale = Math.max(1.3, first.scale);
+    }
+  }
+  s.schema = SCHEMA;
   if (s.fish) {
     const f = s.fish as NonNullable<WorldState['fish']> & Record<string, unknown>;
     f.needRolling ??= needDaily(f.growth);
@@ -84,7 +116,13 @@ export const loadOrCreate = (storage: Storage, nowMs = Date.now()): LoadResult =
         };
       }
     } catch {
-      // A corrupt save starts a new tank.
+      // A save this build cannot read is kept aside, so a later build can still recover it.
+      try {
+        storage.setItem(`${KEY}.unreadable`, raw);
+      } catch {
+        // Without room to keep it, the new tank still starts.
+      }
+      return { state: createWorld(freshSeed(), nowMs, tzOffset()), awaySeconds: 0, awayEvents: [], fresh: true, unreadable: true };
     }
   }
   return { state: createWorld(freshSeed(), nowMs, tzOffset()), awaySeconds: 0, awayEvents: [], fresh: true };

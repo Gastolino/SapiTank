@@ -1,0 +1,479 @@
+/**
+ * Things the fish wished for. The owner offers something in their own words.
+ * A mind (Claude, or a stand-in on a developer's computer) judges what the
+ * offer is and how much a fish like this one would care for it, and draws it
+ * as a tiny sprite. The world then cleans the drawing, names the thing from
+ * the owner's own words, prices it, and decides the yes or no with the fish's
+ * private numbers, which never leave the page. Asked the same thing again,
+ * the same fish gives the same answer.
+ */
+import { clamp } from '../util/math';
+import { hungerOf } from './biology';
+import type { WishItem, WishKind, WishRecord, WorldState } from './types';
+import { decorLimit, effectiveStress, emit, logCare, newId, wishesOpen } from './world';
+
+export { wishesOpen } from './world';
+
+export const WISH_KINDS: readonly WishKind[] = ['food', 'decor', 'game', 'thing'];
+/** The "?" pages hold this many wished things; then the owner forgets one before asking again. */
+export const WISH_LIMIT = 24;
+const LOG_LIMIT = 60;
+const DAY_MS = 86_400_000;
+
+/** The largest sprite for each kind of wish, in cells. */
+export const SPRITE_MAX: Record<WishKind, { w: number; h: number }> = {
+  food: { w: 5, h: 5 },
+  game: { w: 7, h: 7 },
+  decor: { w: 14, h: 14 },
+  thing: { w: 14, h: 12 },
+};
+
+/** Where each kind of wish appears: on the "?" page of FEED, SHOP or PLAY, or in the "?" tab. */
+export const WISH_PAGE: Record<WishKind, string> = { food: 'FEED', decor: 'SHOP', game: 'PLAY', thing: '?' };
+
+/** Where to find a wished thing, in words. */
+const whereIs = (kind: WishKind): string => (kind === 'thing' ? 'IN THE "?" TAB' : `ON THE ${WISH_PAGE[kind]} "?" PAGE`);
+
+/** What anyone watching could tell about the fish, in words: no numbers and no name. */
+export interface FishFacts {
+  stage: string;
+  /** Temperament words, such as shy or greedy. */
+  temperament: string[];
+  /** How it seems now: hungry, on edge, unwell. */
+  now: string[];
+}
+
+/** A mind's judgement of an offer, once the world has cleaned it. */
+export interface Judgement {
+  kind: WishKind;
+  /** How much a fish like this one would care for it, 0 to 3. */
+  appeal: number;
+  name: string;
+  sprite: string[];
+  frame2?: string[];
+}
+
+export type Judged = { ok: true; j: Judgement } | { ok: false; why: 'unclear' | 'unsafe' };
+
+export interface WishResult {
+  answer: 'yes' | 'no' | 'unclear' | 'has' | 'full' | 'closed';
+  item?: WishItem;
+}
+
+// ------------------------------------------------------------ sprites
+
+/** Raw rows as '#', '.' and, for a decoration, 'o'; null when they are not rows at all. */
+const readRows = (raw: unknown, kind: WishKind): string[] | null => {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 64) return null;
+  const rows: string[] = [];
+  for (const r of raw) {
+    if (typeof r !== 'string' || r.length > 64) return null;
+    rows.push(r.replace(/[^#Oo0]/g, '.').replace(/[Oo0]/g, kind === 'decor' ? 'o' : '#'));
+  }
+  return rows;
+};
+
+/** Rows padded to one width and trimmed of empty edges; null when nothing is drawn. */
+const trimRows = (rows: string[], also: string[] | null = null): { a: string[]; b: string[] | null } | null => {
+  const width = Math.max(...rows.map((r) => r.length), ...(also ?? []).map((r) => r.length));
+  const pad = (rs: string[]) => rs.map((r) => r.padEnd(width, '.'));
+  let a = pad(rows);
+  let b = also ? pad(also) : null;
+  const full = (y: number) => /[#o]/.test(a[y] ?? '') || (!!b && /[#o]/.test(b[y] ?? ''));
+  let top = 0;
+  let bottom = Math.max(a.length, b?.length ?? 0);
+  while (top < bottom && !full(top)) top++;
+  while (bottom > top && !full(bottom - 1)) bottom--;
+  if (top >= bottom) return null;
+  const clear = (x: number) => a.every((r) => r[x] === '.') && (!b || b.every((r) => r[x] === '.'));
+  let left = 0;
+  let right = width;
+  while (left < right && clear(left)) left++;
+  while (right > left && clear(right - 1)) right--;
+  const cut = (rs: string[]) =>
+    Array.from({ length: bottom - top }, (_, i) => (rs[top + i] ?? '.'.repeat(width)).slice(left, right));
+  a = cut(a);
+  b = b ? cut(b) : null;
+  return { a, b };
+};
+
+/** Halves a drawing that came out too big, a 2 by 2 block to a cell: ink wins, then an opening. */
+const halve = (rows: string[]): string[] => {
+  const out: string[] = [];
+  for (let y = 0; y < rows.length; y += 2) {
+    let line = '';
+    for (let x = 0; x < rows[0].length; x += 2) {
+      const block = [rows[y][x], rows[y][x + 1], rows[y + 1]?.[x], rows[y + 1]?.[x + 1]];
+      line += block.includes('#') ? '#' : block.includes('o') ? 'o' : '.';
+    }
+    out.push(line);
+  }
+  return out;
+};
+
+/**
+ * Whether a home's opening is one the fish can use: a single solid rectangle
+ * of 'o' at least 3 by 3, roofed with ink and walled with ink on both sides.
+ */
+export const validOpening = (rows: string[]): boolean => {
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  let count = 0;
+  rows.forEach((r, y) => {
+    for (let x = 0; x < r.length; x++)
+      if (r[x] === 'o') {
+        count++;
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+  });
+  if (!count) return false;
+  const w = x1 - x0 + 1;
+  const h = y1 - y0 + 1;
+  if (count !== w * h || w < 3 || h < 3 || y0 < 1 || x0 < 1 || x1 > rows[0].length - 2) return false;
+  const ink = (x: number, y: number) => rows[y]?.[x] === '#';
+  for (let i = 0; i < w; i++) if (!ink(x0 + i, y0 - 1)) return false;
+  for (let j = 0; j < h; j++) if (!ink(x0 - 1, y0 + j) || !ink(x1 + 1, y0 + j)) return false;
+  return true;
+};
+
+/** Enough ink to see, and not a solid block: a home's opening is drawing too, but not ink. */
+const inkOk = (rows: string[]): boolean => {
+  const cells = rows.length * rows[0].length;
+  const ink = rows.join('').split('#').length - 1;
+  const filled = ink + rows.join('').split('o').length - 1;
+  return ink >= 6 && filled / cells >= 0.12 && ink / cells <= 0.9;
+};
+
+/** Fits a drawing (and a second frame, sliced the same way) to its kind's size; null when it cannot be used. */
+const fitFrames = (a: string[], b: string[] | null, kind: WishKind): { a: string[]; b: string[] | null } | null => {
+  let t = trimRows(a, b);
+  if (!t) return null;
+  const max = SPRITE_MAX[kind];
+  const big = (r: string[]) => r.length > max.h || r[0].length > max.w;
+  if (big(t.a)) {
+    // A drawing up to twice the size is halved, never cut; anything bigger is not understood.
+    if (t.a.length > max.h * 2 || t.a[0].length > max.w * 2) return null;
+    t = trimRows(halve(t.a), t.b ? halve(t.b) : null);
+    if (!t || big(t.a)) return null;
+  }
+  if (kind === 'decor' && t.a.some((r) => r.includes('o')) && !validOpening(t.a)) {
+    // An opening the fish could not use is drawn as plain open space: the thing keeps its look, but is no home.
+    t = trimRows(t.a.map((r) => r.replace(/o/g, '.')));
+    if (!t) return null;
+  }
+  return inkOk(t.a) ? t : null;
+};
+
+/** A sprite cleaned for its kind: rows of '#', '.' and, for a home, 'o'; null if it cannot be used. */
+export const cleanSprite = (raw: unknown, kind: WishKind): string[] | null => {
+  const rows = readRows(raw, kind);
+  return rows ? fitFrames(rows, null, kind)?.a ?? null : null;
+};
+
+/** A thing's two frames, cleaned together so they keep the same size and line up. */
+export const cleanFrames = (raw: unknown, raw2: unknown, kind: WishKind): { sprite: string[]; frame2?: string[] } | null => {
+  const a = readRows(raw, kind);
+  if (!a) return null;
+  const b = kind === 'thing' ? readRows(raw2, kind) : null;
+  const sameSize = !!b && b.length === a.length && Math.max(...b.map((r) => r.length)) === Math.max(...a.map((r) => r.length));
+  const t = fitFrames(a, sameSize ? b : null, kind);
+  if (!t) return null;
+  return t.b && inkOk(t.b) && t.b.join('') !== t.a.join('') ? { sprite: t.a, frame2: t.b } : { sprite: t.a };
+};
+
+// ------------------------------------------------------------ names
+
+/** A name the pixel font can draw: capitals, digits and spaces, at most sixteen. */
+export const cleanName = (raw: unknown): string | null => {
+  if (typeof raw !== 'string') return null;
+  const name = raw
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/'/g, '')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 16)
+    .trim();
+  return name.length >= 2 ? name : null;
+};
+
+const FRAMING = [
+  /^(?:would|do|does|will|can|could|might|shall)\s+\S+\s+(?:like|want|fancy|love|enjoy|care\s+for)\s+(?:to\s+(?:have|get|try|eat|own|play\s+with)\s+)?/,
+  /^(?:how|what)\s+about\s+/,
+  /^(?:here\s+is|heres|i\s+(?:have|got|brought|made)(?:\s+you)?)\s+/,
+  /^(?:want|fancy|try|have|take)\s+/,
+];
+const DETERMINER = /^(?:a|an|the|some|this|that|these|those|your|my|our|another|one)\s+/;
+const TAIL = /\s+(?:as|for|to|with|that|which|so|because|please|from|if|when|in|on|at|into)\b.*$/;
+const VAGUE = new Set(['SOMETHING', 'ANYTHING', 'THING', 'STUFF', 'IT', 'THIS', 'THAT']);
+
+const plain = (s: string): string =>
+  s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/'/g, '')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** The thing an offer names, in the owner's own words: "would you like a hot dog?" names HOT DOG. */
+export const offerName = (offer: string): string | null => {
+  let t = plain(offer);
+  for (const f of FRAMING) t = t.replace(f, '');
+  for (let i = 0; i < 2; i++) t = t.replace(DETERMINER, '');
+  t = t.replace(TAIL, '');
+  const name = cleanName(t.split(' ').filter(Boolean).slice(0, 3).join(' '));
+  // "Something nice" names nothing: the kind of thing will name it.
+  return name && !VAGUE.has(name.split(' ')[0]) ? name : null;
+};
+
+const stem = (w: string): string => (w.length > 3 ? w.replace(/(?:es|s)$/i, '') : w);
+const key = (name: string): string => name.split(' ').map(stem).join(' ');
+
+/** The key two offers share when they ask for the same thing. */
+export const offerKey = (offer: string): string => key(offerName(offer) ?? plain(offer).toUpperCase());
+
+const FALLBACK: Record<WishKind, string> = { food: 'TREAT', decor: 'ORNAMENT', game: 'TOY', thing: 'THING' };
+
+/**
+ * The name a wished thing goes by. A mind may pick the words, but only words
+ * the owner used, so nothing it writes of its own reaches the screen.
+ */
+export const nameFor = (offer: string, proposed: unknown, kind: WishKind, home = false): string => {
+  const offered = new Set(plain(offer).toUpperCase().split(' ').map(stem));
+  const p = cleanName(proposed);
+  if (p) {
+    const words = p.split(' ');
+    if (words.length <= 3 && words.every((w) => offered.has(stem(w))) && !VAGUE.has(words[0])) return p;
+  }
+  return offerName(offer) ?? (home ? 'HOME' : FALLBACK[kind]);
+};
+
+// ------------------------------------------------------------ judging and deciding
+
+/** Reads a mind's judgement of an offer; anything malformed counts as not understood. */
+export const judge = (raw: unknown, offer: string): Judged => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, why: 'unclear' };
+  const o = raw as Record<string, unknown>;
+  if (o.understood !== true) return { ok: false, why: 'unclear' };
+  if (o.safe !== true) return { ok: false, why: o.safe === false ? 'unsafe' : 'unclear' };
+  const kind = WISH_KINDS.find((k) => k === o.kind);
+  if (!kind) return { ok: false, why: 'unclear' };
+  const frames = cleanFrames(o.sprite, o.frame2, kind);
+  if (!frames) return { ok: false, why: 'unclear' };
+  const appeal = typeof o.appeal === 'number' && Number.isFinite(o.appeal) ? clamp(Math.round(o.appeal), 0, 3) : 1;
+  const home = kind === 'decor' && frames.sprite.some((r) => r.includes('o'));
+  return {
+    ok: true,
+    j: { kind, appeal, name: nameFor(offer, o.name, kind, home), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
+  };
+};
+
+/** Pearls for a wished decoration or thing, by how much is drawn; food and games are free. */
+export const priceFor = (kind: WishKind, sprite: string[], frame2?: string[]): number => {
+  if (kind === 'food' || kind === 'game') return 0;
+  const ink = sprite.join('').split('#').length - 1;
+  const home = sprite.some((r) => r.includes('o'));
+  return clamp(Math.round(3 + ink / 8 + (home ? 4 : 0) + (frame2 ? 3 : 0)), 3, 24);
+};
+
+const hash01 = (s: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0) / 4294967296;
+};
+
+const BASE = [0.03, 0.3, 0.65, 0.9];
+
+/** How likely this fish is to want a judged thing, from its temperament and how it is now. */
+export const wishChance = (s: WorldState, j: Judgement, wanted: boolean): number => {
+  const fish = s.fish!;
+  const t = fish.traits;
+  const home = j.kind === 'decor' && j.sprite.some((r) => r.includes('o'));
+  const aff =
+    j.kind === 'food' ? t.greed : j.kind === 'game' ? t.playfulness : j.kind === 'thing' ? t.curiosity : home ? 1 - t.boldness : (t.curiosity + 1 - t.boldness) / 2;
+  let p = BASE[j.appeal] * (0.7 + 0.6 * aff);
+  if (j.kind === 'food' && hungerOf(fish, s.ledger) > 0.6) p += 0.15;
+  if (effectiveStress(fish) > 0.6) p *= 0.7;
+  if (s.wishLog.filter((e) => e.accepted && s.simTime - e.t < DAY_MS).length >= 3) p *= 0.3;
+  // It asked for this kind of thing itself.
+  if (wanted) p = Math.max(p, 0.8);
+  return clamp(p, 0.02, 0.95);
+};
+
+/** The fish's answer: the same fish and the same offer give the same roll, so asking again does not re-roll it. */
+export const decideWish = (s: WorldState, offer: string, j: Judgement, wanted: boolean): boolean =>
+  hash01(`${s.fish!.genes.seed}|${offerKey(offer)}|${j.kind}`) < wishChance(s, j, wanted);
+
+// ------------------------------------------------------------ the record
+
+const fishCalled = (s: WorldState): string => (s.fish?.name ? s.fish.name.toUpperCase() : 'THE FISH');
+
+const tidy = (offer: string): string => offer.replace(/\s+/g, ' ').trim().slice(0, 80);
+
+const logWish = (s: WorldState, asked: string, source: WishRecord['source'], answer: WishRecord['answer'], item: WishItem | null, kind?: WishKind): void => {
+  s.wishLog.push({ t: s.simTime, asked, accepted: answer === 'yes', wishId: item?.id ?? null, source, answer, ...(kind ? { kind } : {}) });
+  if (s.wishLog.length > LOG_LIMIT) s.wishLog.splice(0, s.wishLog.length - LOG_LIMIT);
+  logCare(s, 'wish', undefined, `${answer === 'yes' ? 'YES' : answer === 'unclear' ? 'UNCLEAR' : 'NO'}: ${asked.toUpperCase().slice(0, 40)}`);
+};
+
+const turnAway = (s: WorldState, asked: string, source: WishRecord['source'], answer: 'no' | 'unclear', kind?: WishKind): WishResult => {
+  const who = fishCalled(s);
+  emit(s, 'info', answer === 'unclear' ? `${who} DID NOT UNDERSTAND.` : `${who} TURNED AWAY FROM THE ${offerName(asked) ?? 'OFFER'}.`);
+  logWish(s, asked, source, answer, null, kind);
+  return { answer };
+};
+
+/**
+ * What the fish already said to this offer: it has the thing, or it turned the
+ * same offer down within the last day. Such an answer needs no new question.
+ */
+export const knownAnswer = (s: WorldState, offer: string): WishResult | null => {
+  const k = offerKey(offer);
+  const has = s.wishes.find((w) => key(w.name) === k);
+  if (has) return { answer: 'has', item: has };
+  for (let i = s.wishLog.length - 1; i >= 0; i--) {
+    const e = s.wishLog[i];
+    if (s.simTime - e.t > DAY_MS) break;
+    if (e.answer === 'unclear' || offerKey(e.asked) !== k) continue;
+    if (e.accepted) return null;
+    return { answer: 'no' };
+  }
+  return null;
+};
+
+/** Answers an offer the fish has answered before, the same way, and says so. */
+export const answerAgain = (s: WorldState, offer: string, known: WishResult, source: WishRecord['source']): WishResult => {
+  if (known.answer === 'has' && known.item) {
+    emit(s, 'info', `${fishCalled(s)} ALREADY HAS THE ${known.item.name}: IT IS ${whereIs(known.item.kind)}.`);
+    return known;
+  }
+  return turnAway(s, tidy(offer), source, 'no');
+};
+
+/**
+ * Records the mind's judgement of an offer and the fish's answer. On a yes the
+ * thing is kept and appears on its "?" page; the fish shows its answer with
+ * its body, and the world's message says where to find the thing.
+ */
+export const recordWish = (s: WorldState, offer: string, raw: unknown, source: WishRecord['source']): WishResult => {
+  const asked = tidy(offer);
+  // The world cleans every judgement itself, whoever made it, and only a fish that can wish answers.
+  if (!wishesOpen(s)) {
+    logCare(s, 'wish', undefined, `NO FISH TO ANSWER: ${asked.toUpperCase().slice(0, 40)}`);
+    return { answer: 'closed' };
+  }
+  const judged = judge(raw, asked);
+  if (!judged.ok) return turnAway(s, asked, source, judged.why === 'unsafe' ? 'no' : 'unclear');
+  const j = judged.j;
+  const same = s.wishes.find((w) => w.kind === j.kind && key(w.name) === key(j.name));
+  if (same) return answerAgain(s, asked, { answer: 'has', item: same }, source);
+  if (s.wishes.length >= WISH_LIMIT) {
+    emit(s, 'info', 'THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.');
+    return { answer: 'full' };
+  }
+  const wanted = s.want?.kind === j.kind;
+  if (!decideWish(s, asked, j, wanted)) return turnAway(s, asked, source, 'no', j.kind);
+  const item: WishItem = {
+    id: newId(s),
+    kind: j.kind,
+    name: j.name,
+    sprite: j.sprite,
+    ...(j.frame2 ? { frame2: j.frame2 } : {}),
+    price: priceFor(j.kind, j.sprite, j.frame2),
+    asked,
+    t: s.simTime,
+    source,
+    ...(wanted ? { wanted: true } : {}),
+  };
+  s.wishes.push(item);
+  if (wanted) s.want = null;
+  emit(s, 'info', `${fishCalled(s)} WANTS IT: THE ${item.name} IS ${whereIs(item.kind)}.`);
+  logWish(s, asked, source, 'yes', item, j.kind);
+  return { answer: 'yes', item };
+};
+
+/** The mind could not judge the offer: Claude declined it, so the fish turns away; or the answer came back unreadable. */
+export const recordNoJudgement = (s: WorldState, offer: string, source: WishRecord['source'], declined: boolean): WishResult => {
+  if (!wishesOpen(s)) return { answer: 'closed' };
+  return turnAway(s, tidy(offer), source, declined ? 'no' : 'unclear');
+};
+
+/** Takes a wished thing off its "?" page for good, unless it stands in the tank. */
+export const forgetWish = (s: WorldState, id: number): { ok: boolean; text: string } => {
+  const item = s.wishes.find((w) => w.id === id);
+  if (!item) return { ok: false, text: 'THAT IS ALREADY GONE.' };
+  if (s.decor.some((d) => d.wishId === id)) return { ok: false, text: `TAKE THE ${item.name} OUT OF THE TANK FIRST.` };
+  s.stored = s.stored.filter((i) => i.wishId !== id);
+  s.wishes = s.wishes.filter((w) => w !== item);
+  logCare(s, 'wish', undefined, `FORGOT ${item.name}`);
+  return { ok: true, text: `THE ${item.name} IS GONE FROM THE "?" PAGE.` };
+};
+
+/** Notes that a wished thing was used, so the pages and the food strip keep it near the front. */
+export const touchWish = (s: WorldState, id: number): void => {
+  const item = s.wishes.find((w) => w.id === id);
+  if (item) item.lastUsed = s.simTime;
+};
+
+/** Why the owner cannot ask yet, in the owner's terms. */
+export const wishesClosedReason = (s: WorldState): string => {
+  const fish = s.fish;
+  if (!fish?.alive) return s.egg ? 'WHEN THE EGG HATCHES AND THE FISH GROWS, IT WILL WANT THINGS.' : 'THERE IS NO FISH TO ASK.';
+  const name = fish.name ? fish.name.toUpperCase() : 'YOUR FISH';
+  return `ONE DAY ${name} WILL WANT THINGS. SPEND TIME WITH IT AND PLAY, AND THE ? WILL OPEN.`;
+};
+
+/** What the mind may know about the fish: what anyone watching could tell, in words. */
+export const wishFacts = (s: WorldState): FishFacts => {
+  const fish = s.fish!;
+  const t = fish.traits;
+  const temperament = [
+    t.boldness < 0.35 ? 'shy' : t.boldness > 0.65 ? 'bold' : null,
+    t.curiosity > 0.65 ? 'curious' : null,
+    t.playfulness > 0.65 ? 'playful' : null,
+    t.greed > 0.65 ? 'greedy' : null,
+    t.activity < 0.35 ? 'calm' : t.activity > 0.65 ? 'lively' : null,
+  ].filter((w): w is string => !!w);
+  const now = [hungerOf(fish, s.ledger) > 0.6 ? 'hungry' : null, fish.health < 0.6 ? 'unwell' : effectiveStress(fish) > 0.5 ? 'on edge' : null].filter(
+    (w): w is string => !!w,
+  );
+  return { stage: fish.stage, temperament, now };
+};
+
+/** Puts a wished decoration or thing in the tank for its price. */
+export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, lift = 0): { ok: boolean; text: string } => {
+  const item = s.wishes.find((w) => w.id === wishId);
+  if (!item || (item.kind !== 'decor' && item.kind !== 'thing')) return { ok: false, text: 'THAT CANNOT GO IN THE TANK.' };
+  if (s.decor.some((d) => d.wishId === wishId)) return { ok: false, text: `THE ${item.name} IS ALREADY IN THE TANK.` };
+  if (s.pearls < item.price) return { ok: false, text: `YOU NEED ${item.price} PEARLS.` };
+  if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE.' };
+  s.pearls -= item.price;
+  s.ledger.pearlsSpent += item.price;
+  // Things hang on the back glass; a home with an opening stands at the back, where the fish
+  // goes in; other decorations stand on the floor of the layer chosen.
+  const thing = item.kind === 'thing';
+  const home = item.sprite.some((row) => row.includes('o'));
+  s.decor.push({
+    id: newId(s),
+    kind: 'wish',
+    fx: clamp(fx, 0.08, 0.92),
+    seed: item.id,
+    scale: 1,
+    z: thing || home ? 1 : z > 0.5 ? 1 : 0,
+    wishId,
+    ...(thing ? { lift: clamp(lift, 0.15, 0.8) } : {}),
+  });
+  s.ledger.lastDecorAt = s.simTime;
+  touchWish(s, wishId);
+  logCare(s, 'buy', item.price, item.name);
+  return { ok: true, text: `PLACED THE ${item.name}.` };
+};

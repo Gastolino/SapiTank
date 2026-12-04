@@ -23,15 +23,19 @@ import {
   logDev,
   nameFish,
   nightness,
+  placeStored,
   recordGame,
   recordTap,
+  removeDecor,
+  removePlant,
   trimPlant,
   vacuumGravel,
   waterChange,
   wipeGlass,
 } from './world/world';
 import { TankScene } from './tank/scene';
-import { fromX, makeGeom, toX } from './tank/geom';
+import { floorAt, fromX, fromXAt, makeGeom, scaleAt, toX, toXAt } from './tank/geom';
+import { openingNeed, rockShape, wishShape } from './tank/shapes';
 import type { TankGeom } from './tank/geom';
 import { Creature } from './creature/creature';
 import type { PointerView } from './creature/brain';
@@ -41,6 +45,25 @@ import { Sheet } from './ui/sheet';
 import { FLAG_TAGS, FlagStore, describeBehaviour, takeSnapshot } from './dev/flags';
 import { buildReport, reportToShortText, reportToText } from './dev/report';
 import { Forecast } from './dev/forecast';
+import { MindLink } from './mind/link';
+import type { ClaudeRuntime } from './mind/link';
+import { stubSample } from './mind/stub';
+import type { WishAsk } from './mind/wish';
+import {
+  WISH_LIMIT,
+  answerAgain,
+  buyWish,
+  forgetWish,
+  knownAnswer,
+  recordNoJudgement,
+  recordWish,
+  touchWish,
+  wishFacts,
+  wishesClosedReason,
+  wishesOpen,
+} from './world/wishes';
+import type { WishResult } from './world/wishes';
+import type { WishKind } from './world/types';
 import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
 import { GAMES } from './games/registry';
@@ -117,6 +140,19 @@ let quickFlag = storage.getItem(QUICK_FLAG_KEY) !== 'off';
 const REPORT_WINDOW_S = 600;
 
 const forecast = new Forecast();
+const mindParam = new URLSearchParams(location.search).get('mind');
+/**
+ * Who judges wishes: Claude in the artifact viewer; on a developer's own
+ * computer (or with ?mind=stub) a stand-in; ?mind=none shows asking switched off.
+ */
+const mind = new MindLink(
+  mindParam === 'none' ? undefined : (window as unknown as { claude?: ClaudeRuntime }).claude,
+  mindParam !== 'none' && (import.meta.env.DEV || mindParam === 'stub') ? stubSample : null,
+);
+/** The question out to the mind, if any: what was offered, from which page, to which fish in which tank. */
+let pendingAsk: { world: WorldState; bornAt: number; words: string; page: WishKind | null } | null = null;
+/** Whether the fish is drawn behind the front layer, changed only where it overlaps nothing there. */
+let drawAtBack = false;
 /** How long the tester has watched the tank with nothing open over it, in real seconds. */
 const watching = { total: 0, longest: 0, current: 0, lastBreak: null as string | null };
 /** Real seconds spent at each time speed this session, and frame pacing over the last minute. */
@@ -224,6 +260,118 @@ function flagMoment(): void {
   });
 }
 
+/** What the mind may know when asked for a wish: what anyone watching could tell, in words. */
+function wishAsk(words: string, page: WishKind | null): WishAsk {
+  return {
+    words,
+    page,
+    fish: wishFacts(world),
+    owned: world.wishes.map((w) => w.name),
+    wanted: world.want?.kind ?? null,
+  };
+}
+
+const WANT_WORDS: Record<WishKind, string> = { food: 'something to eat', decor: 'a place to hide in', game: 'something to play with', thing: 'something new' };
+const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a home', game: 'a toy', thing: 'something new to look at' };
+
+/**
+ * The owner offers the fish something. The sheet closes as soon as the owner
+ * offers; the fish shows its answer with its body when the mind has judged.
+ * When the fish has been showing that it wants something, the sheet says so,
+ * and an empty offer offers that kind of thing.
+ */
+function askWish(page: WishKind | null): void {
+  if (sheet.isOpen) return;
+  const name = world.fish?.name ? world.fish.name.toUpperCase() : 'YOUR FISH';
+  if (!wishesOpen(world)) return hud.toast(wishesClosedReason(world), 6);
+  if (mind.gate === 'off') return hud.toast('ASKING IS OFF IN THIS VIEW.', 5);
+  if (pendingAsk) return hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
+  if (world.wishes.length >= WISH_LIMIT) return hud.toast('THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.', 6);
+  const want = world.want && (page === null || page === world.want.kind) ? world.want.kind : null;
+  const fishName = world.fish?.name || 'your fish';
+  const example: Record<WishKind, string> = { food: 'a hot dog', decor: 'a pirate skull to live in', game: 'a ball', thing: 'a television' };
+  sheet.open({
+    title: want ? `${fishName} seems to want ${WANT_WORDS[want]}` : `Ask ${fishName} if it would like something`,
+    input: { placeholder: want ? `For example: ${example[want]}, or leave it empty` : `For example: ${example[page ?? 'thing']}` },
+    primary: {
+      label: 'Offer',
+      onClick: (value, sh) => {
+        const words = value.trim() || (want ? WANT_OFFER[want] : '');
+        if (words.length < 2) {
+          sh.hint('Type what you would like to offer.');
+          return;
+        }
+        sh.close();
+        void offerWish(words, page ?? want);
+      },
+    },
+    secondary: { label: 'Cancel', onClick: (sh) => sh.close() },
+    hint: `${fishName} cannot talk. If it wants the thing, it will show you.`,
+  });
+}
+
+/** The fish's body answers what the world decided. */
+function showAnswer(res: WishResult): void {
+  const a = res.answer === 'yes' ? 'yes' : res.answer === 'no' ? 'no' : res.answer === 'unclear' ? 'unclear' : null;
+  if (a) creature.reactToWish(a, world, geom, scene);
+}
+
+/**
+ * Puts an offer to the mind and records the fish's answer. An offer the fish
+ * answered lately, or a thing it has, is answered again without a question.
+ * The answer lands only in the tank, and with the fish, it was asked about,
+ * and only if nobody stopped the question meanwhile.
+ */
+async function offerWish(words: string, page: WishKind | null): Promise<void> {
+  const fish = world.fish;
+  if (!fish?.alive || !wishesOpen(world) || pendingAsk) return;
+  const known = knownAnswer(world, words);
+  if (known) {
+    showAnswer(answerAgain(world, words, known, mind.source));
+    return;
+  }
+  const token = { world, bornAt: fish.bornAt, words, page };
+  pendingAsk = token;
+  if (creature.body) creature.brain.onAsked();
+  const reply = await mind.ask(wishAsk(words, page), Date.now());
+  if (pendingAsk !== token) return;
+  pendingAsk = null;
+  const now = world.fish;
+  if (world !== token.world || !now?.alive || now.bornAt !== token.bornAt || !wishesOpen(world)) return;
+  const name = now.name ? now.name.toUpperCase() : 'YOUR FISH';
+  switch (reply.kind) {
+    case 'judged':
+      showAnswer(recordWish(world, words, reply.raw, mind.source));
+      return;
+    case 'declined':
+    case 'unclear':
+      showAnswer(recordNoJudgement(world, words, mind.source, reply.kind === 'declined'));
+      return;
+    case 'off':
+      hud.toast('ASKING IS OFF IN THIS VIEW.', 6);
+      return;
+    case 'busy':
+      hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
+      return;
+    case 'resting':
+      hud.toast(reply.usage ? 'CLAUDE CAN ANSWER AGAIN WHEN YOUR USAGE LIMIT RESETS.' : `${name} HAS HAD ENOUGH QUESTIONS FOR NOW. ASK AGAIN IN A MINUTE.`, 6);
+      return;
+    case 'cancelled':
+      return;
+    case 'failed':
+      hud.toast(reply.code === 'session_expired' ? 'SIGN IN TO CLAUDE AGAIN TO ASK.' : 'THE QUESTION GOT LOST ON THE WAY. ASK AGAIN.', 6);
+      return;
+  }
+}
+
+/** Stops the question out to the mind; nothing it answers is kept. */
+function cancelAsk(note?: string): void {
+  if (!pendingAsk) return;
+  pendingAsk = null;
+  mind.cancel();
+  if (note) hud.toast(note);
+}
+
 /** Clearing flags loses the tester's notes, so it asks first. */
 function confirmClearFlags(): void {
   if (sheet.isOpen || !flags.list.length) return;
@@ -321,6 +469,7 @@ function noticeLines(s: WorldState): string[] {
 }
 
 if (storageMode === 'memory') hud.toast('THIS PAGE CANNOT SAVE: THE TANK RESTARTS WHEN IT CLOSES. EXPORT THE REPORT FIRST.', 10);
+if (loaded.unreadable) hud.toast('THE SAVED TANK COULD NOT BE READ, SO A NEW ONE BEGAN. THE OLD SAVE IS KEPT ASIDE.', 10);
 if (loaded.fresh) {
   hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
   hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
@@ -453,6 +602,34 @@ const pointerView = (): PointerView | null =>
       }
     : null;
 
+/** The rock, cave, wished thing or plant under a tap, front layer first. */
+function thingAt(x: number, y: number): { kind: 'plant' | 'decor'; id: number } | null {
+  for (const layer of [0, 1]) {
+    for (const d of world.decor) {
+      if ((d.z > 0.5 ? 1 : 0) !== layer) continue;
+      let box: { x0: number; x1: number; y0: number; y1: number };
+      if (d.kind === 'wish') {
+        const item = world.wishes.find((w) => w.id === d.wishId);
+        if (!item) continue;
+        const sh = wishShape(geom, d, item, openingNeed(world.fish));
+        box = { x0: sh.x0, x1: sh.x0 + sh.w * sh.px, y0: sh.y0, y1: sh.y0 + sh.h * sh.px };
+      } else {
+        const sh = rockShape(geom, d);
+        box = { x0: sh.cx - sh.W / 2, x1: sh.cx + sh.W / 2, y0: sh.base - sh.H * 1.15, y1: sh.base + 2 };
+      }
+      if (x >= box.x0 - 2 && x <= box.x1 + 2 && y >= box.y0 - 2 && y <= box.y1 + 2) return { kind: 'decor', id: d.id };
+    }
+    for (const p of world.plants) {
+      const k = p.z > 0.5 ? 1 : 0;
+      if (k !== layer) continue;
+      const floor = floorAt(geom, k);
+      const tall = (p.species === 'carpet' ? 7 : p.growth * (p.species === 'stem' ? 0.72 : 0.5) * (geom.gravelY - geom.surfaceY)) * scaleAt(k);
+      if (Math.abs(toXAt(geom, p.fx, k) - x) < 6 && y >= floor - tall - 2 && y <= floor + 3) return { kind: 'plant', id: p.id };
+    }
+  }
+  return null;
+}
+
 function tankTap(x: number, y: number): void {
   if (game) {
     game.tap(x, y);
@@ -460,16 +637,43 @@ function tankTap(x: number, y: number): void {
   }
   if (hud.feedMode) {
     if (!world.fish?.alive) hud.toast(world.egg ? 'THE EGG DOES NOT EAT. THE FOOD WILL ROT.' : 'THERE IS NO FISH TO FEED.');
-    const msg = dropFood(world, fromX(geom, x));
+    if (hud.feedLook !== null) touchWish(world, hud.feedLook);
+    const msg = dropFood(world, fromX(geom, x), hud.feedLook ?? undefined);
     scene.ripple(x);
     hud.feedModeUntil = hudTime() + 8;
     if (msg) hud.toast(msg);
     return;
   }
-  if (hud.placing) {
-    const res = buy(world, hud.placing, fromX(geom, x));
+  if (hud.placing || hud.placingStored !== null) {
+    // On the front gravel it goes in the front layer; on the floor behind it, or higher, at the back.
+    // A stored thing hangs on the back glass again, at the height tapped.
+    const stored = hud.placingStored !== null ? world.stored[hud.placingStored] : undefined;
+    const hung = stored?.kind === 'wish' && world.wishes.find((w) => w.id === stored.wishId)?.kind === 'thing';
+    const z = hung || y < geom.gravelY - 1 ? 1 : 0;
+    const top = floorAt(geom, 1);
+    const lift = hung ? clamp01((top - y) / Math.max(1, top - geom.surfaceY)) : undefined;
+    const fx = fromXAt(geom, x, z);
+    const res = hud.placingStored !== null ? placeStored(world, hud.placingStored, fx, z, lift) : buy(world, hud.placing!, fx, z);
     hud.toast(res.text);
     hud.placing = null;
+    hud.placingStored = null;
+    return;
+  }
+  if (hud.placingWish !== null) {
+    const item = world.wishes.find((w) => w.id === hud.placingWish);
+    const thing = item?.kind === 'thing';
+    // A thing hangs on the back glass at the height tapped; a decoration stands on the floor of the layer tapped.
+    const z = thing || y < geom.gravelY - 1 ? 1 : 0;
+    const top = floorAt(geom, 1);
+    const lift = thing ? clamp01((top - y) / Math.max(1, top - geom.surfaceY)) : 0;
+    const res = buyWish(world, hud.placingWish, fromXAt(geom, x, z), z, lift);
+    hud.toast(res.text);
+    hud.placingWish = null;
+    return;
+  }
+  if (hud.arranging) {
+    const hit = thingAt(x, y);
+    hud.toast(!hit ? 'TAP RIGHT ON A ROCK, THE CAVE OR A PLANT.' : hit.kind === 'plant' ? removePlant(world, hit.id) : removeDecor(world, hit.id));
     return;
   }
   if (hud.trimMode) {
@@ -512,7 +716,19 @@ function handleCommand(c: HudCommand): void {
       if (!info?.available || !world.fish?.alive) return;
       hud.clearModes();
       hud.panel = 'none';
-      game = info.create(geom, world.fish.traits.playfulness);
+      const skin = c.skin !== undefined ? world.wishes.find((w) => w.id === c.skin)?.sprite ?? null : null;
+      game = info.create(geom, world.fish.traits.playfulness, skin);
+      return;
+    }
+    case 'ask-wish':
+      askWish(c.page);
+      return;
+    case 'stop-asking':
+      cancelAsk('YOU STOPPED ASKING.');
+      return;
+    case 'forget-wish': {
+      const res = forgetWish(world, c.id);
+      hud.toast(res.text);
       return;
     }
     case 'buy': {
@@ -557,6 +773,11 @@ function devAction(action: string): void {
       world.debug.enrichmentOverride = world.debug.enrichmentOverride === null ? 0.8 : null;
       logDev(world, world.debug.enrichmentOverride !== null ? 'FULL ENRICHMENT ON' : 'FULL ENRICHMENT OFF');
       break;
+    case 'wishes-early':
+      world.debug.wishesEarly = !world.debug.wishesEarly;
+      logDev(world, world.debug.wishesEarly ? 'WISHES EARLY ON' : 'WISHES EARLY OFF');
+      hud.toast(world.debug.wishesEarly ? 'THE OWNER CAN ASK THE FISH FOR THINGS NOW, BEFORE ITS MIND WAKES.' : 'WISHES WAIT FOR THE FISH\'S MIND AGAIN.');
+      break;
     case 'dirty':
       world.water.ammonia += 0.6;
       world.water.nitrate += 40;
@@ -565,6 +786,7 @@ function devAction(action: string): void {
       logDev(world, 'FOUL THE WATER');
       break;
     case 'reset':
+      cancelAsk();
       wipe(storage);
       world = createWorld(freshSeed(), Date.now(), -new Date().getTimezoneOffset());
       creature = new Creature();
@@ -708,6 +930,8 @@ const frame = (now: number): void => {
     hud.toast(e.text);
   }
 
+  // A question out about a fish that has died, or a tank that was replaced, is dropped.
+  if (pendingAsk && (pendingAsk.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingAsk.bornAt)) cancelAsk();
   creature.sync(world, geom, scene);
   if (pendingArrival !== null && creature.body && world.fish?.alive) {
     creature.brain.onOwnerArrive(pendingArrival, world.fish.bond);
@@ -724,9 +948,17 @@ const frame = (now: number): void => {
   if (game) for (const id of out.pops) game.fishPop(id);
   scene.update(dt, world, geom);
 
-  scene.drawBack(tankRaster, world, geom);
-  creature.draw(tankRaster, world, pv ? { x: pv.x, y: pv.y } : null);
-  scene.drawFront(tankRaster, world, geom);
+  // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
+  // It changes slot only clear of front-layer things, so it never jumps in front of a rock in plain view.
+  const pointAt = pv ? { x: pv.x, y: pv.y } : null;
+  const wantBack = creature.depth >= 0.5;
+  if (wantBack !== drawAtBack && (creature.depth < 0.15 || creature.depth > 0.85 || !creature.overlapsFront(world, geom, scene))) drawAtBack = wantBack;
+  const atBack = drawAtBack;
+  scene.drawBackLayer(tankRaster, world, geom);
+  if (atBack) creature.draw(tankRaster, world, pointAt);
+  scene.drawFrontLayer(tankRaster, world, geom);
+  if (!atBack) creature.draw(tankRaster, world, pointAt);
+  scene.drawForeground(tankRaster, world, geom);
   if (game) game.draw(tankRaster, geom);
 
   const murk = clamp01(dirtOf(world) * 1.4 - 0.2);
@@ -751,6 +983,18 @@ const frame = (now: number): void => {
       report: makeReport,
       flagCount: flags.list.length,
       quickFlag,
+      mind: {
+        label: mind.label,
+        canAsk: wishesOpen(world) && mind.gate !== 'off',
+        why: !wishesOpen(world)
+          ? storageMode === 'memory' && world.fish?.alive
+            ? `THIS PAGE CANNOT SAVE, SO ${world.fish.name ? world.fish.name.toUpperCase() : 'THE FISH'} CANNOT GROW A MIND HERE. DEV > WISHES BEFORE THE MIND WAKES LETS YOU TRY IT.`
+            : wishesClosedReason(world)
+          : 'ASKING IS OFF IN THIS VIEW.',
+        pending: pendingAsk ? { page: pendingAsk.page } : null,
+        want: wishesOpen(world) ? world.want?.kind ?? null : null,
+        full: world.wishes.length >= WISH_LIMIT,
+      },
     },
     dt,
   );
@@ -803,6 +1047,44 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     openReport: (section?: number, page?: number) => hud.openReport(section, page),
     get telemetry() {
       return creature.telemetry;
+    },
+    get creature() {
+      return creature;
+    },
+    hudArrange: () => {
+      hud.clearModes();
+      hud.arranging = true;
+    },
+    hudPlaceStored: (i: number) => {
+      hud.clearModes();
+      hud.placingStored = i;
+    },
+    hudPlaceWish: (id: number) => {
+      hud.clearModes();
+      hud.placingWish = id;
+    },
+    hud: {
+      toggleFor: (panel: string) => {
+        hud.clearModes();
+        hud.panel = panel as typeof hud.panel;
+      },
+      pageTo: (n: number) => hud.setPage(n),
+      /** The centre of a labelled control, in CSS pixels, from the last frame drawn. */
+      hitAt: (label: string) => {
+        const h = hud.hitAt(label);
+        const dpr = window.devicePixelRatio || 1;
+        return h ? { x: (h.x * uiScale) / dpr, y: (h.y * uiScale) / dpr } : null;
+      },
+      get labels() {
+        return hud.labels();
+      },
+    },
+    get mind() {
+      return { gate: mind.gate, source: mind.source, pending: mind.pending, asking: pendingAsk ? { ...pendingAsk, world: undefined } : null };
+    },
+    offer: (words: string, page: WishKind | null = null) => offerWish(words, page),
+    get geom() {
+      return geom;
     },
     get forecast() {
       return forecast;

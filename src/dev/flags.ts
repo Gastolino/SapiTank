@@ -21,6 +21,12 @@ export interface FlagSnapshot {
   fy: number;
   /** Speed in body lengths per second. */
   speedBl: number;
+  /** Depth: 0 the front layer, 1 the back layer, above 1 inside a hole; and where it is in a visit to a hole. */
+  depth?: number;
+  den?: string;
+  /** Whether the fish was mid-turn through the depth, and how side-on it was drawn. */
+  turning?: boolean;
+  face?: number;
   stage: string | null;
   lengthPx: number | null;
   growth: number | null;
@@ -107,6 +113,8 @@ export const takeSnapshot = (
     fx: body ? r2((body.x - water.left) / Math.max(1, water.w)) : 0,
     fy: body ? r2((body.y - water.top) / Math.max(1, water.h)) : 0,
     speedBl: body ? r2(body.speed / Math.max(1, body.length)) : 0,
+    ...(body ? { depth: r2(body.z), turning: body.flipping, face: body.face } : {}),
+    ...(brain?.den ? { den: brain.den.phase } : {}),
     stage: fish ? fish.stage : null,
     lengthPx: fish ? Math.round(lengthFor(fish.growth)) : null,
     growth: fish ? r2(fish.growth) : null,
