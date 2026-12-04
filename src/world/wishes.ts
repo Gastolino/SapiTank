@@ -209,6 +209,7 @@ export const cleanName = (raw: unknown): string | null => {
 };
 
 const FRAMING = [
+  /^(?:please|pls|plz)\s+/,
   /^(?:would|do|does|will|can|could|might|shall)\s+\S+\s+(?:like|want|fancy|love|enjoy|care\s+for)\s+(?:to\s+(?:have|get|try|eat|own|play\s+with)\s+)?/,
   /^(?:how|what)\s+about\s+/,
   /^(?:here\s+is|heres|i\s+(?:have|got|brought|made)(?:\s+you)?)\s+/,
@@ -265,13 +266,16 @@ export const offerName = (offer: string): string | null => {
   return VAGUE.has(words[0]) || ARTICLE.has(words[0]) || words.every(isCount) ? null : name;
 };
 
-/** A word as words are compared, never shown: singular and plural alike, so COOKIES is COOKIE, BERRIES is BERRY and BOXES is BOX. */
+/**
+ * A word as words are compared, never shown: a plural as its singular, so
+ * COOKIES is COOKIE, BERRIES is BERRY, BOXES is BOX and HOUSES is HOUSE. It
+ * never takes off more than a plural ending, so KITE and KIT stay apart; a
+ * plural it misses costs one question, and Claude's base word settles it.
+ */
 const stem = (w: string): string => {
   let t = w;
-  if (isPlural(t)) t = t.slice(0, -1);
-  if (t.length > 2 && t.endsWith('E')) t = t.slice(0, -1);
-  if (t.length > 2 && t.endsWith('Y')) t = `${t.slice(0, -1)}I`;
-  return t;
+  if (isPlural(t)) t = /(?:X|SS|SH|CH)ES$/.test(t) ? t.slice(0, -2) : t.slice(0, -1);
+  return t.length > 3 && t.endsWith('IE') ? `${t.slice(0, -2)}Y` : t;
 };
 
 /** A name as names are compared, never shown: nothing in front of the thing, and each word singular. */

@@ -328,17 +328,29 @@ describe('the fish decides, with numbers that stay on the page', () => {
     expect(j.ok && j.j.ident).toBe('8 BALL');
   });
 
-  it('treats a plural as its singular when comparing: COOKIES, BERRIES, BOXES, GLASSES', () => {
+  it('treats a plural as its singular when comparing, and takes off nothing more: COOKIES, BERRIES, BOXES, but KITE and KIT', () => {
     for (const [a, b] of [
       ['a cookie', 'cookies'],
       ['a berry', 'some berries'],
       ['a box', 'two boxes'],
       ['a glass', 'glasses'],
       ['a horse', 'horses'],
+      ['a house', 'houses'],
       ['a toy', 'toys'],
+      ['a dish', 'dishes'],
+      ['a peach', 'peaches'],
     ])
       expect(offerKey(b)).toBe(offerKey(a));
-    expect(offerKey('a glass')).not.toBe(offerKey('a gla'));
+    // Only a plural ending comes off, so words that differ by more stay apart.
+    for (const [a, b] of [
+      ['a kite', 'a kit'],
+      ['a cape', 'a cap'],
+      ['a pine', 'a pin'],
+      ['a cube', 'a cub'],
+      ['a glass', 'a gla'],
+    ])
+      expect(offerKey(b)).not.toBe(offerKey(a));
+    expect(offerKey('please a hot dog')).toBe(offerKey('a hot dog'));
   });
 
   it('gives words the font cannot draw a key of their own, so a no to one is not a no to all of them', () => {
