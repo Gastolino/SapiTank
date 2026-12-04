@@ -173,6 +173,19 @@ describe('a turn at the side glass', () => {
     throw new Error('the fish did not turn');
   };
 
+  it('begins a turn on a frame that lasted no time, as the first frame of a page can, and goes on', () => {
+    const g = makeGeom(225, 160, 22, 7);
+    const L = lengthFor(9);
+    const b: Bounds = { left: leftAt(g, 0) + 4, right: rightAt(g, 0) - 4, top: g.surfaceY + 4, bottom: floorAt(g, 0) - 4, glassLeft: leftAt(g, 0) + 1, glassRight: rightAt(g, 0) - 1 };
+    const body = new FishBody(b.right - 2, (b.top + b.bottom) / 2, L, 0, 7);
+    const cmd: MoveCommand = { tx: body.x - 80, ty: body.y, speed: body.cruise, arrive: 12, urgency: 0.1, steep: false, wander: 0, free: true, depth: 0 };
+    const t0 = Date.now();
+    body.update(0, cmd, b, 0);
+    for (let f = 1; f < 120; f++) body.update(1 / 60, cmd, b, f / 60);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(body.facing).toBeLessThan(0);
+  });
+
   it('puts a big fish just inside the glass it turned at, so it can swim as far as it can before it reaches the other glass', () => {
     const inside: number[] = [];
     for (const speed of [0, 0.6, 1.2])

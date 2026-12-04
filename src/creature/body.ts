@@ -316,8 +316,10 @@ export class FishBody {
    */
   private jointsWhenEndOn(b: Bounds): Pt[] {
     const j = this.joints.map((p) => ({ x: p.x, y: p.y }));
-    const dt = this.lastDt;
-    const frames = Math.round(((this.flipFast ? 1 : 2) * this.meanStep) / dt);
+    // In steps of at least a frame at 120 per second, and never more than four seconds of them: the
+    // first frame of a page can last no time at all, and a forecast in steps of nothing never ends.
+    const dt = Math.max(this.lastDt, 1 / 120);
+    const frames = Math.min(480, Math.round(((this.flipFast ? 1 : 2) * this.meanStep) / dt));
     let x = this.x;
     let y = this.y;
     let v = this.speed;
@@ -569,9 +571,10 @@ export class FishBody {
     const most = this.cruise * dt;
     this.x += Math.cos(this.heading) * this.speed * dt + clamp((cmd.tx - this.x) * k, -most, most);
     this.y += Math.sin(this.heading) * this.speed * dt + clamp((cmd.ty - this.y) * k, -most, most) - this.buoyancy * dt;
-    const dip = cmd.dip ?? 0;
-    const d = dip - this.dipped;
-    this.dipped = dip;
+    // A dip goes no lower than the floor lets the snout, so the fish keeps its shape near the gravel.
+    let d = (cmd.dip ?? 0) - this.dipped;
+    if (d > 0) d = Math.min(d, Math.max(0, b.bottom - this.y));
+    this.dipped += d;
     this.y += d;
     for (const j of this.joints) j.y += d;
     this.contain(b);

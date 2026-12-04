@@ -325,8 +325,9 @@ export class Brain {
       return;
     }
     const busy = this.current === 'startle' || this.current === 'play' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
-    // Only on its way to its hole is a fish free to come and show a yes; once it turns in, it stays.
-    const inDen = !!this.den && !(a.kind === 'yes' && this.den.phase === 'approach');
+    // Only on its way to its hole is a fish free to come and show a yes; once it turns in, it stays. One
+    // going there to rest keeps going, and glints the yes from inside, so a tired fish still gets its rest.
+    const inDen = !!this.den && !(a.kind === 'yes' && this.den.phase === 'approach' && this.current !== 'rest');
     // Frightened is as think() has it: above 0.2 the fish keeps to the back, where it could not show a yes.
     if (this.fear > 0.2 || inDen || busy) {
       // Deep in its hole, where a glint shows, a yes glints its eyes, twice. Turning in or going in, it
