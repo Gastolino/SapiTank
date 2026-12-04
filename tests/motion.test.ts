@@ -183,14 +183,20 @@ describe('a turn at the side glass', () => {
       }
       return f;
     };
-    const coiled = new FishBody(128, 80, 60, 0, 7);
-    for (let i = 1; i < JOINTS; i++) {
-      const a = Math.PI + 0.25 * i;
-      coiled.joints[i] = { x: coiled.joints[i - 1].x + Math.cos(a) * coiled.segLen, y: coiled.joints[i - 1].y + Math.sin(a) * coiled.segLen };
+    const still: MoveCommand = { tx: 0, ty: 0, speed: 0, arrive: 12, urgency: 0, steep: false, wander: 0, free: false, depth: 0 };
+    // Come to a halt coiled, it straightens about its middle: a small fish within a few seconds, a big one more slowly.
+    for (const [length, seconds] of [
+      [15, 2.5],
+      [60, 6],
+    ]) {
+      const coiled = new FishBody(128, 80, length, 0, 7);
+      for (let i = 1; i < JOINTS; i++) {
+        const a = Math.PI + 0.25 * i;
+        coiled.joints[i] = { x: coiled.joints[i - 1].x + Math.cos(a) * coiled.segLen, y: coiled.joints[i - 1].y + Math.sin(a) * coiled.segLen };
+      }
+      for (let f = 0; f < seconds * 60; f++) coiled.update(1 / 60, { ...still, tx: coiled.x, ty: coiled.y }, b, f / 60);
+      expect(fold(coiled)).toBeLessThan(0.3);
     }
-    const still: MoveCommand = { tx: coiled.x, ty: coiled.y, speed: 0, arrive: 12, urgency: 0, steep: false, wander: 0, free: false, depth: 0 };
-    for (let f = 0; f < 120; f++) coiled.update(1 / 60, still, b, f / 60);
-    expect(fold(coiled)).toBeLessThan(0.3);
     // Pushed back along its own length, a gently bent body goes back whole instead of folding.
     const backed = new FishBody(200, 80, 60, 0, 7);
     for (let i = 1; i < JOINTS; i++) {

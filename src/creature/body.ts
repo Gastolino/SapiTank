@@ -138,6 +138,11 @@ export class FishBody {
   private flipFast = false;
   private flipBurst = 0;
   private flipCooldown = 0;
+  /** Where the middle of the body was, and when, as the last turn through the depth ended. */
+  private turnedFrom: { x: number; y: number; t: number } | null = null;
+  /** Nosing into a crevice or the gravel this frame, tilted on purpose. */
+  private nosing = false;
+  private lastTime = 0;
   /** Whether the body is finning backwards. */
   backing = false;
   private lastBounds: Bounds | null = null;
@@ -192,6 +197,7 @@ export class FishBody {
 
   update(dt: number, cmd: MoveCommand, b: Bounds, time: number): void {
     const prevHeading = this.heading;
+    this.lastTime = time;
     this.lastBounds = b;
     this.lastDt = dt;
     if (!this.flipping) this.flipCooldown = Math.max(0, this.flipCooldown - dt);
@@ -251,6 +257,7 @@ export class FishBody {
     } else if (this.flipping && this.faceStep === 0 && this.faceGoal === 0) {
       this.flipping = false;
       this.flipCooldown = 1 + this.length * 0.004;
+      this.turnedFrom = { ...this.middle(), t: this.lastTime };
       if (this.flipFast) {
         // The escape: a hard burst straight away.
         this.burst = 0.35;
@@ -283,6 +290,30 @@ export class FishBody {
       this.mirror();
       this.faceGoal = 0;
     } else this.faceGoal = HEAD_ON;
+  }
+
+  /** The middle of the body: the mean of its joints. */
+  private middle(): { x: number; y: number } {
+    let x = 0;
+    let y = 0;
+    for (const j of this.joints) {
+      x += j.x;
+      y += j.y;
+    }
+    return { x: x / JOINTS, y: y / JOINTS };
+  }
+
+  /**
+   * Whether the fish may turn round again. Once turned, a fish keeps its new way until it has
+   * gone most of a body length, or a few seconds have passed, or the glass ahead stops it; only a
+   * fright turns it sooner. So it never turns back and forth on the spot.
+   */
+  private mayTurnAgain(b: Bounds, time: number, urgent: boolean): boolean {
+    const from = this.turnedFrom;
+    if (urgent || !from) return true;
+    const m = this.middle();
+    const room = this.facing > 0 ? b.right - this.x : this.x - b.left;
+    return Math.hypot(m.x - from.x, m.y - from.y) >= 0.75 * this.length || time - from.t > 5 || room < 0.25 * this.length;
   }
 
   /** Keeps the heading within `limit` of level, on the side the fish faces, so it never passes the vertical. */
@@ -405,13 +436,22 @@ export class FishBody {
     const dy = cmd.ty - this.y;
     const dist = Math.hypot(dx, dy);
     this.backing = !!cmd.back;
+    this.nosing = !!cmd.pin;
     this.faceGoalHeld =
       cmd.face === undefined ? null : FACE_STEPS.reduce((best, v, i) => (Math.abs(v - cmd.face!) < Math.abs(FACE_STEPS[best] - cmd.face!) ? i : best), 0);
     // A dip that ends with the hold leaves the fish where it is.
     if (!cmd.hold) this.dipped = 0;
     if (cmd.pin) {
-      // Nosing into a crevice: the snout settles onto the spot and the body hangs behind it.
+      // Nosing into a crevice or the gravel: the whole fish tilts about its middle to point at the
+      // spot, tail up, as a fish feeding on the bottom does, and its snout settles onto it.
       this.speed *= Math.exp(-dt * 6);
+      const mid = this.joints[MID_PIVOT];
+      const aim = Math.atan2(cmd.ty - mid.y, cmd.tx - mid.x);
+      const facing = this.facing;
+      const pitch = clamp(Math.atan2(Math.sin(aim), Math.cos(aim) * facing), -1.1, 1.1);
+      const before = this.heading;
+      this.heading += clamp(angleDiff(facing > 0 ? pitch : Math.PI - pitch, this.heading), -1.2 * dt, 1.2 * dt);
+      this.rotateAbout(MID_PIVOT, angleDiff(this.heading, before));
       const k = 1 - Math.exp(-dt * 4);
       this.x += (cmd.tx - this.x) * k;
       this.y += (cmd.ty - this.y) * k;
@@ -436,32 +476,30 @@ export class FishBody {
     // A target behind the snout (more behind it than above or below it) is reached by
     // turning through the depth; the heading below cannot pass the vertical.
     const behind = (this.x - cmd.tx) * facing;
-    // Just past a spot, a fish fins back to it rather than turning round.
-    if (!cmd.free && !cmd.back && behind > 0 && behind > 0.5 * Math.abs(dy) && dist < near + 0.4 * this.length) {
+    // Just past a spot, a fish fins back to it rather than turning round. One already at its spot
+    // hovers there: a spot a hair behind the snout is no reason to back and fill, back and fill.
+    if (!cmd.free && !cmd.back && behind > Math.max(2, 0.1 * this.length) && behind > 0.5 * Math.abs(dy) && dist > 0.5 * near && dist < near + 0.4 * this.length) {
       this.backing = true;
       this.burst = 0;
       const want = Math.min(cmd.speed * 0.3 + 1, 0.8 * dist);
       this.speed += (want - this.speed) * (1 - Math.exp(-dt * 3));
       const level = facing > 0 ? 0 : Math.PI;
+      const before = this.heading;
       this.heading += clamp(angleDiff(level, this.heading), -1.5 * dt, 1.5 * dt);
       this.clampPitch(1.2);
+      this.rotateAbout(MID_PIVOT, angleDiff(this.heading, before));
       this.x -= Math.cos(this.heading) * this.speed * dt;
       this.y += clamp(dy, -0.6 * this.speed * dt - 0.2, 0.6 * this.speed * dt + 0.2) - this.buoyancy * dt;
       this.contain(b);
       return;
     }
-    if (
-      !cmd.back &&
-      cmd.face === undefined &&
-      !hovering &&
-      this.flipCooldown <= 0 &&
-      dist > near &&
-      behind > Math.max(3, this.length * 0.12) &&
-      behind > 0.5 * Math.abs(dy)
-    ) {
+    const wantsRound = !cmd.back && cmd.face === undefined && !hovering && dist > near && behind > Math.max(3, this.length * 0.12) && behind > 0.5 * Math.abs(dy);
+    if (wantsRound && this.flipCooldown <= 0 && this.mayTurnAgain(b, time, cmd.urgency >= 0.7)) {
       this.startFlip(cmd);
       return;
     }
+    // Just turned and not yet free to turn again, it carries on its way for now and comes round later.
+    if (wantsRound) dx = this.facing * Math.max(Math.abs(dx), this.length);
     if (!cmd.steep && Math.abs(dx) < Math.abs(dy) * 0.6 && dist > 6) {
       // Fish rarely swim straight up or down; it rises or sinks on a slant.
       dx = facing * Math.abs(dy) * 0.8;
@@ -494,8 +532,14 @@ export class FishBody {
     const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
     const maxTurn = 2.4 / (1 + this.length / 45) + (1.3 * slow) / (1 + this.length / 30);
     const maxTurnSlow = 2.4 / (1 + this.length / 45) + 1.3 / (1 + this.length / 30);
-    this.heading += clamp(angleDiff(desired, this.heading), -maxTurn * dt, maxTurn * dt);
+    // Like the snake, the head turns only as it goes, along a curve no tighter than about a third of
+    // its length across; a head that cannot swing round where it is cannot coil the body behind it.
+    const turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    const before = this.heading;
+    this.heading += clamp(angleDiff(desired, this.heading), -turnNow * dt, turnNow * dt);
     this.heading = fromPitch(pitchOf(this.heading));
+    // Come to a halt, it turns as one, about its middle, so its head never bends against its body.
+    this.rotateAbout(MID_PIVOT, angleDiff(this.heading, before) * clamp(1 - this.speed / (0.25 * Math.max(1, this.cruise)), 0, 1));
 
     let want = cmd.speed * clamp(dist / Math.max(1, cmd.arrive), 0, 1);
     if (cmd.stop) want = Math.min(want, 0.7 * dist);
@@ -637,31 +681,88 @@ export class FishBody {
     const uy = j[1].y - j[0].y;
     const len = Math.hypot(ux, uy);
     if (len > 1e-6) {
-      const into = ((this.x - j[0].x) * ux + (this.y - j[0].y) * uy) / len;
-      if (into > 0) {
-        const sx = (ux / len) * into;
-        const sy = (uy / len) * into;
+      const sx = this.x - j[0].x;
+      const sy = this.y - j[0].y;
+      if (sx * ux + sy * uy > 0)
         for (const p of j) {
           p.x += sx;
           p.y += sy;
         }
-      }
     }
     // Holding still turned toward you, it keeps its shape: the fish is drawn about its middle
     // then, and a spine still straightening behind the snout would carry the middle up or down.
     const keep = this.holding && this.face < 1;
     layChain(this.joints, this.x, this.y, this.heading, this.segLen, keep ? 0 : this.relaxOver(dt, this.speed));
     if (keep || this.limp || this.flipping) return;
-    // A slow fish, and one folded back past a right angle, straightens from its snout like a spring,
-    // so it never rests curled on itself; a fish swimming along keeps the curve its path gives it.
-    const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
+    // Swimming, the body follows the path its head takes, like the snake in the old game. Come to a
+    // halt, it straightens itself about its middle, a small fish briskly and a big one slowly, so it
+    // never rests coiled; a body folded back past a right angle straightens even while it moves.
+    const halted = clamp(1 - this.speed / (0.25 * Math.max(1, this.cruise)), 0, 1);
     let fold = 0;
     for (let i = 1; i < JOINTS; i++) {
       const a = Math.atan2(j[i - 1].y - j[i].y, j[i - 1].x - j[i].x);
       fold = Math.max(fold, Math.abs(angleDiff(a, this.heading)));
     }
-    const rate = 2.4 * slow + 4 * Math.max(0, fold - Math.PI / 2);
-    if (rate > 0) this.uncoil(Math.exp(-dt * rate));
+    const rate = halted * 3 * Math.sqrt(15 / Math.max(15, this.length)) + 4 * Math.max(0, fold - Math.PI / 2);
+    if (rate > 0) this.straightenAbout(MID_PIVOT, Math.exp(-dt * rate));
+    // At rest it also levels out, the whole fish tilting about its middle, rather than hang on a slant.
+    if (halted > 0 && !this.nosing) {
+      const level = this.facing > 0 ? 0 : Math.PI;
+      const turn = clamp(angleDiff(level, this.heading), -0.6 * halted * dt, 0.6 * halted * dt);
+      this.heading += turn;
+      this.rotateAbout(MID_PIVOT, turn);
+    }
+  }
+
+  /**
+   * Eases every bend of the spine toward straight by the factor k, keeping joint m and the
+   * segment ahead of it where they are: the front of the body and the tail both swing in
+   * toward the line, as a fish straightens about its middle. The head moves with it.
+   */
+  private straightenAbout(m: number, k: number): void {
+    const j = this.joints;
+    // Directions of the segments, each from a joint to the one behind it; segment i runs from i-1 to i.
+    const dir: number[] = [this.heading + Math.PI];
+    for (let i = 1; i < JOINTS; i++) dir.push(Math.atan2(j[i].y - j[i - 1].y, j[i].x - j[i - 1].x));
+    const bend: number[] = [];
+    for (let i = 0; i + 1 < JOINTS; i++) bend.push(angleDiff(dir[i + 1], dir[i]));
+    const nd = dir.slice();
+    for (let i = m; i + 1 < JOINTS; i++) nd[i + 1] = nd[i] + bend[i] * k;
+    for (let i = m - 1; i >= 0; i--) nd[i] = nd[i + 1] - bend[i] * k;
+    for (let i = m; i + 1 < JOINTS; i++) j[i + 1] = { x: j[i].x + Math.cos(nd[i + 1]) * this.segLen, y: j[i].y + Math.sin(nd[i + 1]) * this.segLen };
+    for (let i = m; i >= 1; i--) j[i - 1] = { x: j[i].x - Math.cos(nd[i]) * this.segLen, y: j[i].y - Math.sin(nd[i]) * this.segLen };
+    this.x = j[0].x;
+    this.y = j[0].y;
+    this.heading = nd[0] - Math.PI;
+    // A body straightened steeper than a fish may point turns as a whole to the steepest it may,
+    // so the head is never bent against it.
+    const before = this.heading;
+    this.clampPitch(0.8);
+    this.rotateAbout(m, angleDiff(this.heading, before));
+  }
+
+  /**
+   * Turns the whole fish by `turn` about joint m, as a slow fish yaws or tilts on its fins about
+   * its middle: the head swings one way and the tail the other, and the body keeps its shape.
+   */
+  private rotateAbout(m: number, turn: number): void {
+    if (turn === 0) return;
+    const p = this.joints[m];
+    const px = p.x;
+    const py = p.y;
+    const c = Math.cos(turn);
+    const sn = Math.sin(turn);
+    const spin = (q: { x: number; y: number }): void => {
+      const dx = q.x - px;
+      const dy = q.y - py;
+      q.x = px + dx * c - dy * sn;
+      q.y = py + dx * sn + dy * c;
+    };
+    for (const q of this.joints) spin(q);
+    const head = { x: this.x, y: this.y };
+    spin(head);
+    this.x = head.x;
+    this.y = head.y;
   }
 
   /**
