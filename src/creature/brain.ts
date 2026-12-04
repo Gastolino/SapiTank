@@ -1029,8 +1029,10 @@ export class Brain {
         const p = s.pointer && s.pointer.idleFor < 6 ? { x: s.pointer.x, y: s.pointer.y } : { x: s.width / 2, y: s.surfaceY + (s.gravelY - s.surfaceY) * 0.35 };
         this.lookAt = p;
         if (this.sub === 0) {
-          // It comes up to the glass where you are.
-          if (here(p, 10 + W) && body.z < 0.3) {
+          // It comes up to the glass where you are. With a yes, at the glass right under or over you
+          // is near enough: it shows the yes rather than finish a slow climb on its fins.
+          const there = here(p, 10 + W) || (this.answerYes && Math.abs(body.x - p.x) < 10 + W);
+          if (there && body.z < 0.3) {
             this.sub = 1;
             this.subUntil = now + (this.answerYes ? 1.4 : rnd(1, 3));
           }
