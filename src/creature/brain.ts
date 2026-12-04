@@ -10,6 +10,7 @@ import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { Traits, WishKind } from '../world/types';
+import { MID_PIVOT } from './body';
 import type { Bounds, FishBody, MoveCommand } from './body';
 import { maxHalfWidth } from './fishRender';
 import type { Hole } from '../tank/shapes';
@@ -128,6 +129,24 @@ export interface MindHints {
 
 const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
 
+/**
+ * A yes, shown head-on: two small dips, down and back up, with a breath between them,
+ * deep enough to read at a glance on a phone and a little deeper for a big fish.
+ * W is the fish's half-height. YES_BOB is how many seconds the two take.
+ */
+const YES_BOB = 0.86;
+const yesDip = (t: number, W: number): number => {
+  const u = (t < 0.5 ? t : t - 0.5) / 0.36;
+  return u >= 0 && u <= 1 ? clamp(0.5 * W, 2, 4) * Math.sin(Math.PI * u) : 0;
+};
+
+/** Asking: two quick nudges down toward the "?" below, a pause, and again. */
+const nudgeDip = (t: number, W: number): number => {
+  const v = t % 2.5;
+  const u = (v < 0.45 ? v : v - 0.45) / 0.25;
+  return u >= 0 && u <= 1 ? clamp(0.3 * W, 2, 3) * Math.sin(Math.PI * u) : 0;
+};
+
 /** Why the fish started a behaviour: the end of the last one, a better option, or an event. */
 export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish';
 
@@ -174,13 +193,16 @@ export class Brain {
   private greetPending = false;
   private sulkPending = false;
   /** An answer to an offer, waiting until the fish is free to show it. */
-  private answer: { kind: 'yes' | 'no' | 'unclear'; at: number } | null = null;
+  private answer: { kind: 'yes' | 'no' | 'unclear'; at: number; glint?: number } | null = null;
   /** The greeting under way is a yes to an offer. */
   private answerYes = false;
   /** Until then the fish holds still in a three-quarter view, puzzled by an offer. */
   private puzzleUntil = 0;
   /** Until then a fish in its hole that likes an offer glints its eyes, twice. */
   glintUntil = 0;
+  /** Showing you something at the glass: until when it may still be stopping or settling side-on (0 once it faces you), and when it began to bob or nudge (0 until it faces you). */
+  private stillBy = 0;
+  private bobAt = 0;
   private threat: Pt | null = null;
   private wall = 1;
   private currentScore = 0.3;
@@ -284,8 +306,10 @@ export class Brain {
    * side-on, away from you, and swims to the back; an offer it did not
    * understand gets a moment's puzzled three-quarter look. A frightened or
    * sleeping fish, or one in its hole, does not drop what it is doing: in its
-   * hole a yes only glints its eyes, and an answer not shown in twenty
-   * seconds lapses.
+   * hole, or turning into it, a yes only glints its eyes once it is inside, or
+   * is shown at the glass if it comes out first, and an answer not shown in
+   * twenty seconds lapses. One on its way to its hole and free to answer turns
+   * back to show you a yes.
    */
   onWish(answer: 'yes' | 'no' | 'unclear', body: FishBody, s: Senses): void {
     if (this.current === 'dead') return;
@@ -301,11 +325,19 @@ export class Brain {
       return;
     }
     const busy = this.current === 'startle' || this.current === 'play' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
+    // Only on its way to its hole is a fish free to come and show a yes; once it turns in, it stays.
+    const inDen = !!this.den && !(a.kind === 'yes' && this.den.phase === 'approach');
     // Frightened is as think() has it: above 0.2 the fish keeps to the back, where it could not show a yes.
-    if (this.fear > 0.2 || this.den || busy) {
-      if (a.kind === 'yes' && this.tucked) {
-        this.glintUntil = s.time + 1;
-        this.answer = null;
+    if (this.fear > 0.2 || inDen || busy) {
+      // Deep in its hole, where a glint shows, a yes glints its eyes, twice. Turning in or going in, it
+      // waits until the fish is inside; a glint cut short by coming out is shown again inside, or the
+      // yes is shown at the glass once the fish is out and free.
+      if (a.kind === 'yes') {
+        if (this.den?.phase !== 'inside') a.glint = undefined;
+        else if (a.glint === undefined) {
+          a.glint = s.time;
+          this.glintUntil = s.time + 1;
+        } else if (s.time >= this.glintUntil) this.answer = null;
       }
       return;
     }
@@ -637,6 +669,14 @@ export class Brain {
   private within(body: FishBody, lo: number, hi: number): number {
     const z = clamp01(body.z);
     return z >= lo && z <= hi ? z : z < lo ? Math.min(hi, lo + 0.05) : Math.max(lo, hi - 0.05);
+  }
+
+  /**
+   * Whether the fish has come right up to the front glass to show you something: in the front
+   * layer and drawn at its full size there, not mid-turn, so it does not change size as it shows you.
+   */
+  private atFront(body: FishBody): boolean {
+    return body.z < 0.27 && !body.flipping;
   }
 
   /** Whether the fish crossed between the layers so lately that it should stay put, unless frightened. */
@@ -1032,9 +1072,13 @@ export class Brain {
           // It comes up to the glass where you are. With a yes, at the glass right under or over you
           // is near enough: it shows the yes rather than finish a slow climb on its fins.
           const there = here(p, 10 + W) || (this.answerYes && Math.abs(body.x - p.x) < 10 + W);
-          if (there && body.z < 0.3) {
+          if (there && this.atFront(body)) {
             this.sub = 1;
             this.subUntil = now + (this.answerYes ? 1.4 : rnd(1, 3));
+            this.stillBy = now + 0.5;
+            this.bobAt = 0;
+            // Once it has come all that way to show you, it is not cut short.
+            this.until = Math.max(this.until, this.subUntil + 1);
           }
           return { ...cmd(p.x, p.y, cruise * 1.3, 10, 0.3, true, 0.1), stop: true, near: 10 + W };
         }
@@ -1045,9 +1089,19 @@ export class Brain {
             this.target = { x: clamp(p.x + body.facing * (25 + body.length * 0.3), b.left + 6, b.right - 6), y: p.y + rnd(-6, 6) };
           }
           if (this.answerYes) {
-            // A yes: it looks at you with both eyes and bobs twice.
-            const bob = Math.sin(((this.subUntil - now) / 1.4) * Math.PI * 4) * 2;
-            return { ...cmd(p.x, p.y + bob, 0, 6, 0, true, 0), face: 0.15, near: 12 + W };
+            // A yes. It stops where it is, still side-on, so it does not drift once it faces you;
+            // then it looks at you with both eyes and, once it faces you, bobs: two small dips.
+            const hold: MoveCommand = { ...cmd(body.x, body.y, 0, 6, 0, true, 0), hold: true };
+            if (this.stillBy) {
+              if (body.speed > 0.15 * body.cruise && now < this.stillBy) return hold;
+              this.stillBy = 0;
+            }
+            if (!this.bobAt && body.face <= 0.15 && !body.flipping) {
+              this.bobAt = now;
+              this.subUntil = Math.max(this.subUntil, now + YES_BOB + 0.3);
+              this.until = Math.max(this.until, this.subUntil + 1);
+            }
+            return { ...hold, face: 0.15, dip: this.bobAt ? yesDip(now - this.bobAt, W) : 0 };
           }
           // Then it faces you, shimmying a little.
           return { ...cmd(p.x + noise1(now * 1.7, body.seed) * 2, p.y + noise1(now * 1.3, body.seed + 7) * 2, 0, 6, 0, true, 0), face: 0.3, near: 12 + W };
@@ -1063,22 +1117,36 @@ export class Brain {
         }
         const p = this.target;
         this.lookAt = { x: p.x, y: s.gravelY + 20 };
+        // Facing you, it is drawn about its middle, so by the "?" it brings its middle, not its snout, over it.
+        const byButton = s.askX !== null;
+        const middleAt = body.x + (body.joints[MID_PIVOT].x - body.x) * body.drawScale;
         if (this.sub === 0) {
-          if (here(p, 8 + W) && body.z < 0.3) {
+          // Its snout goes past the "?" by that much, on the side it faces. A fish already well past that
+          // spot turns round and comes from the other side, rather than fin back the whole way.
+          const middle = byButton ? MID_PIVOT * body.segLen * body.drawScale : 0;
+          let side: number = body.facing;
+          if ((body.x - p.x - side * middle) * side > Math.max(4, 0.25 * middle)) side = -side;
+          const spot = { x: clamp(p.x + side * middle, b.left + 2, b.right - 2), y: p.y };
+          if (here(spot, 8 + W) && this.atFront(body)) {
             this.sub = 1;
-            this.count = 0;
-            this.subUntil = now + 0.8;
+            this.stillBy = byButton ? now + 2 : 0;
+            this.bobAt = 0;
             this.until = now + rnd(6, 10);
           }
-          return { ...cmd(p.x, p.y, cruise * 0.9, 10, 0.1, true, 0.05), stop: true, near: 8 + W };
+          return { ...cmd(spot.x, spot.y, cruise * 0.9, 10, 0.1, true, 0.05), stop: true, near: 8 + W };
         }
-        // Facing you, it nudges the glass twice, waits, and nudges again.
-        if (now >= this.subUntil) {
-          this.count += 1;
-          this.subUntil = now + (this.count % 3 === 0 ? 1.6 : 0.45);
+        // At the glass it settles, still side-on: its body straightens behind its snout, and its snout
+        // eases along until its middle is over the "?", or as near it as the side glass lets it come.
+        if (this.stillBy) {
+          const to = clamp(body.x + p.x - middleAt, b.left, b.right);
+          const straight = Math.abs(body.x - body.facing * MID_PIVOT * body.segLen * body.drawScale - middleAt) < 1;
+          const settled = Math.abs(p.x - middleAt) <= 1 || (Math.abs(to - body.x) < 0.5 && straight);
+          if (!settled && now < this.stillBy) return { ...cmd(to, body.y, 0, 6, 0, true, 0), hold: true };
+          this.stillBy = 0;
         }
-        const nudge = this.count % 3 !== 0 && this.subUntil - now < 0.2 ? 2 : 0;
-        return { ...cmd(p.x, p.y + nudge, 0, 6, 0, true, 0), face: 0.15, near: 10 + W };
+        // Then, facing you, it nudges the glass twice, waits, and nudges again.
+        if (!this.bobAt && body.face <= 0.15 && !body.flipping) this.bobAt = now;
+        return { ...cmd(body.x, body.y, 0, 6, 0, true, 0), hold: true, face: 0.15, dip: this.bobAt ? nudgeDip(now - this.bobAt, W) : 0 };
       }
       case 'follow': {
         if (!s.pointer?.down) {
