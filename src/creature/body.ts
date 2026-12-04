@@ -553,19 +553,7 @@ export class FishBody {
     if (this.face >= 1) {
       const level = this.facing > 0 ? 0 : Math.PI;
       this.heading += clamp(angleDiff(level, this.heading), -1.5 * dt, 1.5 * dt);
-      // Each joint's bend from the segment before it eases toward straight, and the spine is laid out
-      // again from the snout: it unwinds like a spring rather than folding in on itself.
-      const k = Math.exp(-dt * 4);
-      const j = this.joints;
-      const dirs: number[] = [];
-      for (let i = 1; i < JOINTS; i++) dirs.push(Math.atan2(j[i].y - j[i - 1].y, j[i].x - j[i - 1].x));
-      let before = this.heading + Math.PI;
-      let after = before;
-      for (let i = 1; i < JOINTS; i++) {
-        after += angleDiff(dirs[i - 1], before) * k;
-        before = dirs[i - 1];
-        j[i] = { x: j[i - 1].x + Math.cos(after) * this.segLen, y: j[i - 1].y + Math.sin(after) * this.segLen };
-      }
+      this.uncoil(Math.exp(-dt * 4));
     }
     const k = 1 - Math.exp(-dt * 5);
     const most = this.cruise * dt;
@@ -641,10 +629,57 @@ export class FishBody {
   }
 
   private followChain(dt: number): void {
+    // A head that moves back into its body, as when the fish fins backwards or nudges back while it
+    // rests, takes the whole body back with it, as a fish does. Laid behind the head joint by joint,
+    // the spine would be pushed like a rope and buckle into coils.
+    const j = this.joints;
+    const ux = j[1].x - j[0].x;
+    const uy = j[1].y - j[0].y;
+    const len = Math.hypot(ux, uy);
+    if (len > 1e-6) {
+      const into = ((this.x - j[0].x) * ux + (this.y - j[0].y) * uy) / len;
+      if (into > 0) {
+        const sx = (ux / len) * into;
+        const sy = (uy / len) * into;
+        for (const p of j) {
+          p.x += sx;
+          p.y += sy;
+        }
+      }
+    }
     // Holding still turned toward you, it keeps its shape: the fish is drawn about its middle
     // then, and a spine still straightening behind the snout would carry the middle up or down.
     const keep = this.holding && this.face < 1;
     layChain(this.joints, this.x, this.y, this.heading, this.segLen, keep ? 0 : this.relaxOver(dt, this.speed));
+    if (keep || this.limp || this.flipping) return;
+    // A slow fish, and one folded back past a right angle, straightens from its snout like a spring,
+    // so it never rests curled on itself; a fish swimming along keeps the curve its path gives it.
+    const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
+    let fold = 0;
+    for (let i = 1; i < JOINTS; i++) {
+      const a = Math.atan2(j[i - 1].y - j[i].y, j[i - 1].x - j[i].x);
+      fold = Math.max(fold, Math.abs(angleDiff(a, this.heading)));
+    }
+    const rate = 2.4 * slow + 4 * Math.max(0, fold - Math.PI / 2);
+    if (rate > 0) this.uncoil(Math.exp(-dt * rate));
+  }
+
+  /**
+   * Eases each joint's bend from the segment before it toward straight by the factor k,
+   * laying the spine out again from the snout: it unwinds like a spring rather than
+   * folding in on itself.
+   */
+  private uncoil(k: number): void {
+    const j = this.joints;
+    const dirs: number[] = [];
+    for (let i = 1; i < JOINTS; i++) dirs.push(Math.atan2(j[i].y - j[i - 1].y, j[i].x - j[i - 1].x));
+    let before = this.heading + Math.PI;
+    let after = before;
+    for (let i = 1; i < JOINTS; i++) {
+      after += angleDiff(dirs[i - 1], before) * k;
+      before = dirs[i - 1];
+      j[i] = { x: j[i - 1].x + Math.cos(after) * this.segLen, y: j[i - 1].y + Math.sin(after) * this.segLen };
+    }
   }
 
   /**

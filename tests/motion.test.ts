@@ -173,6 +173,37 @@ describe('a turn at the side glass', () => {
     throw new Error('the fish did not turn');
   };
 
+  it('straightens a coiled body when it is still, and never lets a head finned backwards buckle it', () => {
+    const b: Bounds = { left: 10, right: 246, top: 20, bottom: 140, glassLeft: 8, glassRight: 248 };
+    const fold = (body: FishBody): number => {
+      let f = 0;
+      for (let i = 1; i < JOINTS; i++) {
+        const a = Math.atan2(body.joints[i - 1].y - body.joints[i].y, body.joints[i - 1].x - body.joints[i].x);
+        f = Math.max(f, Math.abs(angleDiff(a, body.heading)));
+      }
+      return f;
+    };
+    const coiled = new FishBody(128, 80, 60, 0, 7);
+    for (let i = 1; i < JOINTS; i++) {
+      const a = Math.PI + 0.25 * i;
+      coiled.joints[i] = { x: coiled.joints[i - 1].x + Math.cos(a) * coiled.segLen, y: coiled.joints[i - 1].y + Math.sin(a) * coiled.segLen };
+    }
+    const still: MoveCommand = { tx: coiled.x, ty: coiled.y, speed: 0, arrive: 12, urgency: 0, steep: false, wander: 0, free: false, depth: 0 };
+    for (let f = 0; f < 120; f++) coiled.update(1 / 60, still, b, f / 60);
+    expect(fold(coiled)).toBeLessThan(0.3);
+    // Pushed back along its own length, a gently bent body goes back whole instead of folding.
+    const backed = new FishBody(200, 80, 60, 0, 7);
+    for (let i = 1; i < JOINTS; i++) {
+      const a = Math.PI + 0.02 * i;
+      backed.joints[i] = { x: backed.joints[i - 1].x + Math.cos(a) * backed.segLen, y: backed.joints[i - 1].y + Math.sin(a) * backed.segLen };
+    }
+    for (let f = 0; f < 180; f++) {
+      backed.x -= 0.3;
+      backed.update(1 / 60, { ...still, tx: backed.x, ty: backed.y }, b, f / 60);
+    }
+    expect(fold(backed)).toBeLessThan(Math.PI / 4);
+  });
+
   it('begins a turn on a frame that lasted no time, as the first frame of a page can, and goes on', () => {
     const g = makeGeom(225, 160, 22, 7);
     const L = lengthFor(9);
