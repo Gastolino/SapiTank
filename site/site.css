@@ -78,7 +78,7 @@ label.check { display: flex; gap: calc(var(--p) * 3); align-items: center; curso
 .column { max-width: calc(var(--p) * 4 * 64); margin: 0 auto; padding: 0 calc(var(--p) * 3) calc(var(--p) * 8); }
 
 /* The landing page: the empty tank, with the words in the water. */
-canvas#tank { position: fixed; inset: 0; width: 100vw; height: 100vh; image-rendering: pixelated; }
+canvas#tank { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; image-rendering: pixelated; }
 .in-tank {
   position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
   padding: calc(var(--p) * 20) calc(var(--p) * 4) calc(var(--p) * 30);

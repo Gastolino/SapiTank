@@ -3,9 +3,10 @@ import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from '
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import type { WorldEvent, WorldState } from './types';
+import { SANDBOX } from './sandbox';
 
-/** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. */
-export const SAVE_KEY = 'sapitank.world.v1';
+/** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. The sandbox keeps its own. */
+export const SAVE_KEY = SANDBOX ? 'sapitank.sandbox.v1' : 'sapitank.world.v1';
 const KEY = SAVE_KEY;
 /** The longest absence the catch-up simulates; anything longer counts as this much. */
 const MAX_CATCH_UP_S = 30 * 86400;
@@ -103,7 +104,7 @@ export const migrate = (state: WorldState): WorldState => {
   return state;
 };
 
-export const loadOrCreate = (storage: Storage, nowMs = Date.now()): LoadResult => {
+export const loadOrCreate = (storage: Storage, nowMs = Date.now(), make: (nowMs: number) => WorldState = (t) => createWorld(freshSeed(), t, tzOffset())): LoadResult => {
   const raw = storage.getItem(KEY);
   if (raw) {
     try {
@@ -127,10 +128,10 @@ export const loadOrCreate = (storage: Storage, nowMs = Date.now()): LoadResult =
       } catch {
         // Without room to keep it, the new tank still starts.
       }
-      return { state: createWorld(freshSeed(), nowMs, tzOffset()), awaySeconds: 0, awayEvents: [], fresh: true, unreadable: true };
+      return { state: make(nowMs), awaySeconds: 0, awayEvents: [], fresh: true, unreadable: true };
     }
   }
-  return { state: createWorld(freshSeed(), nowMs, tzOffset()), awaySeconds: 0, awayEvents: [], fresh: true };
+  return { state: make(nowMs), awaySeconds: 0, awayEvents: [], fresh: true };
 };
 
 export const save = (storage: Storage, state: WorldState, nowMs = Date.now()): void => {

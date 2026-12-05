@@ -721,7 +721,7 @@ export class TankScene {
 
   private drawSurface(r: Raster, s: WorldState, g: TankGeom): void {
     for (let y = 0; y < g.surfaceY; y++) r.hline(0, g.w - 1, y, PAPER);
-    for (let x = 0; x < g.w; x += 2) r.seti(x, 1, INK);
+    for (let x = 0; x < g.w; x += 2) r.seti(x, 0, INK);
     for (let x = 0; x < g.w; x++) {
       const wave = Math.sin(x * 0.25 + this.time * 1.6) * 0.6 + Math.sin(x * 0.11 - this.time * 1.1) * 0.5;
       const y = Math.round(g.surfaceY + wave);

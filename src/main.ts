@@ -9,6 +9,7 @@ import { blitToImageData, cssColor, paletteFor } from './render/palette';
 import type { Palette } from './render/palette';
 import { hungerOf, tankTier } from './world/biology';
 import { SAVE_KEY, loadOrCreate, save, wipe } from './world/save';
+import { SANDBOX, sandboxWorld } from './world/sandbox';
 import { ServerStorage } from './site/serverStorage';
 import type { ServerBoot } from './site/serverStorage';
 import type { WorldState } from './world/types';
@@ -58,6 +59,7 @@ import {
   forgetWish,
   knownAnswer,
   maskKey,
+  explainWish,
   recordNoJudgement,
   recordWish,
   touchWish,
@@ -158,7 +160,9 @@ const tankCtx = tankCanvas.getContext('2d')!;
 const uiCanvas = document.createElement('canvas');
 const uiCtx = uiCanvas.getContext('2d')!;
 
-const loaded = loadOrCreate(storage);
+const tzNow = (): number => -new Date().getTimezoneOffset();
+/** The sandbox begins with a grown fish whose mind is awake; the tank otherwise begins with an egg. */
+const loaded = SANDBOX ? loadOrCreate(storage, Date.now(), (t) => sandboxWorld(20261205, t, tzNow())) : loadOrCreate(storage);
 let world: WorldState = loaded.state;
 const scene = new TankScene();
 let creature = new Creature();
@@ -401,6 +405,7 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   const known = knownAnswer(world, words);
   if (known) {
     showAnswer(answerAgain(world, words, known, mind.source));
+    if (SANDBOX) hud.toast('SANDBOX: NO NEW QUESTION. THE FISH HAS THIS, OR TURNED IT DOWN IN THE LAST DAY.', 8);
     return;
   }
   const token = { world, bornAt: fish.bornAt, words, page };
@@ -413,12 +418,16 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   if (world !== token.world || !now?.alive || now.bornAt !== token.bornAt || !wishesOpen(world)) return;
   const name = now.name ? now.name.toUpperCase() : 'YOUR FISH';
   switch (reply.kind) {
-    case 'judged':
+    case 'judged': {
+      const why = SANDBOX ? explainWish(world, words, reply.raw) : '';
       showAnswer(recordWish(world, words, reply.raw, mind.source));
+      if (why) hud.toast(`SANDBOX: ${why}`, 10);
       return;
+    }
     case 'declined':
     case 'unclear':
       showAnswer(recordNoJudgement(world, words, mind.source, reply.kind === 'declined'));
+      if (SANDBOX) hud.toast(reply.kind === 'declined' ? 'SANDBOX: CLAUDE DECLINED TO JUDGE IT, SO THE FISH TURNS AWAY.' : 'SANDBOX: THE ANSWER COULD NOT BE READ, SO THE FISH DOES NOT UNDERSTAND.', 10);
       return;
     case 'off':
       hud.toast('ASKING IS OFF IN THIS VIEW.', 6);
@@ -548,7 +557,11 @@ function noticeLines(s: WorldState): string[] {
 
 if (storageMode === 'memory') hud.toast('THIS PAGE CANNOT SAVE: THE TANK RESTARTS WHEN IT CLOSES. EXPORT THE REPORT FIRST.', 10);
 if (loaded.unreadable) hud.toast('THE SAVED TANK COULD NOT BE READ, SO A NEW ONE BEGAN. THE OLD SAVE IS KEPT ASIDE.', 10);
-if (loaded.fresh) {
+if (SANDBOX && loaded.fresh) {
+  const name = world.fish?.name?.toUpperCase() ?? 'THE FISH';
+  hud.toast(`SANDBOX: ${name} IS GROWN AND ITS MIND IS AWAKE. PRESS ? TO OFFER IT SOMETHING.`, 10);
+  hud.toast('AFTER EACH ANSWER THE SANDBOX SAYS WHY. DEV > START A NEW TANK BRINGS ANOTHER GROWN FISH.', 10);
+} else if (loaded.fresh) {
   hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
   if (devTools) hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
 } else if (loaded.awaySeconds > 600) {
@@ -582,8 +595,12 @@ const resize = (): void => {
     uiImage = uiCtx.createImageData(uw, uh);
   }
   const cs = getComputedStyle(probe);
-  safeTop = Math.ceil(((parseFloat(cs.paddingTop) || 0) * dpr) / uiScale);
-  safeBottom = Math.ceil(((parseFloat(cs.paddingBottom) || 0) * dpr) / uiScale);
+  // Two UI pixels of room under the dotted rim at the top of the tank, above the name and the buttons beside it.
+  safeTop = Math.ceil(((parseFloat(cs.paddingTop) || 0) * dpr) / uiScale) + 2;
+  // The toolbar stands 25 CSS pixels above the bottom of the screen, or above the home indicator where that is higher.
+  // The HUD keeps a margin of 3 UI pixels under the toolbar itself, so that much is taken off here.
+  const inset = Math.ceil(((parseFloat(cs.paddingBottom) || 0) * dpr) / uiScale);
+  safeBottom = Math.max(inset + 3, Math.ceil((25 * dpr) / uiScale)) - 3;
 
   tankScale = Math.max(1, Math.round(Math.min(cw, ch) / tankTier(world).short));
   const tw = Math.ceil(cw / tankScale);
@@ -871,12 +888,12 @@ function devAction(action: string): void {
     case 'reset':
       cancelAsk();
       wipe(storage);
-      world = createWorld(freshSeed(), Date.now(), -new Date().getTimezoneOffset());
+      world = SANDBOX ? sandboxWorld(freshSeed(), Date.now(), tzNow()) : createWorld(freshSeed(), Date.now(), tzNow());
       creature = new Creature();
       game = null;
       lastSeq = world.eventSeq;
       hud.panel = 'none';
-      hud.toast('A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
+      hud.toast(SANDBOX ? `A NEW TANK WITH ANOTHER GROWN FISH, ${world.fish?.name?.toUpperCase() ?? 'UNNAMED'}.` : 'A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
       break;
     case 'flag':
       flagMoment();

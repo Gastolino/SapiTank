@@ -559,6 +559,26 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   return { answer: 'yes', item };
 };
 
+/**
+ * For the sandbox only: why the fish will answer an offer as it does, worked
+ * out before the answer is recorded and changing nothing. It names the mind's
+ * verdict in the game's own terms (kind, appeal, safe) and the chance the
+ * fish's character gives, never anything the mind wrote.
+ */
+export const explainWish = (s: WorldState, offer: string, raw: unknown): string => {
+  if (!wishesOpen(s) || !s.fish) return 'NO FISH TO ANSWER.';
+  const judged = judge(raw, tidy(offer));
+  if (!judged.ok) return judged.why === 'unsafe' ? 'THE MIND JUDGED IT UNSAFE FOR A FISH, SO IT TURNS AWAY.' : 'THE MIND COULD NOT MAKE IT OUT, SO THE FISH DOES NOT UNDERSTAND.';
+  const j = judged.j;
+  const k = identOf(j);
+  const verdict = `JUDGED ${j.kind.toUpperCase()}, APPEAL ${j.appeal} OF 3`;
+  if (turnedDown(s, j, k)) return `${verdict}. TURNED DOWN IN THE LAST DAY, SO STILL NO.`;
+  const wanted = s.want?.kind === j.kind;
+  const chance = wishChance(s, j, wanted);
+  const roll = hash01(`${s.fish.genes.seed}|${k.replace(/ /g, '')}|${j.kind}`);
+  return `${verdict}${wanted ? ', THE KIND IT WANTS' : ''}. CHANCE ${Math.round(chance * 100)}%, ROLLED ${Math.round(roll * 100)}: ${roll < chance ? 'YES' : 'NO'}.`;
+};
+
 /** The mind could not judge the offer: Claude declined it, so the fish turns away; or the answer came back unreadable. */
 export const recordNoJudgement = (s: WorldState, offer: string, source: WishRecord['source'], declined: boolean): WishResult => {
   if (!wishesOpen(s)) return { answer: 'closed' };
