@@ -41,7 +41,8 @@ const siteSample = {
 void (async () => {
   const res = await fetch('/api/tank', { credentials: 'same-origin' });
   if (res.status === 401) {
-    location.href = '/?signin=1';
+    const j = (await res.json().catch(() => ({}))) as { error?: string };
+    location.href = j.error === 'passkey_needed' ? '/passkey?next=/tank' : '/?signin=1';
     return;
   }
   if (!res.ok) {

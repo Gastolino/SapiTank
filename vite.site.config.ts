@@ -20,7 +20,7 @@ const pageRoutes: Plugin = {
   configureServer(server) {
     server.middlewares.use((req, _res, next) => {
       const path = (req.url ?? '').split('?')[0];
-      if (path === '/tank' || path === '/account') req.url = req.url!.replace(path, `${path}.html`);
+      if (path === '/tank' || path === '/account' || path === '/passkey') req.url = req.url!.replace(path, `${path}.html`);
       next();
     });
   },
@@ -40,7 +40,7 @@ export default defineConfig({
   build: {
     outDir: at('./dist/site'),
     emptyOutDir: true,
-    rollupOptions: { input: { index: at('./site/index.html'), tank: at('./site/tank.html'), account: at('./site/account.html'), signin: at('./site/signin.html') } },
+    rollupOptions: { input: { index: at('./site/index.html'), tank: at('./site/tank.html'), account: at('./site/account.html'), signin: at('./site/signin.html'), passkey: at('./site/passkey.html') } },
   },
   server: {
     port: 5174,

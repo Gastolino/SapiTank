@@ -10,6 +10,8 @@ import type { Context, Next } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Db, UserRow } from './db';
 import { seal, sha256, sign, token, unseal, verifySigned, verifyStripe } from './crypto';
+import { addPasskeyRoutes, defaultWebAuthn } from './passkeys';
+import type { WebAuthnLib } from './passkeys';
 
 export interface Config {
   /** Where the site is served, without a trailing slash, e.g. https://aquarimo.com. */
@@ -35,7 +37,7 @@ export interface Pages {
   html: (name: PageName) => string | null;
 }
 
-export type PageName = 'index' | 'tank' | 'account' | 'signin';
+export type PageName = 'index' | 'tank' | 'account' | 'signin' | 'passkey';
 
 export interface Deps {
   db: Db;
@@ -44,6 +46,8 @@ export interface Deps {
   fetch: typeof fetch;
   pages: Pages;
   now?: () => number;
+  /** The WebAuthn library, which tests replace. */
+  webauthn?: WebAuthnLib;
 }
 
 const SESSION_COOKIE = 'st_session';
@@ -64,7 +68,19 @@ const SERVICES = [
   { id: 'outdoors', label: 'Time outdoors', platform: 'iphone' },
 ] as const;
 
-type Env = { Variables: { user: UserRow; signedInAt: number } };
+/**
+ * A signed-in browser. Level 1 has followed an email link and may do nothing
+ * but pass the passkey (or a recovery code); level 2 has passed it.
+ */
+export interface Session {
+  user: UserRow;
+  idHash: string;
+  level: number;
+  /** When the passkey was last confirmed in this session. */
+  verifiedAt: number | null;
+}
+
+export type Env = { Variables: { user: UserRow; session: Session } };
 
 export const createApp = (deps: Deps): Hono<Env> => {
   const { db, config, mailer } = deps;
@@ -73,38 +89,56 @@ export const createApp = (deps: Deps): Hono<Env> => {
   const secure = config.baseUrl.startsWith('https://');
 
   const userBy = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow | undefined;
-  const sessionOf = (c: Context<Env>): { user: UserRow; signedInAt: number } | null => {
+  const sessionOf = (c: Context<Env>): Session | null => {
     const raw = getCookie(c, SESSION_COOKIE);
     if (!raw) return null;
-    const row = db.prepare('SELECT user_id, created_at, expires_at FROM sessions WHERE id_hash = ?').get(sha256(raw)) as
-      | { user_id: string; created_at: number; expires_at: number }
+    const idHash = sha256(raw);
+    const row = db.prepare('SELECT user_id, expires_at, level, verified_at FROM sessions WHERE id_hash = ?').get(idHash) as
+      | { user_id: string; expires_at: number; level: number; verified_at: number | null }
       | undefined;
     if (!row || row.expires_at < now()) return null;
-    db.prepare('UPDATE sessions SET last_seen = ? WHERE id_hash = ?').run(now(), sha256(raw));
+    db.prepare('UPDATE sessions SET last_seen = ? WHERE id_hash = ?').run(now(), idHash);
     const user = userBy(row.user_id);
-    return user ? { user, signedInAt: row.created_at } : null;
+    return user ? { user, idHash, level: row.level, verifiedAt: row.verified_at } : null;
   };
-  const sessionUser = (c: Context<Env>): UserRow | null => sessionOf(c)?.user ?? null;
+  /** Opens a session in this browser: level 1 after an email link, level 2 after the passkey. */
+  const startSession = (c: Context<Env>, userId: string, level: 1 | 2) => {
+    const sid = token();
+    db.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen, level, verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      sha256(sid),
+      userId,
+      now(),
+      now() + SESSION_DAYS * 86_400_000,
+      now(),
+      level,
+      level === 2 ? now() : null,
+    );
+    setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: SESSION_DAYS * 86_400 });
+  };
+  const confirmSession = (idHash: string) => db.prepare('UPDATE sessions SET level = 2, verified_at = ? WHERE id_hash = ?').run(now(), idHash);
+  /** Everything but signing in needs a session that has passed the passkey. */
   const requireUser = async (c: Context<Env>, next: Next) => {
     const s = sessionOf(c);
     if (!s) return c.json({ error: 'signed_out' }, 401);
+    if (s.level < 2) return c.json({ error: 'passkey_needed' }, 401);
     c.set('user', s.user);
-    c.set('signedInAt', s.signedInAt);
+    c.set('session', s);
     await next();
   };
   /**
-   * Changing the key, emptying the tank and deleting the account need a sign-in
-   * from the last few minutes, so a session left open on a borrowed computer, or
-   * a stolen cookie, cannot do them without the owner's inbox.
+   * Changing the key, emptying the tank, deleting the account and changing the
+   * passkeys need the passkey confirmed in the last few minutes, so a session
+   * left open on a borrowed computer, or a stolen cookie, cannot do them.
    */
   const requireFresh = async (c: Context<Env>, next: Next) => {
-    if (now() - c.get('signedInAt') > FRESH_MINUTES * 60_000) return c.json({ error: 'reauth' }, 403);
+    const at = c.get('session').verifiedAt;
+    if (at === null || now() - at > FRESH_MINUTES * 60_000) return c.json({ error: 'reauth' }, 403);
     await next();
   };
   /** Tells the owner by email that something about their account changed; a failed alert does not undo the change. */
   const alert = async (to: string, subject: string, text: string) => {
     try {
-      await mailer.send(to, subject, `${text}\n\nIf this was not you, open ${config.baseUrl}/account, choose Sign out everywhere, and remove the key.`);
+      await mailer.send(to, subject, `${text}\n\nIf this was not you, open ${config.baseUrl}/account, choose Sign out everywhere, and check your passkeys and your key.`);
     } catch (err) {
       console.error(`alert mail failed: ${(err as Error).message}`);
     }
@@ -183,10 +217,10 @@ export const createApp = (deps: Deps): Hono<Env> => {
       db.prepare('INSERT INTO users (id, email, created_at, tester) VALUES (?, ?, ?, ?)').run(id, row.email, now(), config.testers.includes(row.email) ? 1 : 0);
       user = userBy(id)!;
     }
-    const sid = token();
-    db.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)').run(sha256(sid), user.id, now(), now() + SESSION_DAYS * 86_400_000, now());
-    setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: SESSION_DAYS * 86_400 });
-    return c.redirect(row.next && NEXT.has(row.next) ? row.next : '/tank', 303);
+    // The link proves the inbox; the passkey page then asks for the passkey, or has a new owner make one.
+    startSession(c, user.id, 1);
+    const next = row.next && NEXT.has(row.next) ? row.next : '/tank';
+    return c.redirect(`/passkey?next=${encodeURIComponent(next)}`, 303);
   });
 
   app.post('/api/auth/logout', (c) => {
@@ -205,7 +239,16 @@ export const createApp = (deps: Deps): Hono<Env> => {
 
   // ------------------------------------------------------------ the owner
 
-  app.get('/api/me', requireUser, (c) => {
+  app.get('/api/me', async (c, next) => {
+    // A browser that has only followed an email link learns no more than it needs to pass the passkey.
+    const s = sessionOf(c);
+    if (s && s.level < 2) {
+      const n = (db.prepare('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?').get(s.user.id) as { n: number }).n;
+      return c.json({ email: s.user.email, level: 1, passkeys: n });
+    }
+    return requireUser(c, next);
+  });
+  app.get('/api/me', (c) => {
     const u = c.get('user');
     // A key saved before the last four characters were kept gets them now.
     if (u.api_key_sealed && !u.api_key_hint) {
@@ -219,8 +262,9 @@ export const createApp = (deps: Deps): Hono<Env> => {
       subscription: { status: u.sub_status, until: u.sub_until, available: !!config.stripe },
       ownKey: !!u.api_key_sealed,
       key: u.api_key_sealed ? { hint: u.api_key_hint, checkedAt: u.api_key_checked_at, ok: u.api_key_ok === null ? null : u.api_key_ok === 1 } : null,
-      /** Until when the owner may change the key, empty the tank or delete the account without a new link. */
-      freshUntil: c.get('signedInAt') + FRESH_MINUTES * 60_000,
+      level: 2,
+      /** Until when the owner may change the key, the passkeys, the tank or the account without confirming the passkey again. */
+      freshUntil: (c.get('session').verifiedAt ?? 0) + FRESH_MINUTES * 60_000,
       sessions: (db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?').get(u.id, now()) as { n: number }).n,
     });
   });
@@ -514,13 +558,37 @@ export const createApp = (deps: Deps): Hono<Env> => {
 
   // ------------------------------------------------------------ pages
 
+  addPasskeyRoutes({
+    app,
+    db,
+    now,
+    origin: site,
+    rpID: new URL(config.baseUrl).hostname,
+    secure,
+    lib: deps.webauthn ?? defaultWebAuthn,
+    sessionOf,
+    requireUser,
+    requireFresh,
+    startSession: (c, userId) => startSession(c, userId, 2),
+    confirmSession,
+    alert,
+  });
+
   const page = (c: Context<Env>, name: PageName) => {
     const html = deps.pages.html(name);
     return html ? c.html(html) : c.text('Not built yet: run npm run build:site.', 503);
   };
   app.get('/', (c) => page(c, 'index'));
-  app.get('/tank', (c) => (sessionUser(c) ? page(c, 'tank') : c.redirect('/?signin=1')));
-  app.get('/account', (c) => (sessionUser(c) ? page(c, 'account') : c.redirect('/?signin=1')));
+  /** The tank and the account open only to a browser that has passed the passkey. */
+  const behindPasskey = (name: 'tank' | 'account') => (c: Context<Env>) => {
+    const s = sessionOf(c);
+    if (!s) return c.redirect('/?signin=1');
+    if (s.level < 2) return c.redirect(`/passkey?next=/${name}`);
+    return page(c, name);
+  };
+  app.get('/tank', behindPasskey('tank'));
+  app.get('/account', behindPasskey('account'));
+  app.get('/passkey', (c) => (sessionOf(c) ? page(c, 'passkey') : c.redirect('/?signin=1')));
 
   return app;
 };

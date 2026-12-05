@@ -1,5 +1,6 @@
 /** The account page ("ME" in the tank): the fish's mind, the owner's Claude key, linked services and safety. */
 import { $, ApiError, api, notice } from './api';
+import { makePasskey, passkeyTrouble, showCodes, usePasskey } from './passkeyClient';
 
 interface Me {
   email: string;
@@ -34,14 +35,18 @@ if (link && said[link]) notice(said[link]);
 const when = (ms: number): string =>
   new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-/** Handles what every call can answer: signed out, or a change that needs a fresh sign-in. Returns whether it did. */
-const handled = (err: unknown): boolean => {
+/** What to do once the owner has confirmed with their passkey: the change that asked for it. */
+let afterConfirm: (() => void) | null = null;
+
+/** Handles what every call can answer: signed out, or a change that needs the passkey confirmed. Returns whether it did. */
+const handled = (err: unknown, retry?: () => void): boolean => {
   if (!(err instanceof ApiError)) return false;
   if (err.status === 401) {
-    location.href = '/?signin=1';
+    location.href = err.code === 'passkey_needed' ? '/passkey?next=/account' : '/?signin=1';
     return true;
   }
   if (err.code === 'reauth') {
+    afterConfirm = retry ?? null;
     $('reauth').hidden = false;
     $('reauth').scrollIntoView({ behavior: 'smooth', block: 'center' });
     return true;
@@ -201,15 +206,92 @@ $('key-remove').addEventListener('click', async () => {
   }
 });
 
-$('reauth-send').addEventListener('click', async () => {
-  if (!me) return;
+$('reauth-use').addEventListener('click', async () => {
   try {
-    await api('/api/auth/request', { method: 'POST', body: { email: me.email, next: '/account' } });
-    notice(`A link is on its way to ${me.email}. It brings you back here.`);
+    await usePasskey();
     $('reauth').hidden = true;
-  } catch {
-    notice('The email could not be sent. Try again in a few minutes.');
+    notice('Confirmed.');
+    const retry = afterConfirm;
+    afterConfirm = null;
+    retry?.();
+  } catch (err) {
+    notice(passkeyTrouble(err));
   }
+});
+
+interface Passkey {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+async function showPasskeys(): Promise<void> {
+  let r: { passkeys: Passkey[]; codesLeft: number };
+  try {
+    r = await api('/api/passkeys');
+  } catch (err) {
+    handled(err);
+    return;
+  }
+  const day = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  $('passkeys').replaceChildren(
+    ...r.passkeys.map((p) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const name = document.createElement('span');
+      name.textContent = `${p.name}, added ${day(p.createdAt)}`;
+      const v = document.createElement('span');
+      v.className = 'v';
+      v.textContent = r.passkeys.length > 1 ? 'Remove' : 'Only one';
+      b.append(name, v);
+      if (r.passkeys.length > 1) b.addEventListener('click', () => void removePasskey(p));
+      else b.disabled = true;
+      return b;
+    }),
+  );
+  $('codes-left').textContent = r.codesLeft === 1 ? 'One recovery code is left.' : `${r.codesLeft} recovery codes are left.`;
+}
+
+async function removePasskey(p: Passkey): Promise<void> {
+  if (!confirm(`Remove the passkey ${p.name}? That device will no longer open your tank.`)) return;
+  try {
+    await api(`/api/passkeys/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+    notice(`The passkey ${p.name} is removed.`);
+    await showPasskeys();
+  } catch (err) {
+    if (!handled(err, () => void removePasskey(p))) notice('That did not work. Try again.');
+  }
+}
+
+async function addPasskey(): Promise<void> {
+  try {
+    await makePasskey();
+    notice('The passkey is added. This device opens your tank too.');
+    await showPasskeys();
+  } catch (err) {
+    if (!handled(err, () => void addPasskey())) notice(passkeyTrouble(err));
+  }
+}
+
+async function newCodes(): Promise<void> {
+  if (!confirm('Make new recovery codes? The old ones stop working.')) return;
+  try {
+    const r = await api<{ codes: string[] }>('/api/recovery/new', { method: 'POST' });
+    showCodes($('code-list'), r.codes, $<HTMLButtonElement>('copy'));
+    $('codes').hidden = false;
+    $('codes').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    await showPasskeys();
+  } catch (err) {
+    if (!handled(err, () => void newCodes())) notice('That did not work. Try again.');
+  }
+}
+
+$('passkey-add').addEventListener('click', () => void addPasskey());
+$('codes-new').addEventListener('click', () => void newCodes());
+$('codes-done').addEventListener('click', () => {
+  $('codes').hidden = true;
+  $('code-list').replaceChildren();
 });
 
 $('signout-all').addEventListener('click', async () => {
@@ -245,3 +327,4 @@ $('signout').addEventListener('click', async () => {
 
 void showMe();
 void showLinks();
+void showPasskeys();

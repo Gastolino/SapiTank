@@ -49,6 +49,32 @@ CREATE TABLE IF NOT EXISTS links (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, service)
 );
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  public_key TEXT NOT NULL,
+  counter INTEGER NOT NULL,
+  transports TEXT,
+  name TEXT NOT NULL,
+  backed_up INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys (user_id);
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  used_at INTEGER,
+  PRIMARY KEY (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS challenges (
+  id_hash TEXT PRIMARY KEY,
+  challenge TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  user_id TEXT,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mind_calls (
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   day TEXT NOT NULL,
@@ -65,6 +91,9 @@ const ADDED: [table: string, column: string, type: string][] = [
   ['users', 'api_key_checked_at', 'INTEGER'],
   ['users', 'api_key_ok', 'INTEGER'],
   ['login_tokens', 'next', 'TEXT'],
+  // A session from before passkeys counts as one that has only followed an email link, so its owner makes a passkey.
+  ['sessions', 'level', 'INTEGER NOT NULL DEFAULT 1'],
+  ['sessions', 'verified_at', 'INTEGER'],
 ];
 
 export const openDb = (path: string): Db => {

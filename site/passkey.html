@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#15101e" />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="./site.css" />
+    <title>Aquarimo: passkey</title>
+  </head>
+  <body>
+    <div class="bar"><a href="/">Aquarimo</a></div>
+    <main class="column">
+      <p class="dim" id="who"></p>
+      <div class="note" id="notice" role="status"></div>
+
+      <section class="menu" id="make" hidden>
+        <h2>Make your passkey</h2>
+        <p>Your tank opens only with a passkey: your face, your fingerprint or your device's PIN. An email link alone will not open it.</p>
+        <div class="rows"><button id="make-button" type="button">Make my passkey</button></div>
+      </section>
+
+      <section class="menu" id="use" hidden>
+        <h2>Confirm it is you</h2>
+        <p>Use the passkey you made for your tank.</p>
+        <div class="rows"><button id="use-button" type="button">Use my passkey</button></div>
+      </section>
+
+      <section class="menu" id="recover" hidden>
+        <h2>Lost your passkey?</h2>
+        <p>Type one of the recovery codes you saved when you made it. Each works once.</p>
+        <form class="rows" id="recover-form">
+          <input id="code" type="text" autocomplete="one-time-code" spellcheck="false" placeholder="XXXXX-XXXXX" aria-label="Recovery code" />
+          <button type="submit">Use the code</button>
+        </form>
+      </section>
+
+      <section class="menu" id="codes" hidden>
+        <h2>Your recovery codes</h2>
+        <p>Keep these somewhere safe, away from this device. If you lose your passkey, an email link and one of these codes open your tank. They are shown only now.</p>
+        <div id="code-list" style="margin-bottom: calc(var(--p) * 4)"></div>
+        <div class="rows"><button id="copy" type="button">Copy them</button><button id="saved" type="button">I have saved them</button></div>
+      </section>
+
+      <section class="menu" id="again" hidden>
+        <h2>Make a new passkey</h2>
+        <p>The code worked. Make a passkey on this device, so you do not need another code next time.</p>
+        <div class="rows"><button id="again-button" type="button">Make a passkey here</button><button id="later" type="button">Later</button></div>
+      </section>
+
+      <p class="dim" id="unsupported" hidden>This browser cannot use passkeys. Open your tank in an up-to-date Safari, Chrome, Edge or Firefox.</p>
+    </main>
+    <script type="module" src="../src/site/passkey.ts"></script>
+  </body>
+</html>

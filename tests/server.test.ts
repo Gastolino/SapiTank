@@ -3,6 +3,28 @@ import { createApp } from '../server/app';
 import type { Config } from '../server/app';
 import { openDb } from '../server/db';
 import type { Db } from '../server/db';
+import type { WebAuthnLib } from '../server/passkeys';
+
+/**
+ * A stand-in for the WebAuthn library: a browser's response names the
+ * credential, echoes the challenge, and signs "good" or not. The real library
+ * is driven end to end by the browser check with a virtual authenticator.
+ */
+const fakeWebAuthn = (): WebAuthnLib => {
+  let n = 0;
+  return {
+    generateRegistrationOptions: (async () => ({ challenge: `reg-${++n}` })) as unknown as WebAuthnLib['generateRegistrationOptions'],
+    generateAuthenticationOptions: (async () => ({ challenge: `auth-${++n}` })) as unknown as WebAuthnLib['generateAuthenticationOptions'],
+    verifyRegistrationResponse: (async (o: { response: { id: string; challenge: string }; expectedChallenge: string }) =>
+      o.response.challenge === o.expectedChallenge
+        ? { verified: true, registrationInfo: { credential: { id: o.response.id, publicKey: new Uint8Array([1, 2, 3]), counter: 0, transports: ['internal'] }, credentialBackedUp: true } }
+        : { verified: false }) as unknown as WebAuthnLib['verifyRegistrationResponse'],
+    verifyAuthenticationResponse: (async (o: { response: { challenge: string; sig: string }; expectedChallenge: string; credential: { counter: number } }) => {
+      if (o.response.sig !== 'good') throw new Error('bad signature');
+      return o.response.challenge === o.expectedChallenge ? { verified: true, authenticationInfo: { newCounter: o.credential.counter + 1, credentialBackedUp: true } } : { verified: false };
+    }) as unknown as WebAuthnLib['verifyAuthenticationResponse'],
+  };
+};
 
 /** A server made from fakes: an in-memory database, a mailer that keeps what it sends, and a fetch that answers by URL. */
 const harness = (over: Partial<Config> = {}) => {
@@ -31,23 +53,54 @@ const harness = (over: Partial<Config> = {}) => {
     fetch: fakeFetch,
     pages: { html: (name) => `<html>${name}</html>` },
     now: () => clock,
+    webauthn: fakeWebAuthn(),
   });
-  let cookie = '';
-  const req = async (path: string, init: { method?: string; body?: unknown; raw?: string; headers?: Record<string, string> } = {}) => {
+  /** The browser's cookies, kept as a browser keeps them. */
+  const jar = new Map<string, string>();
+  const keep = (res: Response) => {
+    for (const line of res.headers.getSetCookie()) {
+      const [pair, ...attrs] = line.split(';');
+      const [name, value] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
+      if (attrs.some((a) => /max-age=0/i.test(a.trim())) || value === '') jar.delete(name);
+      else jar.set(name, value);
+    }
+    return res;
+  };
+  const send = async (path: string, init: { method?: string; body?: string; headers?: Record<string, string> }) => {
     const headers: Record<string, string> = { ...(init.headers ?? {}) };
-    if (cookie) headers.cookie = cookie;
-    if (init.body !== undefined) headers['content-type'] = 'application/json';
-    return app.request(path, { method: init.method ?? 'GET', headers, body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)) });
+    if (jar.size) headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    return keep(await app.request(path, { method: init.method ?? 'GET', headers, body: init.body }));
+  };
+  const req = async (path: string, init: { method?: string; body?: unknown; raw?: string; headers?: Record<string, string> } = {}) =>
+    send(path, {
+      method: init.method,
+      headers: { ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(init.headers ?? {}) },
+      body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
+    });
+  /** Makes a passkey in this browser: the first after an email link, or another later. */
+  const makePasskey = async (id: string) => {
+    const o = await req('/api/passkey/register/options', { method: 'POST' });
+    if (!o.ok) return o;
+    const { challenge } = (await o.json()) as { challenge: string };
+    return req('/api/passkey/register/verify', { method: 'POST', body: { response: { id, challenge }, name: 'iPhone' } });
+  };
+  /** Uses a passkey in this browser, signed well or badly. */
+  const usePasskey = async (id: string, sig = 'good') => {
+    const { challenge } = (await (await req('/api/passkey/login/options', { method: 'POST' })).json()) as { challenge: string };
+    return req('/api/passkey/login/verify', { method: 'POST', body: { response: { id, challenge, sig } } });
   };
   /** The token in the newest sign-in email. */
   const lastToken = () => decodeURIComponent([...mail].reverse().find((m) => m.text.includes('/auth/verify'))!.text.match(/token=(\S+)/)![1]);
   /** Presses the button on the page a sign-in link opens. */
   const confirm = (t: string, headers: Record<string, string> = {}) =>
-    app.request('/auth/verify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams({ token: t }).toString() });
+    send('/auth/verify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams({ token: t }).toString() });
+  /** Signs in as a browser would: the email link, then the owner's passkey, made the first time. */
   const signIn = async (email = 'owner@example.com', next?: string) => {
     await req('/api/auth/request', { method: 'POST', body: { email, next } });
     const res = await confirm(lastToken());
-    cookie = (res.headers.get('set-cookie') ?? '').split(';')[0];
+    const id = `cred-${email.toLowerCase()}`;
+    const has = (db.prepare('SELECT COUNT(*) AS n FROM passkeys WHERE id = ?').get(id) as { n: number }).n > 0;
+    await (has ? usePasskey(id) : makePasskey(id));
     return res;
   };
   return {
@@ -59,9 +112,12 @@ const harness = (over: Partial<Config> = {}) => {
     signIn,
     lastToken,
     confirm,
+    makePasskey,
+    usePasskey,
+    jar,
     advance: (ms: number) => void (clock += ms),
     now: () => clock,
-    signOut: () => void (cookie = ''),
+    signOut: () => jar.clear(),
     failMail: (on: boolean) => void (mailFails = on),
   };
 };
@@ -80,7 +136,7 @@ describe('signing in by emailed link', () => {
     expect(opened.headers.get('set-cookie')).toBeNull();
     const first = await h.signIn();
     expect(first.status).toBe(303);
-    expect(first.headers.get('location')).toBe('/tank');
+    expect(first.headers.get('location')).toBe('/passkey?next=%2Ftank');
     expect(first.headers.get('set-cookie')).toMatch(/HttpOnly/i);
     expect(first.headers.get('set-cookie')).toMatch(/Secure/i);
     const me = await (await h.req('/api/me')).json();
@@ -372,7 +428,7 @@ describe('safety', () => {
     }
     // A link asked for from the account page brings the owner back there, fresh.
     const back = await h.signIn('owner@example.com', '/account');
-    expect(back.headers.get('location')).toBe('/account');
+    expect(back.headers.get('location')).toBe('/passkey?next=%2Faccount');
     expect((await h.req('/api/key', { method: 'PUT', body: { key } })).status).toBe(200);
   });
 
@@ -449,5 +505,109 @@ describe('the database', () => {
     const cols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(['api_key_hint', 'api_key_checked_at', 'api_key_ok']));
     expect((db.prepare('SELECT email FROM users').get() as { email: string }).email).toBe('a@example.com');
+  });
+});
+
+describe('passkeys', () => {
+  /** Follows an email link without passing the passkey. */
+  const emailOnly = async (h: ReturnType<typeof harness>, email = 'owner@example.com') => {
+    await h.req('/api/auth/request', { method: 'POST', body: { email } });
+    return h.confirm(h.lastToken());
+  };
+
+  it('opens nothing on an email link alone', async () => {
+    const h = harness();
+    await emailOnly(h);
+    expect(await (await h.req('/api/tank')).json()).toEqual({ error: 'passkey_needed' });
+    expect((await h.req('/tank')).headers.get('location')).toBe('/passkey?next=/tank');
+    expect((await h.req('/account')).headers.get('location')).toBe('/passkey?next=/account');
+    expect(await (await h.req('/api/me')).json()).toEqual({ email: 'owner@example.com', level: 1, passkeys: 0 });
+    expect(await (await h.req('/passkey')).text()).toBe('<html>passkey</html>');
+  });
+
+  it('has a new owner make a passkey, and shows eight recovery codes once', async () => {
+    const h = harness();
+    await emailOnly(h);
+    const res = await h.makePasskey('cred-1');
+    const { codes } = (await res.json()) as { codes: string[] };
+    expect(codes).toHaveLength(8);
+    for (const c of codes) expect(c).toMatch(/^[A-HJKMNP-UX-Z2-9]{5}-[A-HJKMNP-UX-Z2-9]{5}$/);
+    expect((await h.req('/api/tank')).status).toBe(200);
+    expect(h.mail.some((m) => m.text.includes('passkey named IPHONE was added'))).toBe(true);
+    const stored = JSON.stringify(h.db.prepare('SELECT * FROM recovery_codes').all());
+    expect(stored).not.toContain(codes[0].replace('-', ''));
+  });
+
+  it('asks a returning owner for their passkey after the email link, and refuses a bad or foreign one', async () => {
+    const h = harness();
+    await h.signIn('a@example.com');
+    await h.signIn('b@example.com');
+    h.signOut();
+    await emailOnly(h, 'a@example.com');
+    // A browser that only has the email link cannot add a passkey of its own to the account.
+    expect(await (await h.req('/api/passkey/register/options', { method: 'POST' })).json()).toEqual({ error: 'passkey_needed' });
+    expect((await h.usePasskey('cred-a@example.com', 'bad')).status).toBe(400);
+    expect(await (await h.usePasskey('cred-b@example.com')).json()).toEqual({ error: 'unknown_passkey' });
+    expect((await h.req('/api/tank')).status).toBe(401);
+    expect((await h.usePasskey('cred-a@example.com')).status).toBe(200);
+    expect((await h.req('/api/tank')).status).toBe(200);
+  });
+
+  it('signs in with the passkey alone, without an email', async () => {
+    const h = harness();
+    await h.signIn();
+    h.signOut();
+    expect((await h.usePasskey('cred-owner@example.com')).status).toBe(200);
+    expect((await (await h.req('/api/me')).json()).level).toBe(2);
+  });
+
+  it('uses each challenge once', async () => {
+    const h = harness();
+    await h.signIn();
+    h.signOut();
+    const { challenge } = (await (await h.req('/api/passkey/login/options', { method: 'POST' })).json()) as { challenge: string };
+    const wa = h.jar.get('st_wa')!;
+    const body = { response: { id: 'cred-owner@example.com', challenge, sig: 'good' } };
+    expect((await h.req('/api/passkey/login/verify', { method: 'POST', body })).status).toBe(200);
+    h.signOut();
+    h.jar.set('st_wa', wa);
+    expect(await (await h.req('/api/passkey/login/verify', { method: 'POST', body })).json()).toEqual({ error: 'expired' });
+  });
+
+  it('lets a recovery code stand in for a lost passkey, once each, with a limit on guesses', async () => {
+    const h = harness();
+    await emailOnly(h);
+    const { codes } = (await (await h.makePasskey('cred-1')).json()) as { codes: string[] };
+    h.signOut();
+    await emailOnly(h);
+    expect((await h.req('/api/recovery/use', { method: 'POST', body: { code: 'AAAAA-AAAAA' } })).status).toBe(400);
+    const used = await h.req('/api/recovery/use', { method: 'POST', body: { code: codes[3].toLowerCase() } });
+    expect(await used.json()).toEqual({ ok: true, left: 7 });
+    expect((await h.req('/api/tank')).status).toBe(200);
+    h.signOut();
+    await emailOnly(h);
+    expect((await h.req('/api/recovery/use', { method: 'POST', body: { code: codes[3] } })).status).toBe(400);
+    for (let i = 0; i < 9; i++) await h.req('/api/recovery/use', { method: 'POST', body: { code: `WRONG${i}` } });
+    expect((await h.req('/api/recovery/use', { method: 'POST', body: { code: codes[4] } })).status).toBe(429);
+  });
+
+  it('keeps the last passkey, and needs the passkey confirmed lately to change them', async () => {
+    const h = harness();
+    await h.signIn();
+    expect(await (await h.req('/api/passkeys/cred-owner@example.com', { method: 'DELETE' })).json()).toEqual({ error: 'last_passkey' });
+    expect((await h.makePasskey('cred-laptop')).status).toBe(200);
+    expect((await (await h.req('/api/passkeys')).json()).passkeys).toHaveLength(2);
+    h.advance(16 * 60_000);
+    expect(await (await h.req('/api/passkeys/cred-laptop', { method: 'DELETE' })).json()).toEqual({ error: 'reauth' });
+    expect(await (await h.req('/api/passkey/register/options', { method: 'POST' })).json()).toEqual({ error: 'reauth' });
+    await h.usePasskey('cred-owner@example.com');
+    expect((await h.req('/api/passkeys/cred-laptop', { method: 'DELETE' })).status).toBe(200);
+  });
+
+  it('treats a session from before passkeys as an email sign-in', async () => {
+    const h = harness();
+    await h.signIn();
+    h.db.prepare('UPDATE sessions SET level = 1, verified_at = NULL').run();
+    expect(await (await h.req('/api/tank')).json()).toEqual({ error: 'passkey_needed' });
   });
 });

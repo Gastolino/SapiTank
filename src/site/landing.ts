@@ -1,6 +1,7 @@
 /** The landing page: the empty tank, the sign-in form, or a way back in for an owner already signed in. */
 import { $, ApiError, api, notice } from './api';
 import { runEmptyTank } from './emptyTank';
+import { passkeyTrouble, usePasskey } from './passkeyClient';
 
 runEmptyTank($<HTMLCanvasElement>('tank'));
 
@@ -9,14 +10,30 @@ if (q.get('link') === 'expired') notice('That link has expired or was used. Ask 
 else if (q.get('signin')) notice('Sign in to visit your tank.');
 else if (q.get('deleted')) notice('Your account and your tank are deleted.');
 
-void api<{ email: string }>('/api/me').then(
+void api<{ email: string; level: number }>('/api/me').then(
   (me) => {
     $('who').textContent = me.email;
     $('signed-in').hidden = false;
     $('signin').hidden = true;
+    // A browser that followed an email link but has not passed the passkey goes back to finish.
+    $('in-rows').hidden = me.level < 2;
+    $('halfway').hidden = me.level >= 2;
   },
   () => undefined,
 );
+
+$('passkey-button').addEventListener('click', async () => {
+  const button = $<HTMLButtonElement>('passkey-button');
+  button.disabled = true;
+  try {
+    await usePasskey();
+    location.href = '/tank';
+  } catch (err) {
+    notice(passkeyTrouble(err));
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $('about-button').addEventListener('click', () => {
   const about = $('about');

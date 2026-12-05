@@ -27,6 +27,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.19.19",
+    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/server": "^13.3.3",
     "hono": "^4.13.23"
   }
 }

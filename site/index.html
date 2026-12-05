@@ -27,14 +27,20 @@
           <label class="check"><input id="adult" type="checkbox" required /> <span>I am 18 or older</span></label>
           <button type="submit">Send me a link</button>
         </form>
-        <p class="dim" style="margin-top: calc(var(--p) * 3)">No password. A link comes by email.</p>
+        <p class="dim" style="margin-top: calc(var(--p) * 3)">No password. A link comes by email, then your passkey opens the tank.</p>
+        <div class="rows" style="margin-top: calc(var(--p) * 3)">
+          <button id="passkey-button" type="button">Sign in with a passkey</button>
+        </div>
       </section>
 
       <section class="menu" id="signed-in" hidden>
         <h2 id="who"></h2>
-        <div class="rows">
+        <div class="rows" id="in-rows">
           <a class="button" href="/tank">Go to your tank</a>
           <a class="button" href="/account">Me</a>
+        </div>
+        <div class="rows" id="halfway" hidden>
+          <a class="button" href="/passkey">Finish signing in</a>
         </div>
       </section>
 

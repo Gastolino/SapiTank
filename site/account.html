@@ -18,9 +18,9 @@
       <div class="note" id="notice" role="status"></div>
 
       <section class="menu" id="reauth" hidden>
-        <h2>Sign in again</h2>
-        <p>Changing the key, emptying the tank and deleting the account need a sign-in from the last fifteen minutes.</p>
-        <div class="rows"><button id="reauth-send" type="button">Email me a link</button></div>
+        <h2>Confirm it is you</h2>
+        <p>Changing the key or the passkeys, emptying the tank and deleting the account need your passkey, used in the last fifteen minutes.</p>
+        <div class="rows"><button id="reauth-use" type="button">Use my passkey</button></div>
       </section>
 
       <section class="menu">
@@ -49,6 +49,22 @@
       <section class="menu">
         <h2>What your fish may know</h2>
         <div class="rows" id="links"></div>
+      </section>
+
+      <section class="menu">
+        <h2>Passkeys</h2>
+        <p>Your tank opens only with one of these, or with an email link and a recovery code.</p>
+        <div class="rows" id="passkeys"></div>
+        <div class="rows"><button id="passkey-add" type="button">Add a passkey on this device</button></div>
+        <p class="dim" id="codes-left" style="margin-top: calc(var(--p) * 3)"></p>
+        <div class="rows"><button id="codes-new" type="button">Make new recovery codes</button></div>
+      </section>
+
+      <section class="menu" id="codes" hidden>
+        <h2>Your recovery codes</h2>
+        <p>Keep these somewhere safe, away from this device. The old codes no longer work. These are shown only now.</p>
+        <div id="code-list" style="margin-bottom: calc(var(--p) * 4)"></div>
+        <div class="rows"><button id="copy" type="button">Copy them</button><button id="codes-done" type="button">I have saved them</button></div>
       </section>
 
       <section class="menu">
