@@ -9,7 +9,7 @@ import { INK, PAPER, dither, hazeDrops } from '../render/raster';
 import type { Pixel, Pt, Raster } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { AdultForm, Illness } from '../world/types';
-import type { DorsalShape, Genome, TailShape } from '../world/genome';
+import type { DorsalShape, Genome, Lateral, Pattern, Scales, TailShape } from '../world/genome';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
 
@@ -71,6 +71,59 @@ const shapeOf = (look: FishLook): Shape => {
     finLength: 1 + (g.finLength - 1) * k,
   };
 };
+
+/**
+ * The markings as they show at this stage, as tones from 0 (paper) to 16 (ink): none in a fry,
+ * fainter and coarser in a juvenile, and all of them in a grown fish. Scales, the tail spot and
+ * spotted fins are too fine for a juvenile and show only from adult size.
+ */
+interface Marks {
+  pattern: Pattern;
+  count: number;
+  size: number;
+  /** The body's tone, and whether it is dark enough to show its marks pale. */
+  base: number;
+  dark: boolean;
+  /** The marks' tone. */
+  mark: number;
+  scales: Scales;
+  lateral: Lateral;
+  tailSpot: boolean;
+  finSpots: boolean;
+}
+
+const marksOf = (look: FishLook): Marks | null => {
+  const g = look.genome;
+  if (!g || look.stage === 'fry') return null;
+  const adult = look.stage !== 'juvenile';
+  const tone = g.tone * (adult ? 1 : 0.6);
+  const dark = tone > 0.62;
+  const base = dark ? Math.round(9 + (3 * (tone - 0.62)) / 0.38) : tone > 0.38 ? Math.round(1 + (3 * (tone - 0.38)) / 0.24) : 0;
+  const strength = g.markStrength * (adult ? 1 : 0.6);
+  const mark = dark ? clamp(Math.min(base - 7, Math.round(4 - 4 * strength)), 0, 16) : clamp(Math.max(base + 7, Math.round(adult ? 11 + 5 * strength : 10 + 3 * strength)), 0, 16);
+  // A juvenile shows only the bold patterns, and few of each mark: mottling, spotted fins and a
+  // solid lateral line are too fine for its size.
+  const fine = g.pattern === 'mottled' || g.pattern === 'finspots';
+  return {
+    pattern: adult || !fine ? g.pattern : 'none',
+    count: adult ? g.marks : Math.min(g.marks, 4.4),
+    size: adult ? g.markSize : Math.max(0.6, g.markSize),
+    base,
+    dark,
+    mark,
+    scales: adult ? g.scales : 'none',
+    lateral: adult || g.lateral !== 'solid' ? g.lateral : 'dotted',
+    tailSpot: adult && g.tailSpot,
+    finSpots: adult && g.pattern === 'finspots',
+  };
+};
+
+/** One ray of a fin, from where it leaves the body to its tip; k keys its thinning for depth. */
+interface FinRay {
+  base: Pt;
+  tip: Pt;
+  k: number;
+}
 
 /** Length of each tail ray, as a factor, by its place across the fan: u from -1 to 1, a = |u|. */
 const tailRay = (shape: TailShape | null, a: number, spread: number): number => {
@@ -229,6 +282,140 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
   }
 };
 
+const mod = (a: number, m: number): number => ((a % m) + m) % m;
+
+/**
+ * Shades a marked body: the outline, the gill arc, the pattern in the marks' tone over the body's
+ * tone, the lateral line, the scales and the tail spot, each pixel from where it lies on the body
+ * (s along it at full size, v across it from -1 to 1), so the markings move with the fish. Lines
+ * drawn over the markings take the colour that contrasts with what lies beneath them.
+ */
+const markedShader = (
+  m: Marks,
+  look: FishLook,
+  f: Frame,
+  body: FishView,
+  gillS: number,
+): ((s: number, v: number, lat: number, wv: number, sa: number, sb: number) => Pixel) => {
+  const { wp, wm, W, backSide } = f;
+  const seg = body.baseSegLen;
+  const kscale = body.segLen / Math.max(1e-6, seg);
+  const Lf = seg * (JOINTS - 1);
+  const Wf = W / kscale;
+  const eyeS = (Math.max(1, Math.round(JOINTS * 0.09)) / (JOINTS - 1)) * Lf;
+  const trunk0 = gillS + 1;
+  const trunk1 = Lf * 0.93;
+  const iTS = Math.round((JOINTS - 1) * 0.77);
+  const spotS = 0.77 * Lf;
+  const spotR = Math.max(1.5, 0.72 * Math.min(wp[iTS], wm[iTS]));
+  const adult = look.stage !== 'juvenile';
+  const big = look.stage === 'behemoth';
+  const cell = m.scales === 'coarse' ? (big ? 9 : 7) : m.scales === 'diamond' ? (big ? 7 : 6) : big ? 6 : 5;
+  // Small marks need a strong tone to read at all.
+  const strong = m.dark ? Math.min(m.mark, 2) : Math.max(m.mark, 13);
+  const patterned = m.pattern !== 'none' && m.pattern !== 'finspots';
+  const seed = look.seed;
+  const ich = look.illness.ich;
+  const scars = look.form?.scars ?? 0;
+  const blot = look.form?.blotches ?? 0;
+  const ink = (sa: number, sb: number, tone: number): Pixel => (dither(sa, sb, tone) ? INK : PAPER);
+
+  /** The tone of the pattern where d runs from -1 at the belly to 1 at the back and y is across at full size, toward the back; -1 off it. */
+  const patternAt = (s: number, d: number, y: number): number => {
+    switch (m.pattern) {
+      case 'bars': {
+        if (s < trunk0 || s > trunk1 || Math.abs(d) > 0.97) return -1;
+        const n = clamp(Math.round(m.count), 2, 8);
+        const ph = ((s - trunk0) / (trunk1 - trunk0)) * n;
+        return ph - Math.floor(ph) < 0.26 + 0.3 * m.size ? m.mark : -1;
+      }
+      case 'stripes': {
+        if (s < eyeS + Wf * 0.4 || s > trunk1) return -1;
+        const n = m.count < 4.5 ? 1 : m.count < 7 ? 2 : 3;
+        const half = (0.12 + 0.12 * m.size) * (n === 1 ? 1.4 : n === 3 ? 0.8 : 1);
+        const centres = n === 1 ? [0.08] : n === 2 ? [0.45, -0.3] : [0.58, 0.02, -0.55];
+        for (const c of centres) if (Math.abs(d - c) < half) return m.mark;
+        return -1;
+      }
+      case 'spots': {
+        if (s < trunk0 || s > Lf * 0.9) return -1;
+        // Each spot sits in a cell of its own, so spots never run together.
+        const cs = 3.6 + 4.4 * m.size;
+        const ci = Math.floor(s / cs);
+        const cj = Math.floor((y + 64) / cs);
+        if (hash2(ci, cj, seed + 11) > 0.2 + 0.06 * m.count) return -1;
+        const jx = (hash2(ci, cj, seed + 12) - 0.5) * cs * 0.25;
+        const jy = (hash2(ci, cj, seed + 13) - 0.5) * cs * 0.25;
+        return Math.hypot(s - (ci + 0.5) * cs - jx, y + 64 - (cj + 0.5) * cs - jy) < cs * 0.27 + 0.45 ? strong : -1;
+      }
+      case 'saddle': {
+        if (s < gillS || s > trunk1) return -1;
+        const n = clamp(Math.round(m.count / 2), 1, 4);
+        const ph = ((s - gillS) / (trunk1 - gillS)) * n;
+        const fr = ph - Math.floor(ph);
+        if (fr < 0.12 || fr > 0.72) return -1;
+        return d > 1 - (0.9 + 0.7 * m.size) * Math.sin((Math.PI * (fr - 0.12)) / 0.6) ? (m.dark ? Math.min(m.mark, 4) : Math.max(m.mark, 10)) : -1;
+      }
+      case 'eyebar': {
+        const w = Math.max(1, Wf * (0.22 + 0.2 * m.size));
+        if (Math.abs(s - eyeS) < w) return strong;
+        // With many marks, a second bar behind the gills, as a clownfish wears.
+        if (m.count > 5.5 && Math.abs(s - gillS - Wf * 0.9) < w * 0.9) return strong;
+        return -1;
+      }
+      case 'bellyline':
+        if (s < gillS || s > trunk1) return -1;
+        return d < -0.45 + 0.25 * m.size && d > -0.8 ? m.mark : -1;
+      case 'mottled': {
+        if (s < gillS * 0.6) return -1;
+        const sc = 2.6 + 2 * m.size;
+        return noise2(s / sc, (y + 64) / (sc * 0.8), seed + 21) > 0.62 - 0.05 * m.count ? m.mark : -1;
+      }
+      default:
+        return -1;
+    }
+  };
+
+  return (s, v, lat, wv, sa, sb) => {
+    const av = Math.abs(v);
+    if (av > 1 - 1.05 / wv) return INK;
+    // On a dark body a pale rim inside the outline keeps the fish's edge readable.
+    if (m.dark && av > 1 - 2.1 / wv) return PAPER;
+    const pt = patternAt(s, v * backSide, (lat * backSide) / kscale);
+    const ground = pt >= 0 ? pt : m.base;
+    const contrast: Pixel = ground >= 8 ? PAPER : INK;
+    // Gill arc behind the head.
+    if (Math.abs(s - gillS - (1 - v * v) * W * 0.45) < 0.55) return contrast;
+    if (ich > 0.15) {
+      const ci = Math.floor(s / 3);
+      const cj = Math.floor(sb / 3);
+      if (hash2(ci, cj, seed + 5) < ich * 0.35) return sa - ci * 3 === 1 && sb - cj * 3 === 1 ? INK : PAPER;
+    }
+    if (scars > 0.2) {
+      const k = Math.floor(s / 9);
+      if (hash2(k, 3, seed) < scars * 0.6 && Math.abs((s % 9) - (lat + 4)) < 0.5) return PAPER;
+    }
+    if (blot > 0.1 && noise2(s / 6, v * 1.6 + seed * 0.001, seed) > 0.55 - blot * 0.3) return ink(sa, sb, m.dark ? Math.max(0, m.base - 7) : 10);
+    if (m.tailSpot) {
+      const dd = Math.hypot((s - spotS) * kscale, lat);
+      if (dd < spotR * 0.7) return m.dark ? PAPER : INK;
+      if (dd < spotR + 0.8) return m.dark ? INK : PAPER;
+    }
+    if (m.lateral !== 'none' && Math.abs(lat) < 0.5 && s > gillS && s < trunk1 && (m.lateral === 'solid' || sa % 2 === 0)) return contrast;
+    // The marks cover the scales, so they read as whole shapes.
+    if (pt >= 0) return ink(sa, sb, pt);
+    if (m.scales !== 'none' && s > trunk0 && av < 0.92) {
+      // Between marks the scales are dotted, so the ground stays light and the marks stand out.
+      if ((mod(sa + sb, cell) === 0 || mod(sa - sb, cell) === 0) && (!patterned || (sa & 1) === 0)) return contrast;
+      // Diamond scales shade every other scale, like a harlequin's coat.
+      if (m.scales === 'diamond' && ((Math.floor((sa + sb) / cell) + Math.floor((sa - sb) / cell)) & 1) === 0)
+        return ink(sa, sb, m.dark ? m.base - 5 : m.base + 4);
+    }
+    if (adult && !m.dark && av > 0.7 && s > gillS) return ink(sa, sb, Math.max(4, m.base + 2));
+    return ink(sa, sb, m.base);
+  };
+};
+
 export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt | null, time: number): void => {
   const squash = body.squash;
   if (squash <= 0.3 && !look.dead) {
@@ -250,13 +437,43 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     for (let i = 0; i <= steps; i++) if (((i * 5 + k) & 15) >= hz) r.set(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, INK);
   };
   const form = look.form;
+  const finrot = look.illness.finrot;
+  const mk = marksOf(look);
+  /**
+   * A fin from its rays: each ray, the membrane edge from tip to tip unless the fin is spiny or
+   * bare, and the spots of a fish whose fins are spotted, set between the rays so they show.
+   */
+  const drawFin = (rays: FinRay[], kind: 'fold' | 'spiny' | 'bare'): void => {
+    let prev: FinRay | null = null;
+    const kept = rays.map((f) => keep(Math.round(f.tip.x), Math.round(f.tip.y)));
+    rays.forEach((f, idx) => {
+      if (kept[idx]) {
+        ray(f.base.x, f.base.y, f.tip.x, f.tip.y, f.k);
+        if (prev && finrot < 0.4 && kind === 'fold') ray(prev.tip.x, prev.tip.y, f.tip.x, f.tip.y, f.k + 3);
+      }
+      prev = f;
+    });
+    if (!mk?.finSpots || kind === 'bare') return;
+    for (let idx = 1; idx < rays.length; idx++) {
+      if (!kept[idx] || !kept[idx - 1]) continue;
+      const a = rays[idx - 1];
+      const b = rays[idx];
+      const m = idx % 2 ? 0.42 : 0.74;
+      const pa = { x: a.base.x + (a.tip.x - a.base.x) * m, y: a.base.y + (a.tip.y - a.base.y) * m };
+      const pb = { x: b.base.x + (b.tip.x - b.base.x) * m, y: b.base.y + (b.tip.y - b.base.y) * m };
+      const short = Math.min(Math.hypot(a.tip.x - a.base.x, a.tip.y - a.base.y), Math.hypot(b.tip.x - b.base.x, b.tip.y - b.base.y));
+      if (short < 3 || Math.hypot(pa.x - pb.x, pa.y - pb.y) < 2.2) continue;
+      const cx = (pa.x + pb.x) / 2;
+      const cy = (pa.y + pb.y) / 2;
+      ray(cx, cy, cx, cy, b.k + 5);
+    }
+  };
   const finScale = form?.finScale ?? 1;
   const tailScale = form?.tailScale ?? 1;
   const fade = look.fade;
   const keep = (x: number, y: number) => fade <= 0 || hash2(x, y, 31) >= fade;
 
   // ---- fins behind the body
-  const finrot = look.illness.finrot;
   if (look.stage === 'fry') {
     for (let i = Math.round(JOINTS * 0.35); i < JOINTS; i += 1)
       for (const side of [-1, 1]) {
@@ -270,8 +487,9 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     // rays joined by a membrane edge, except where the dorsal fin is spiny. A plain fish has the same
     // long fold on both edges.
     const step = Math.max(1, Math.round(2.6 / Math.max(seg, 0.2)));
-    const prevTip: (Pt | null)[] = [null, null];
     const spiny = shape.dorsal === 'spiny';
+    const runs: { rays: FinRay[]; spiny: boolean }[] = [];
+    const open: (FinRay[] | null)[] = [null, null];
     let odd = false;
     for (let i = Math.round(JOINTS * 0.2); i <= Math.round(JOINTS * 0.92); i += step) {
       const t = i / (JOINTS - 1);
@@ -286,7 +504,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
         const side = si ? 1 : -1;
         const len = W * 0.55 * finScale * shape.finLength * (side === backSide ? dorsal : anal) * (1 - finrot * 0.5);
         if (len < 0.8) {
-          prevTip[si] = null;
+          open[si] = null;
           continue;
         }
         const ex = q[i].x + n[i].x * wd(i, side) * side;
@@ -295,15 +513,16 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
         const dy = n[i].y * side + (ty / tl) * 0.9;
         const dl = Math.hypot(dx, dy) || 1;
         const rough = finrot > 0.2 ? 1 - finrot * hash2(i, side, look.seed) : 1;
-        const tip = { x: ex + (dx / dl) * len * rough, y: ey + (dy / dl) * len * rough };
-        if (keep(Math.round(tip.x), Math.round(tip.y))) {
-          ray(ex, ey, tip.x, tip.y, i);
-          const p = prevTip[si];
-          if (p && finrot < 0.4 && !(spiny && side === backSide)) ray(p.x, p.y, tip.x, tip.y, i + 3);
+        let run = open[si];
+        if (!run) {
+          run = [];
+          open[si] = run;
+          runs.push({ rays: run, spiny: spiny && side === backSide });
         }
-        prevTip[si] = tip;
+        run.push({ base: { x: ex, y: ey }, tip: { x: ex + (dx / dl) * len * rough, y: ey + (dy / dl) * len * rough }, k: i });
       }
     }
+    for (const run of runs) drawFin(run.rays, run.spiny ? 'spiny' : 'fold');
   }
 
   // Tail fin: a fan of rays, forked in the middle.
@@ -317,7 +536,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     // Head-on, the tail fin hides behind the body; only its tips show above and below.
     const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * shape.tailLength * (squash < 0.35 ? 0.55 : 1);
     const en = n[JOINTS - 1];
-    let prev: Pt | null = null;
+    const fan: FinRay[] = [];
     for (let k = 0; k < rays; k++) {
       const u = (k / (rays - 1)) * 2 - 1;
       const ra = a + u * spread;
@@ -327,13 +546,9 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       const rough = 1 - finrot * 0.7 * (0.4 + 0.6 * hash2(k, 7, look.seed));
       const len = baseLen * fork * rough;
       // Seen from the front the tail fin is edge-on, so it narrows with the body.
-      const tip = { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len };
-      if (keep(Math.round(tip.x), Math.round(tip.y))) {
-        ray(end.x, end.y, tip.x, tip.y, k * 7);
-        if (prev && look.stage !== 'fry' && finrot < 0.4) ray(prev.x, prev.y, tip.x, tip.y, k * 7 + 2);
-      }
-      prev = tip;
+      fan.push({ base: end, tip: { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len }, k: k * 7 });
     }
+    drawFin(fan, look.stage === 'fry' ? 'bare' : 'fold');
   }
 
   // The pectoral fin, paddling low on the flank: seen side-on it shows below the belly, never on the back.
@@ -364,6 +579,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   // The gill arc sits a fifth of the way back, measured at full size like the markings.
   const gillS = 0.2 * body.baseSegLen * (JOINTS - 1);
   const cell = look.stage === 'behemoth' ? 6 : 5;
+  const shadeMarked = mk ? markedShader(mk, look, f, body, gillS) : null;
   for (let i = 0; i < JOINTS - 1; i++) {
     const a = q[i];
     const b = q[i + 1];
@@ -398,6 +614,12 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       const av = Math.abs(v);
       const s = (i + tau) * seg;
       const sa = Math.floor(s);
+      if (shadeMarked) {
+        // Marked in body space toward the back, so the markings look the same facing either way.
+        lastSa = sa;
+        lastSb = Math.floor(lat * backSide + 64);
+        return shadeMarked(s, v, lat, wv, sa, lastSb);
+      }
       const sb = Math.floor(lat + 64);
       lastSa = sa;
       lastSb = sb;

@@ -10,6 +10,9 @@ import type { Genes } from './types';
 
 export type TailShape = 'round' | 'square' | 'forked' | 'deepfork' | 'spade' | 'lyre' | 'sword' | 'veil';
 export type DorsalShape = 'round' | 'low' | 'spiny' | 'split' | 'sail';
+export type Pattern = 'none' | 'bars' | 'stripes' | 'spots' | 'saddle' | 'eyebar' | 'bellyline' | 'mottled' | 'finspots';
+export type Scales = 'none' | 'fine' | 'coarse' | 'diamond';
+export type Lateral = 'none' | 'dotted' | 'solid';
 
 export interface Genome {
   /** How deep the body is for its length, as a factor on the stage's usual depth: 0.75 to 1.45. */
@@ -26,6 +29,21 @@ export interface Genome {
   dorsal: DorsalShape;
   /** Height of the dorsal and anal fins, as a factor: 0.8 to 1.4. */
   finLength: number;
+
+  // Markings, in two colours: marks on the body's own tone.
+  pattern: Pattern;
+  /** How many marks: bars, saddles and stripes, and how thickly spots lie: 2 to 8. */
+  marks: number;
+  /** How large each mark is: 0 small to 1 large. */
+  markSize: number;
+  /** How strongly the marks show: 0 faint to 1 solid. */
+  markStrength: number;
+  /** The body's tone: 0 pale to 1 dark. A dark body shows its marks pale. */
+  tone: number;
+  scales: Scales;
+  lateral: Lateral;
+  /** A dark eyespot ringed with pale at the base of the tail. */
+  tailSpot: boolean;
 }
 
 const TAILS: [TailShape, number][] = [
@@ -45,6 +63,31 @@ const DORSALS: [DorsalShape, number][] = [
   ['spiny', 15],
   ['split', 15],
   ['sail', 10],
+];
+
+const PATTERNS: [Pattern, number][] = [
+  ['none', 20],
+  ['bars', 18],
+  ['spots', 15],
+  ['stripes', 12],
+  ['saddle', 9],
+  ['bellyline', 8],
+  ['eyebar', 7],
+  ['mottled', 6],
+  ['finspots', 5],
+];
+
+const SCALES: [Scales, number][] = [
+  ['fine', 40],
+  ['coarse', 25],
+  ['none', 20],
+  ['diamond', 15],
+];
+
+const LATERALS: [Lateral, number][] = [
+  ['dotted', 55],
+  ['none', 25],
+  ['solid', 20],
 ];
 
 /** A small generator of its own (mulberry32), so a genome never draws on the world's random numbers. */
@@ -84,6 +127,15 @@ export const rollGenome = (seed: number): Genome => {
     tailLength: mid(rnd, 0.8, 1.4),
     dorsal: pick(rnd(), DORSALS),
     finLength: mid(rnd, 0.8, 1.4),
+    // Drawn after the shape, so the shape of a fish saved before markings existed stays as it was.
+    pattern: pick(rnd(), PATTERNS),
+    marks: mid(rnd, 2, 8),
+    markSize: rnd(),
+    markStrength: mid(rnd, 0, 1),
+    tone: rnd() ** 2,
+    scales: pick(rnd(), SCALES),
+    lateral: pick(rnd(), LATERALS),
+    tailSpot: rnd() < 0.12,
   };
 };
 
