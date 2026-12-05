@@ -10,6 +10,7 @@ import { CORPSE_MINUTES } from '../world/constants';
 import { hungerOf, lengthFor } from '../world/biology';
 import type { WorldState } from '../world/types';
 import {
+  conditionOf,
   eatPellet,
   effectiveStress,
   hourOfDay,
@@ -390,6 +391,8 @@ export class Creature {
       seed: fish.genes.seed % 100000,
       gulp: this.brain.gulp > 0 ? 1 : 0,
       genome: genomeOf(fish.genes),
+      torn: fish.torn ?? 0,
+      fed: conditionOf(fish),
     };
     const lookAt = this.brain.lookAt ?? pointer;
     const hole = inside > 0 && den ? this.lastPois.find((p) => p.key === den.key)?.hole ?? null : null;

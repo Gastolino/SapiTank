@@ -85,6 +85,8 @@ export interface FishState {
   eggDays: number;
   /** Whether the fish looks unwell now, so the warning fires once per spell of illness. */
   unwell: boolean;
+  /** How torn its fins are from fin rot, 0 to 1; they mend over about a week once it clears. Absent until fin rot first touches it. */
+  torn?: number;
 }
 
 export interface Pellet {

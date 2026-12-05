@@ -80,12 +80,16 @@ describe('neglect has consequences', () => {
       if (w.fish?.alive && (h === 8 || h === 19)) feedDirect(w, mealSize(w.fish.growth));
     });
     const parent = s.fish!;
-    const parentTraits = { ...parent.traits };
     parent.name = 'Nori';
+    // Its temperament drifts while it lives, so the egg inherits the one it died with.
+    let parentTraits = { ...parent.traits };
     let diedAfterHours = -1;
     for (let hr = 0; hr < 10 * 24; hr++) {
       advance(s, 3600, { ownerPresent: false });
-      if (diedAfterHours < 0 && (!s.fish || !s.fish.alive)) diedAfterHours = hr;
+      if (diedAfterHours < 0 && (!s.fish || !s.fish.alive)) {
+        diedAfterHours = hr;
+        parentTraits = { ...parent.traits };
+      }
       if (s.egg) break;
     }
     expect(diedAfterHours / 24).toBeGreaterThan(3.5);

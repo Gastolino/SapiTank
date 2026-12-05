@@ -65,7 +65,11 @@ npm run dev:server
 
 ## Every fish is its own
 
-Each fish is born with its own body and fins: deeper or slimmer, an arched back or a full belly, and one of eight tails and five dorsal fins, some of them seldom seen. Every fry looks alike; a juvenile starts to show its shape and a grown fish shows all of it. How you cared for it while it was young then marks the adult: large eyes from time together and teaching, long fins from music, a broad tail from walks and time outdoors, barbels from play, camouflage from a comfortable tank, and scars from neglect, each by how much of it the fish had.
+Each fish is born with its own body, face and markings. Its body may be deep or slim, with an arched back or a full belly, a round, pointed or blunt head, one of eight tails and five dorsal fins, and small pelvic fins or long feelers. It may wear bars, stripes, spots, a saddle, an eye bar, a belly line or mottling, on a pale body or a dark one that shows its marks pale, with fine, coarse or diamond scales, a dotted or solid lateral line, sometimes a spot at the base of its tail, and clear, dotted or banded fins. Its eyes may be large or small and set high or low, its mouth turned up or down, and some fish have barbels. Even its tail beat is its own, wider or narrower, quicker or slower. Plain, wild looks are common and fancy ones rare, and there are tens of millions of combinations, so no two fish are alike.
+
+Every fry looks alike. A juvenile starts to show who it is, and a grown fish shows all of it; the finest details, such as scales, barbels and banded fins, appear only once it is grown, and thick lips only on a behemoth. When a fish dies, the egg it leaves takes after it: most of its looks pass on, a little changed, and now and then a wild one comes back.
+
+How you care for it marks it too. While it is young: large eyes from time together and teaching, long fins from music, a broad tail from walks and time outdoors, barbels from play, camouflage from a comfortable tank, and scars from neglect, each by how much of it the fish had. All its life: fins torn by fin rot, which mend over about a week, a gaunt body after short rations and a full one when it is overfed. Its temperament changes slowly as well: time together and kind words make it bolder and more sociable over weeks, while neglect and knocks on the glass make it shyer.
 
 ## The tank's depth
 
