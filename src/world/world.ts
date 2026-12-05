@@ -1110,11 +1110,12 @@ const spawnNear = (s: WorldState, species: PlantSpecies, fx: number, z: number):
   return p;
 };
 
-const SNAIL_SPEED = 0.00006;
-/** A full change of layer takes a hundred seconds; the snail is drawn in the other layer after fifty. */
-const SNAIL_Z_RATE = 0.01;
-/** How far ahead along its path a snail looks for another, about a sprite and a half on a phone. */
-const SNAIL_AHEAD = 0.04;
+/** Along its path per second at normal time: a third of a pixel or so, so a snail visibly creeps and crosses the floor in minutes. */
+const SNAIL_SPEED = 0.0009;
+/** A full change of layer takes a minute, about as fast as it crawls; the snail is drawn in the other layer after half. */
+const SNAIL_Z_RATE = 0.017;
+/** How far ahead along its path a snail looks for another: far enough to change layer before they meet. */
+const SNAIL_AHEAD = 0.09;
 
 /** Each snail keeps its own pace, from its id rather than the dice, so snails crawling together drift apart. */
 const snailSpeed = (n: Snail): number => SNAIL_SPEED * (0.85 + 0.3 * ((n.id * 0.6180339887) % 1));
