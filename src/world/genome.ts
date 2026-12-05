@@ -77,6 +77,12 @@ export interface Genome {
   membrane: Membrane;
   /** Bands across the dorsal, anal and tail fins: none, one, two, or a dark edge. */
   finBands: FinBands;
+
+  // How it swims, as it is drawn: the body and the brain move every fish alike.
+  /** How wide its tail beats, as a factor on the drawn wave: 0.75 to 1.3. */
+  beat: number;
+  /** How quickly its tail beats, as a factor on the drawn wave: 0.8 to 1.25. */
+  beatSpeed: number;
 }
 
 const TAILS: [TailShape, number][] = [
@@ -218,6 +224,8 @@ export const rollGenome = (seed: number): Genome => {
     pectoral: mid(rnd, 0.75, 1.45),
     membrane: pick(rnd(), MEMBRANES),
     finBands: pick(rnd(), FIN_BANDS),
+    beat: mid(rnd, 0.75, 1.3),
+    beatSpeed: mid(rnd, 0.8, 1.25),
   };
 };
 

@@ -71,13 +71,13 @@ const CW = 420;
 const CH = 300;
 const CX = 210;
 const CY = 150;
-const draw = (stage: Stage, growth: number, genome: Genome | null, facing: 1 | -1 = 1, over: Partial<FishLook> = {}, time = 0): Raster => {
+const draw = (stage: Stage, growth: number, genome: Genome | null, facing: 1 | -1 = 1, over: Partial<FishLook> = {}, time = 0, swim = { tailAmp: 0.15, tailPhase: 0.6 }): Raster => {
   const r = new Raster(CW, CH);
   r.clear(CLEAR);
   const L = lengthFor(growth);
   const body = new FishBody(CX + (facing * L) / 2, CY, L, facing > 0 ? 0 : Math.PI, 7);
   const look: FishLook = { stage, form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome, torn: 0, fed: 0, ...over };
-  drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX, y: CY } }, look, null, time);
+  drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, ...swim, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX, y: CY } }, look, null, time);
   return r;
 };
 const inked = (r: Raster): { n: number; minY: number; maxY: number; minX: number; maxX: number } => {
@@ -127,6 +127,8 @@ const WILD: Genome = {
   pectoral: 1,
   membrane: 'clear',
   finBands: 'none',
+  beat: 1,
+  beatSpeed: 1,
 };
 /** The fanciest fish the genome allows, to check what a stage shows and keeps inside its box. */
 const FANCY: Genome = {
@@ -155,6 +157,8 @@ const FANCY: Genome = {
   pectoral: 1.45,
   membrane: 'dotted',
   finBands: 'bands',
+  beat: 1.3,
+  beatSpeed: 1.25,
 };
 const PAPER_PX = 1;
 const INK_PX = 2;
@@ -520,5 +524,49 @@ describe('marks of the fish’s condition', () => {
     const dark: Genome = { ...pale, tone: 1 };
     const turned = (a: Raster, b: Raster) => a.px.reduce((n, p, i) => n + (p === PAPER_PX && b.px[i] === INK_PX ? 1 : 0), 0);
     expect(turned(draw('adult', 30, dark, 1, { form }), draw('adult', 30, dark))).toBeGreaterThan(10);
+  });
+});
+
+describe('how each fish swims, in the drawing only', () => {
+  const swimming = (g: Genome, tailPhase: number, stage: Stage = 'adult', growth = 30) => draw(stage, growth, g, 1, {}, 0, { tailAmp: 0.7, tailPhase });
+
+  it('rolls a tail beat for each fish, most of them near the middle', () => {
+    const rolls = Array.from({ length: 2000 }, (_, i) => rollGenome((i * 2654435761) >>> 0));
+    for (const g of rolls) {
+      expect(g.beat >= 0.75 && g.beat <= 1.3).toBe(true);
+      expect(g.beatSpeed >= 0.8 && g.beatSpeed <= 1.25).toBe(true);
+    }
+    const middling = rolls.filter((g) => Math.abs(g.beatSpeed - 1.025) < 0.11).length / rolls.length;
+    expect(middling).toBeGreaterThan(0.6);
+  });
+
+  it('sweeps a wide beat further than a narrow one', () => {
+    const sweep = (beat: number) => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let k = 0; k < 12; k++) {
+        const b = inked(swimming({ ...WILD, beat }, (k / 12) * Math.PI * 2));
+        lo = Math.min(lo, b.minY);
+        hi = Math.max(hi, b.maxY);
+      }
+      return hi - lo;
+    };
+    expect(sweep(1.3)).toBeGreaterThan(sweep(0.75) + 2);
+  });
+
+  it('beats a quick fish’s tail ahead of a slow one’s, smoothly through the phase the body wraps', () => {
+    const quick = { ...WILD, beatSpeed: 1.2 };
+    expect(differ(swimming(quick, 2), swimming(WILD, 2.4))).toBe(0);
+    expect(differ(swimming(quick, 2), swimming(WILD, 2))).toBeGreaterThan(5);
+    // The body wraps its phase after a thousand turns; the drawn beat carries on without a jump.
+    const odd = { ...WILD, beatSpeed: 1.137 };
+    expect(differ(swimming(odd, Math.PI * 2 * 1000), swimming(odd, 0))).toBeLessThanOrEqual(2);
+  });
+
+  it('shows half the beat in a juvenile and none in a fry', () => {
+    const lively = { ...WILD, beat: 1.3, beatSpeed: 1.25 };
+    expect(differ(swimming(lively, 2, 'fry', 3), swimming(WILD, 2, 'fry', 3))).toBe(0);
+    const juvenile = differ(swimming(lively, 2, 'juvenile', 11), swimming(WILD, 2, 'juvenile', 11));
+    expect(juvenile).toBeGreaterThan(0);
   });
 });

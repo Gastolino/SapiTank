@@ -78,6 +78,9 @@ interface Shape {
   /** The membrane and bands of the fins, from adult size: too fine for a juvenile's small fins. */
   membrane: Membrane;
   finBands: FinBands;
+  /** The drawn tail beat: its width and its speed, as factors; half in a juvenile, none in a fry. */
+  beat: number;
+  beatSpeed: number;
 }
 
 const PLAIN = {
@@ -94,6 +97,8 @@ const PLAIN = {
   pectoral: 1,
   membrane: 'clear' as Membrane,
   finBands: 'none' as FinBands,
+  beat: 1,
+  beatSpeed: 1,
 };
 
 const shapeOf = (look: FishLook): Shape => {
@@ -109,6 +114,9 @@ const shapeOf = (look: FishLook): Shape => {
     pectoral: 1 + (g.pectoral - 1) * k,
     membrane: adult ? g.membrane : 'clear',
     finBands: adult ? g.finBands : 'none',
+    beat: 1 + (g.beat - 1) * k,
+    // Whole thousandths, so the phase, which the body wraps after a thousand turns, stays smooth.
+    beatSpeed: Math.round((1 + (g.beatSpeed - 1) * k) * 1000) / 1000,
     eye: 1 + (g.eye - 1) * k,
     eyeHeight: g.eyeHeight * k,
     eyeRing: adult && g.eyeRing,
@@ -271,7 +279,9 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
   const w: number[] = [];
   const j = body.joints;
   const waves = stage === 'fry' ? 0.8 : stage === 'behemoth' ? 1.4 : 1.1;
-  const ampPx = Math.min(W * 1.1, 1.2 + body.length * 0.045) * body.tailAmp;
+  // Each fish beats its tail its own way: wider or narrower, quicker or slower, in the drawing only.
+  const ampPx = Math.min(W * 1.1, 1.2 + body.length * 0.045) * body.tailAmp * shape.beat;
+  const phase = body.tailPhase * shape.beatSpeed;
   for (let i = 0; i < JOINTS; i++) {
     const a = j[Math.max(0, i - 1)];
     const b = j[Math.min(JOINTS - 1, i + 1)];
@@ -282,7 +292,7 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
   }
   for (let i = 0; i < JOINTS; i++) {
     const t = i / (JOINTS - 1);
-    const off = Math.sin(body.tailPhase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
+    const off = Math.sin(phase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
     q.push({ x: j[i].x + n[i].x * off, y: j[i].y + n[i].y * off });
     w.push(W * shape.depth * profile(t, stage, shape));
   }
