@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#15101e" />
+    <meta name="referrer" content="same-origin" />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="./site.css" />
+    <title>Aquarimo: sign in</title>
+  </head>
+  <body>
+    <div class="bar"><a href="/">Aquarimo</a></div>
+    <main class="column">
+      <section class="menu">
+        <h2>Sign in</h2>
+        <form class="rows" method="post" action="/auth/verify">
+          <input type="hidden" name="token" id="token" />
+          <button type="submit">Sign in to your tank</button>
+        </form>
+        <p class="dim" style="margin-top: calc(var(--p) * 3)">The link works once, for fifteen minutes.</p>
+      </section>
+    </main>
+    <script type="module" src="../src/site/signin.ts"></script>
+  </body>
+</html>

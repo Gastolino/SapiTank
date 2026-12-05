@@ -8,7 +8,9 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import type { Plugin } from 'vite';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import tank from './vite.config';
+import { pixelFont } from './scripts/pixelFont';
 
 const at = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
@@ -24,6 +26,10 @@ const pageRoutes: Plugin = {
   },
 };
 
+// The pages are lettered in the game's own pixel font, made fresh from its glyphs on every build.
+mkdirSync(at('./site/public/fonts'), { recursive: true });
+writeFileSync(at('./site/public/fonts/pixel.otf'), Buffer.from(pixelFont()));
+
 const API = 'http://localhost:8787';
 
 export default defineConfig({
@@ -34,7 +40,7 @@ export default defineConfig({
   build: {
     outDir: at('./dist/site'),
     emptyOutDir: true,
-    rollupOptions: { input: { index: at('./site/index.html'), tank: at('./site/tank.html'), account: at('./site/account.html') } },
+    rollupOptions: { input: { index: at('./site/index.html'), tank: at('./site/tank.html'), account: at('./site/account.html'), signin: at('./site/signin.html') } },
   },
   server: {
     port: 5174,

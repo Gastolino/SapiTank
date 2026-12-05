@@ -59,9 +59,21 @@ CREATE TABLE IF NOT EXISTS mind_calls (
 
 export type Db = DatabaseSync;
 
+/** Columns added after the first release, added to an older database when it is opened. */
+const ADDED: [table: string, column: string, type: string][] = [
+  ['users', 'api_key_hint', 'TEXT'],
+  ['users', 'api_key_checked_at', 'INTEGER'],
+  ['users', 'api_key_ok', 'INTEGER'],
+  ['login_tokens', 'next', 'TEXT'],
+];
+
 export const openDb = (path: string): Db => {
   const db = new DatabaseSync(path);
   db.exec(SCHEMA);
+  for (const [table, column, type] of ADDED) {
+    const has = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   return db;
 };
 
@@ -74,4 +86,9 @@ export interface UserRow {
   sub_status: string | null;
   sub_until: number | null;
   api_key_sealed: string | null;
+  /** The key's last four characters, to show which key is saved. */
+  api_key_hint: string | null;
+  api_key_checked_at: number | null;
+  /** Whether Anthropic accepted the key when it was last checked: 1, 0, or null before any check. */
+  api_key_ok: number | null;
 }

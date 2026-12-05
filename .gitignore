@@ -4,3 +4,4 @@ dist/
 .DS_Store
 scripts/review-tmp/
 data/
+site/public/fonts/

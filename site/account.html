@@ -6,48 +6,69 @@
     <meta name="theme-color" content="#15101e" />
     <link rel="icon" href="/favicon.svg" />
     <link rel="stylesheet" href="./site.css" />
-    <title>Aquarimo: your account</title>
+    <title>Aquarimo: me</title>
   </head>
   <body>
-    <header>
-      <a class="mark" href="/">Aquarimo</a>
-      <nav><a href="/tank">Your tank</a><a href="#" id="signout">Sign out</a></nav>
-    </header>
-    <main>
-      <h1>Your account</h1>
+    <div class="bar">
+      <a href="/">Aquarimo</a>
+      <nav><a class="button" href="/tank">Tank</a><button id="signout" type="button">Sign out</button></nav>
+    </div>
+    <main class="column">
       <p class="dim" id="who"></p>
-      <div class="note" id="notice"></div>
+      <div class="note" id="notice" role="status"></div>
 
-      <h2>Your fish's mind</h2>
-      <section class="card">
+      <section class="menu" id="reauth" hidden>
+        <h2>Sign in again</h2>
+        <p>Changing the key, emptying the tank and deleting the account need a sign-in from the last fifteen minutes.</p>
+        <div class="rows"><button id="reauth-send" type="button">Email me a link</button></div>
+      </section>
+
+      <section class="menu">
+        <h2>Mind</h2>
         <p id="mind-status"></p>
-        <div class="row">
-          <button id="subscribe" hidden>Subscribe</button>
-          <button id="manage" class="quiet" hidden>Manage the subscription</button>
+        <div class="rows">
+          <button id="subscribe" type="button" hidden>Subscribe</button>
+          <button id="manage" type="button" hidden>Manage the subscription</button>
         </div>
-        <p class="dim" id="billing-off" hidden>Subscriptions are not open yet. Your own Claude key works in the meantime.</p>
+        <p class="dim" id="billing-off" hidden>Subscriptions are not open yet.</p>
       </section>
-      <section class="card">
-        <form id="key-form">
-          <label for="key">Use your own Claude key instead. The server keeps it sealed and uses it only for your fish's questions; your account with Anthropic pays for them.</label>
-          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." />
-          <div class="row"><button type="submit">Save the key</button><button type="button" id="key-remove" class="quiet" hidden>Remove the key</button></div>
+
+      <section class="menu">
+        <h2>Claude key</h2>
+        <div class="rows" id="key-saved" hidden>
+          <button id="key-check" type="button"><span id="key-hint"></span><span class="v" id="key-state"></span></button>
+        </div>
+        <p class="dim" id="key-checked" style="margin-top: calc(var(--p) * 3)"></p>
+        <form id="key-form" class="rows">
+          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." aria-label="Claude key" />
+          <div class="inline"><button type="submit" id="key-save">Save the key</button><button type="button" id="key-remove" hidden>Remove</button></div>
         </form>
+        <p class="dim" style="margin-top: calc(var(--p) * 3)">Checked with Anthropic, then sealed on the server. Only its last four characters are ever shown. Your Anthropic account pays for your fish's questions.</p>
       </section>
 
-      <h2>What your fish may know</h2>
-      <p>Each service you link colours the fish's world. The fish never shows what it learned as figures, and you can unlink a service at any time.</p>
-      <ul class="links" id="links"></ul>
+      <section class="menu">
+        <h2>What your fish may know</h2>
+        <div class="rows" id="links"></div>
+      </section>
 
-      <h2>Start over</h2>
-      <p>Starting over empties the tank: the fish, its history and everything you bought are gone, and a new egg rests on the gravel. Your account, subscription and links stay.</p>
-      <button class="danger" id="reset">Empty the tank</button>
+      <section class="menu">
+        <h2>Safety</h2>
+        <p id="sessions"></p>
+        <div class="rows"><button id="signout-all" type="button">Sign out everywhere</button></div>
+      </section>
 
-      <h2>Delete the account</h2>
-      <p>Deleting the account deletes your tank, your fish's mind, your links and your sealed key from the server, and cancels your subscription.</p>
-      <button class="danger" id="delete">Delete my account</button>
+      <section class="menu">
+        <h2>Start over</h2>
+        <p>The fish and everything in the tank go, and a new egg rests on the gravel.</p>
+        <div class="rows"><button id="reset" type="button">Empty the tank</button></div>
+      </section>
+
+      <section class="menu">
+        <h2>Delete the account</h2>
+        <p>Your tank, your key and everything the server keeps for you are deleted, and any subscription ends.</p>
+        <div class="rows"><button id="delete" type="button">Delete my account</button></div>
+      </section>
     </main>
-    <footer>Aquarimo.</footer>
     <script type="module" src="../src/site/account.ts"></script>
   </body>
 </html>

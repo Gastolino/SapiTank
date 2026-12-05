@@ -13,6 +13,7 @@
  *   STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET   the subscription
  *   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET                    linking Spotify
  *   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, MIND_DAILY_CALLS        the mind for subscribers
+ *   OWN_KEY_DAILY_CALLS   questions a day an owner's own key may answer (200)
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -42,6 +43,7 @@ const config: Config = {
   ...(env.ANTHROPIC_API_KEY
     ? { anthropic: { apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL ?? 'claude-haiku-5-5', dailyCalls: Number(env.MIND_DAILY_CALLS ?? 40) } }
     : {}),
+  ownKeyDailyCalls: Number(env.OWN_KEY_DAILY_CALLS ?? 200),
 };
 
 const mailFrom = env.MAIL_FROM ?? 'Aquarimo <tank@aquarimo.com>';
@@ -86,6 +88,7 @@ const app = createApp({
   },
 });
 app.use('/assets/*', serveStatic({ root: siteDir }));
+app.use('/fonts/*', serveStatic({ root: siteDir }));
 app.use('/favicon.svg', serveStatic({ root: siteDir }));
 
 serve({ fetch: app.fetch, port }, () => {

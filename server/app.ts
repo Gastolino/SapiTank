@@ -20,6 +20,8 @@ export interface Config {
   spotify?: { clientId: string; clientSecret: string };
   /** The key that answers for subscribers, the model for routine questions, and how many a day each owner may ask. */
   anthropic?: { apiKey: string; model: string; dailyCalls: number };
+  /** How many questions a day an owner's own key may answer, so a stolen session cannot run up their bill (200). */
+  ownKeyDailyCalls?: number;
   /** Accounts that see the developer tools in the tank. */
   testers: string[];
 }
@@ -30,8 +32,10 @@ export interface Mailer {
 
 export interface Pages {
   /** The built HTML of a page of the site, or null when it is missing. */
-  html: (name: 'index' | 'tank' | 'account') => string | null;
+  html: (name: PageName) => string | null;
 }
+
+export type PageName = 'index' | 'tank' | 'account' | 'signin';
 
 export interface Deps {
   db: Db;
@@ -46,15 +50,21 @@ const SESSION_COOKIE = 'st_session';
 const SESSION_DAYS = 30;
 const LINK_MINUTES = 15;
 const TANK_LIMIT = 2_000_000;
+/** How long after signing in an owner may change their key, empty the tank or delete the account without a new link. */
+const FRESH_MINUTES = 15;
+/** Links one network address may ask for in an hour, whatever addresses they go to. */
+const LINKS_PER_IP = 20;
+/** Where a sign-in link may lead. */
+const NEXT = new Set(['/tank', '/account']);
 const SERVICES = [
-  { id: 'presence', label: 'Time with your fish', platform: 'web', always: true },
+  { id: 'presence', label: 'Time with you', platform: 'web', always: true },
   { id: 'weather', label: 'Local weather', platform: 'web' },
-  { id: 'spotify', label: 'Music you listen to (Spotify)', platform: 'web' },
-  { id: 'steps', label: 'Steps and walking (Apple Health)', platform: 'iphone' },
+  { id: 'spotify', label: 'Spotify', platform: 'web' },
+  { id: 'steps', label: 'Steps', platform: 'iphone' },
   { id: 'outdoors', label: 'Time outdoors', platform: 'iphone' },
 ] as const;
 
-type Env = { Variables: { user: UserRow } };
+type Env = { Variables: { user: UserRow; signedInAt: number } };
 
 export const createApp = (deps: Deps): Hono<Env> => {
   const { db, config, mailer } = deps;
@@ -63,20 +73,63 @@ export const createApp = (deps: Deps): Hono<Env> => {
   const secure = config.baseUrl.startsWith('https://');
 
   const userBy = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow | undefined;
-  const sessionUser = (c: Context<Env>): UserRow | null => {
+  const sessionOf = (c: Context<Env>): { user: UserRow; signedInAt: number } | null => {
     const raw = getCookie(c, SESSION_COOKIE);
     if (!raw) return null;
-    const row = db.prepare('SELECT user_id, expires_at FROM sessions WHERE id_hash = ?').get(sha256(raw)) as { user_id: string; expires_at: number } | undefined;
+    const row = db.prepare('SELECT user_id, created_at, expires_at FROM sessions WHERE id_hash = ?').get(sha256(raw)) as
+      | { user_id: string; created_at: number; expires_at: number }
+      | undefined;
     if (!row || row.expires_at < now()) return null;
     db.prepare('UPDATE sessions SET last_seen = ? WHERE id_hash = ?').run(now(), sha256(raw));
-    return userBy(row.user_id) ?? null;
+    const user = userBy(row.user_id);
+    return user ? { user, signedInAt: row.created_at } : null;
   };
+  const sessionUser = (c: Context<Env>): UserRow | null => sessionOf(c)?.user ?? null;
   const requireUser = async (c: Context<Env>, next: Next) => {
-    const user = sessionUser(c);
-    if (!user) return c.json({ error: 'signed_out' }, 401);
-    c.set('user', user);
+    const s = sessionOf(c);
+    if (!s) return c.json({ error: 'signed_out' }, 401);
+    c.set('user', s.user);
+    c.set('signedInAt', s.signedInAt);
     await next();
   };
+  /**
+   * Changing the key, emptying the tank and deleting the account need a sign-in
+   * from the last few minutes, so a session left open on a borrowed computer, or
+   * a stolen cookie, cannot do them without the owner's inbox.
+   */
+  const requireFresh = async (c: Context<Env>, next: Next) => {
+    if (now() - c.get('signedInAt') > FRESH_MINUTES * 60_000) return c.json({ error: 'reauth' }, 403);
+    await next();
+  };
+  /** Tells the owner by email that something about their account changed; a failed alert does not undo the change. */
+  const alert = async (to: string, subject: string, text: string) => {
+    try {
+      await mailer.send(to, subject, `${text}\n\nIf this was not you, open ${config.baseUrl}/account, choose Sign out everywhere, and remove the key.`);
+    } catch (err) {
+      console.error(`alert mail failed: ${(err as Error).message}`);
+    }
+  };
+  /** Asks Anthropic whether a key works, by listing models, which costs nothing. */
+  const checkKey = async (key: string): Promise<'ok' | 'refused' | 'unreachable'> => {
+    try {
+      const res = await deps.fetch('https://api.anthropic.com/v1/models?limit=1', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } });
+      if (res.ok) return 'ok';
+      return res.status === 401 || res.status === 403 ? 'refused' : 'unreachable';
+    } catch {
+      return 'unreachable';
+    }
+  };
+  /** Requests per network address for sign-in links in the last hour, kept in memory. */
+  const linkAsks = new Map<string, number[]>();
+  const ipOf = (c: Context<Env>): string => c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0].trim() ?? 'unknown';
+
+  // A browser always says where a request comes from; one sent from another site with the owner's cookie is refused.
+  const site = new URL(config.baseUrl).origin;
+  app.use('*', async (c, next) => {
+    const origin = c.req.header('origin');
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && origin && origin !== site && c.req.path !== '/api/billing/webhook') return c.json({ error: 'bad_origin' }, 403);
+    await next();
+  });
   /** Whether the owner's fish has a mind: a live subscription, or their own key. */
   const mindOf = (u: UserRow): 'subscription' | 'own_key' | null =>
     u.api_key_sealed ? 'own_key' : (u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now() ? 'subscription' : null;
@@ -84,15 +137,21 @@ export const createApp = (deps: Deps): Hono<Env> => {
   // ------------------------------------------------------------ signing in
 
   app.post('/api/auth/request', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { email?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { email?: unknown; next?: unknown };
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return c.json({ error: 'bad_email' }, 400);
+    const next = typeof body.next === 'string' && NEXT.has(body.next) ? body.next : '/tank';
+    // One network address may not send links to many inboxes.
+    const ip = ipOf(c);
+    const asks = (linkAsks.get(ip) ?? []).filter((t) => t > now() - 3_600_000);
+    if (asks.length >= LINKS_PER_IP) return c.json({ error: 'too_many' }, 429);
+    linkAsks.set(ip, [...asks, now()]);
     // At most five links an hour to one address, so the form cannot be used to flood an inbox.
     const recent = db.prepare('SELECT COUNT(*) AS n FROM login_tokens WHERE email = ? AND created_at > ?').get(email, now() - 3_600_000) as { n: number };
     // Saying so reveals nothing about accounts: the limit counts links asked for, whoever owns the address.
     if (recent.n >= 5) return c.json({ error: 'too_many' }, 429);
     const t = token();
-    db.prepare('INSERT INTO login_tokens (token_hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)').run(sha256(t), email, now(), now() + LINK_MINUTES * 60_000);
+    db.prepare('INSERT INTO login_tokens (token_hash, email, created_at, expires_at, next) VALUES (?, ?, ?, ?, ?)').run(sha256(t), email, now(), now() + LINK_MINUTES * 60_000, next);
     const link = `${config.baseUrl}/auth/verify?token=${encodeURIComponent(t)}`;
     try {
       await mailer.send(email, 'Your link to Aquarimo', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
@@ -106,10 +165,15 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.json({ ok: true });
   });
 
-  app.get('/auth/verify', (c) => {
-    const t = c.req.query('token') ?? '';
-    const row = db.prepare('SELECT email, expires_at, used_at FROM login_tokens WHERE token_hash = ?').get(sha256(t)) as
-      | { email: string; expires_at: number; used_at: number | null }
+  // Opening the link shows a page with one button; pressing it signs in. Mail scanners that open links to check
+  // them therefore cannot use up the link before its owner does.
+  app.get('/auth/verify', (c) => page(c, 'signin'));
+
+  app.post('/auth/verify', async (c) => {
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+    const t = typeof form.token === 'string' ? form.token : '';
+    const row = db.prepare('SELECT email, expires_at, used_at, next FROM login_tokens WHERE token_hash = ?').get(sha256(t)) as
+      | { email: string; expires_at: number; used_at: number | null; next: string | null }
       | undefined;
     if (!row || row.used_at !== null || row.expires_at < now()) return c.redirect('/?link=expired');
     db.prepare('UPDATE login_tokens SET used_at = ? WHERE token_hash = ?').run(now(), sha256(t));
@@ -122,7 +186,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
     const sid = token();
     db.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)').run(sha256(sid), user.id, now(), now() + SESSION_DAYS * 86_400_000, now());
     setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: SESSION_DAYS * 86_400 });
-    return c.redirect('/tank');
+    return c.redirect(row.next && NEXT.has(row.next) ? row.next : '/tank', 303);
   });
 
   app.post('/api/auth/logout', (c) => {
@@ -132,20 +196,36 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.json({ ok: true });
   });
 
+  /** Ends every session of the owner's, on every device, this one included. */
+  app.post('/api/auth/logout-all', requireUser, (c) => {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(c.get('user').id);
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ ok: true });
+  });
+
   // ------------------------------------------------------------ the owner
 
   app.get('/api/me', requireUser, (c) => {
     const u = c.get('user');
+    // A key saved before the last four characters were kept gets them now.
+    if (u.api_key_sealed && !u.api_key_hint) {
+      u.api_key_hint = unseal(config.secret, u.api_key_sealed)?.slice(-4) ?? null;
+      db.prepare('UPDATE users SET api_key_hint = ? WHERE id = ?').run(u.api_key_hint, u.id);
+    }
     return c.json({
       email: u.email,
       tester: !!u.tester,
       mind: mindOf(u),
       subscription: { status: u.sub_status, until: u.sub_until, available: !!config.stripe },
       ownKey: !!u.api_key_sealed,
+      key: u.api_key_sealed ? { hint: u.api_key_hint, checkedAt: u.api_key_checked_at, ok: u.api_key_ok === null ? null : u.api_key_ok === 1 } : null,
+      /** Until when the owner may change the key, empty the tank or delete the account without a new link. */
+      freshUntil: c.get('signedInAt') + FRESH_MINUTES * 60_000,
+      sessions: (db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?').get(u.id, now()) as { n: number }).n,
     });
   });
 
-  app.delete('/api/me', requireUser, async (c) => {
+  app.delete('/api/me', requireUser, requireFresh, async (c) => {
     const u = c.get('user');
     // Deleting the customer at Stripe cancels their subscription at once, so nobody pays for a fish that is gone.
     if (config.stripe && u.stripe_customer) {
@@ -195,7 +275,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.json(r.body, r.status);
   });
 
-  app.delete('/api/tank', requireUser, (c) => {
+  app.delete('/api/tank', requireUser, requireFresh, (c) => {
     db.prepare('DELETE FROM tanks WHERE user_id = ?').run(c.get('user').id);
     return c.json({ ok: true });
   });
@@ -260,16 +340,34 @@ export const createApp = (deps: Deps): Hono<Env> => {
   });
 
   /** The owner's own Claude key, sealed with the server's secret; it pays for the mind instead of a subscription. */
-  app.put('/api/key', requireUser, async (c) => {
+  // The key is checked with Anthropic before it is kept, and never sent back to a browser: only its last four characters are.
+  app.put('/api/key', requireUser, requireFresh, async (c) => {
+    const u = c.get('user');
     const body = (await c.req.json().catch(() => ({}))) as { key?: unknown };
     const key = typeof body.key === 'string' ? body.key.trim() : '';
     if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) return c.json({ error: 'bad_key' }, 400);
-    db.prepare('UPDATE users SET api_key_sealed = ? WHERE id = ?').run(seal(config.secret, key), c.get('user').id);
+    const check = await checkKey(key);
+    if (check === 'refused') return c.json({ error: 'key_refused' }, 400);
+    if (check === 'unreachable') return c.json({ error: 'anthropic_unreachable' }, 502);
+    db.prepare('UPDATE users SET api_key_sealed = ?, api_key_hint = ?, api_key_checked_at = ?, api_key_ok = 1 WHERE id = ?').run(seal(config.secret, key), key.slice(-4), now(), u.id);
+    await alert(u.email, 'A Claude key was saved on Aquarimo', `A Claude key ending in ${key.slice(-4)} was saved to your Aquarimo account.`);
     return c.json({ ok: true });
   });
 
-  app.delete('/api/key', requireUser, (c) => {
-    db.prepare('UPDATE users SET api_key_sealed = NULL WHERE id = ?').run(c.get('user').id);
+  app.post('/api/key/check', requireUser, async (c) => {
+    const u = c.get('user');
+    const key = u.api_key_sealed ? unseal(config.secret, u.api_key_sealed) : null;
+    if (!key) return c.json({ error: 'no_key' }, 404);
+    const check = await checkKey(key);
+    if (check === 'unreachable') return c.json({ error: 'anthropic_unreachable' }, 502);
+    db.prepare('UPDATE users SET api_key_checked_at = ?, api_key_ok = ? WHERE id = ?').run(now(), check === 'ok' ? 1 : 0, u.id);
+    return c.json({ ok: check === 'ok' });
+  });
+
+  app.delete('/api/key', requireUser, requireFresh, async (c) => {
+    const u = c.get('user');
+    db.prepare('UPDATE users SET api_key_sealed = NULL, api_key_hint = NULL, api_key_checked_at = NULL, api_key_ok = NULL WHERE id = ?').run(u.id);
+    if (u.api_key_sealed) await alert(u.email, 'Your Claude key was removed from Aquarimo', `The Claude key ending in ${u.api_key_hint ?? '????'} was removed from your Aquarimo account.`);
     return c.json({ ok: true });
   });
 
@@ -380,10 +478,11 @@ export const createApp = (deps: Deps): Hono<Env> => {
     if (!key) return c.json({ error: { code: 'not_granted' } }, 403);
     const body = (await c.req.json().catch(() => ({}))) as { input?: unknown };
     if (typeof body.input !== 'string' || body.input.length > 20_000) return c.json({ error: { code: 'invalid_request' } }, 400);
-    // A subscriber's fish asks a bounded number of questions a day; an owner's own key is theirs to spend.
+    // Every fish asks a bounded number of questions a day: a subscriber's within what the subscription pays for, and an owner's own key within a cap that limits what a stolen session could spend.
     const day = new Date(now()).toISOString().slice(0, 10);
     const used = (db.prepare('SELECT calls FROM mind_calls WHERE user_id = ? AND day = ?').get(u.id, day) as { calls: number } | undefined)?.calls ?? 0;
-    if (mind === 'subscription' && used >= (config.anthropic?.dailyCalls ?? 40)) return c.json({ error: { code: 'rate_limited', reason: 'usage_limit' } }, 429);
+    const cap = mind === 'subscription' ? (config.anthropic?.dailyCalls ?? 40) : (config.ownKeyDailyCalls ?? 200);
+    if (used >= cap) return c.json({ error: { code: 'rate_limited', reason: 'usage_limit' } }, 429);
     db.prepare('INSERT INTO mind_calls (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1').run(u.id, day);
     const res = await deps.fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -396,7 +495,11 @@ export const createApp = (deps: Deps): Hono<Env> => {
       }),
     });
     if (res.status === 429) return c.json({ error: { code: 'rate_limited' } }, 429);
-    if (res.status === 401 || res.status === 403) return c.json({ error: { code: mind === 'own_key' ? 'not_granted' : 'upstream_error' } }, 502);
+    if (res.status === 401 || res.status === 403) {
+      // The owner's key stopped working: the account page says so.
+      if (mind === 'own_key') db.prepare('UPDATE users SET api_key_ok = 0, api_key_checked_at = ? WHERE id = ?').run(now(), u.id);
+      return c.json({ error: { code: mind === 'own_key' ? 'not_granted' : 'upstream_error' } }, 502);
+    }
     if (!res.ok) return c.json({ error: { code: 'upstream_error' } }, 502);
     const msg = (await res.json()) as { stop_reason?: string; content?: { type: string; text?: string }[] };
     if (msg.stop_reason === 'refusal') return c.json({ error: { code: 'refused' } }, 422);
@@ -411,7 +514,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
 
   // ------------------------------------------------------------ pages
 
-  const page = (c: Context<Env>, name: 'index' | 'tank' | 'account') => {
+  const page = (c: Context<Env>, name: PageName) => {
     const html = deps.pages.html(name);
     return html ? c.html(html) : c.text('Not built yet: run npm run build:site.', 503);
   };

@@ -1,8 +1,8 @@
 import { INK } from './raster';
 import type { Pixel, Raster } from './raster';
 
-/** A 3x5 pixel font. Each glyph is five rows of three characters. */
-const GLYPHS: Record<string, string> = {
+/** A 3x5 pixel font. Each glyph is five rows of three characters. The site's web font is made from these too. */
+export const GLYPHS: Record<string, string> = {
   A: '.#. #.# ### #.# #.#',
   B: '##. #.# ##. #.# ##.',
   C: '.## #.. #.. #.. .##',
@@ -61,6 +61,9 @@ const GLYPHS: Record<string, string> = {
   '*': '... #.# .#. #.# ...',
   '#': '#.# ### #.# ### #.#',
   '_': '... ... ... ... ###',
+  '@': '.#. #.# ### #.. .##',
+  '&': '.#. #.# .#. #.# .##',
+  '\u2022': '... ### ### ### ...',
   ' ': '... ... ... ... ...',
 };
 

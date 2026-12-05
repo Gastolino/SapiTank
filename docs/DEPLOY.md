@@ -52,6 +52,7 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 | `RESEND_API_KEY`, `MAIL_FROM` | Sends sign-in links through Resend. `MAIL_FROM` must be an address on a domain you have verified there. |
 | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | The subscription. Without all three, the account page says subscriptions are not open yet. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `MIND_DAILY_CALLS` | The key that answers subscribers' fish, the model it asks, and how many questions a subscriber's fish may ask a day (40 by default). Owners who give their own key are not counted against this. |
+| `OWN_KEY_DAILY_CALLS` | How many questions a day an owner's own Claude key may answer (200 by default), so a stolen session cannot run up their bill. |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Linking Spotify. |
 
 ## Setting up the services
@@ -63,6 +64,14 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 **Spotify.** Create an app in Spotify's developer dashboard and add `https://<your site>/api/links/spotify/callback` as a redirect URI. The server asks only for recently played tracks. Since February 2026 an app in Spotify's Development Mode needs a Premium account behind it and admits only a handful of users, each added by hand in the app's settings; opening it to everyone takes Spotify's extended quota, for which Spotify reviews applications from established businesses. Until then, leave the Spotify settings unset and the account page shows Spotify as not open yet, or set them and add your testers as users.
 
 **Anthropic.** Create an API key for the server's own account. It answers only for owners with a live subscription.
+
+## How an account is protected
+
+An owner proves they own their email address each time they sign in: the link is random, works once, lasts fifteen minutes, and is stored only as a hash. Opening the link shows a page with one button, and only pressing it signs in, so a mail scanner that opens links cannot use one up. The session cookie is random, readable only by the server (HttpOnly), sent only over HTTPS (Secure) and not with requests from other sites (SameSite=Lax); the server also refuses any change whose Origin header names another site.
+
+Saving or removing a Claude key, emptying the tank and deleting the account need a sign-in from the last fifteen minutes; otherwise the account page offers a new link. Every change to the key sends the owner an email. The key is checked with Anthropic before it is kept, sealed with AES-256-GCM under `SERVER_SECRET`, and never sent to a browser again; the account page shows only its last four characters. An owner's own key answers at most `OWN_KEY_DAILY_CALLS` questions a day. One network address may ask for twenty sign-in links an hour, and one email address for five. Sign out everywhere ends every session at once.
+
+The accounts that run the site hold the keys to all of this: whoever controls the Railway project can read `SERVER_SECRET` and the database. Protect Railway, GitHub, Cloudflare, Resend, Anthropic and the email account behind them with two-factor sign-in.
 
 ## What the server keeps
 

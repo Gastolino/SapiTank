@@ -39,10 +39,14 @@ const harness = (over: Partial<Config> = {}) => {
     if (init.body !== undefined) headers['content-type'] = 'application/json';
     return app.request(path, { method: init.method ?? 'GET', headers, body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)) });
   };
-  const signIn = async (email = 'owner@example.com') => {
-    await req('/api/auth/request', { method: 'POST', body: { email } });
-    const link = mail[mail.length - 1].text.match(/https:\/\/tank\.test(\/auth\/verify\?token=\S+)/)![1];
-    const res = await req(link);
+  /** The token in the newest sign-in email. */
+  const lastToken = () => decodeURIComponent([...mail].reverse().find((m) => m.text.includes('/auth/verify'))!.text.match(/token=(\S+)/)![1]);
+  /** Presses the button on the page a sign-in link opens. */
+  const confirm = (t: string, headers: Record<string, string> = {}) =>
+    app.request('/auth/verify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams({ token: t }).toString() });
+  const signIn = async (email = 'owner@example.com', next?: string) => {
+    await req('/api/auth/request', { method: 'POST', body: { email, next } });
+    const res = await confirm(lastToken());
     cookie = (res.headers.get('set-cookie') ?? '').split(';')[0];
     return res;
   };
@@ -53,6 +57,8 @@ const harness = (over: Partial<Config> = {}) => {
     replies,
     req,
     signIn,
+    lastToken,
+    confirm,
     advance: (ms: number) => void (clock += ms),
     now: () => clock,
     signOut: () => void (cookie = ''),
@@ -64,18 +70,23 @@ const tankFile = (n = 1) => JSON.stringify({ savedAtReal: n, state: { version: 1
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('signing in by emailed link', () => {
-  it('sends a link that works once and opens a session', async () => {
+  it('sends a link whose page signs in once, when its button is pressed', async () => {
     const h = harness();
+    await h.req('/api/auth/request', { method: 'POST', body: { email: 'owner@example.com' } });
+    const t = h.lastToken();
+    // Opening the link, as a mail scanner does, shows the page and uses nothing up.
+    const opened = await h.req(`/auth/verify?token=${encodeURIComponent(t)}`);
+    expect(await opened.text()).toBe('<html>signin</html>');
+    expect(opened.headers.get('set-cookie')).toBeNull();
     const first = await h.signIn();
-    expect(first.status).toBe(302);
+    expect(first.status).toBe(303);
     expect(first.headers.get('location')).toBe('/tank');
     expect(first.headers.get('set-cookie')).toMatch(/HttpOnly/i);
     expect(first.headers.get('set-cookie')).toMatch(/Secure/i);
     const me = await (await h.req('/api/me')).json();
     expect(me.email).toBe('owner@example.com');
     expect(me.mind).toBeNull();
-    const link = h.mail[0].text.match(/https:\/\/tank\.test(\/auth\/verify\?token=\S+)/)![1];
-    const again = await h.req(link);
+    const again = await h.confirm(h.lastToken());
     expect(again.headers.get('location')).toBe('/?link=expired');
   });
 
@@ -86,7 +97,7 @@ describe('signing in by emailed link', () => {
     const stored = h.db.prepare('SELECT token_hash FROM login_tokens').all() as { token_hash: string }[];
     expect(stored.some((r) => r.token_hash.includes(token))).toBe(false);
     h.advance(16 * 60_000);
-    const res = await h.req(`/auth/verify?token=${encodeURIComponent(token)}`);
+    const res = await h.confirm(token);
     expect(res.headers.get('location')).toBe('/?link=expired');
   });
 
@@ -220,14 +231,24 @@ describe('paying for the mind', () => {
     await h.signIn();
     expect((await h.req('/api/key', { method: 'PUT', body: { key: 'not-a-key' } })).status).toBe(400);
     const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz';
+    h.replies['https://api.anthropic.com/v1/models'] = (init) =>
+      json({ data: [] }, (init?.headers as Record<string, string>)['x-api-key'] === key ? 200 : 401);
+    expect(await (await h.req('/api/key', { method: 'PUT', body: { key: 'sk-ant-api03-wrongwrongwrongwrongwrong' } })).json()).toEqual({ error: 'key_refused' });
     expect((await h.req('/api/key', { method: 'PUT', body: { key } })).status).toBe(200);
+    expect((await (await h.req('/api/me')).json()).key).toMatchObject({ hint: 'wxyz', ok: true });
+    expect(h.mail.some((m) => m.text.includes('ending in wxyz was saved'))).toBe(true);
     const row = h.db.prepare('SELECT api_key_sealed FROM users').get() as { api_key_sealed: string };
     expect(row.api_key_sealed).not.toContain('abcdefghij');
     expect((await (await h.req('/api/me')).json()).mind).toBe('own_key');
     h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '```json\n{"accept":true}\n```' }] });
     const r = await (await h.req('/api/mind/sample', { method: 'POST', body: { input: 'A question.' } })).json();
     expect(r).toEqual({ result: { accept: true } });
-    expect((h.calls[0].init!.headers as Record<string, string>)['x-api-key']).toBe(key);
+    const asked = h.calls.find((c) => c.url.endsWith('/v1/messages'))!;
+    expect((asked.init!.headers as Record<string, string>)['x-api-key']).toBe(key);
+    // Anthropic later refuses the key: the account page says so.
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({}, 401);
+    await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Again.' } });
+    expect((await (await h.req('/api/me')).json()).key.ok).toBe(false);
   });
 
   it('deleting the account cancels billing at Stripe and removes every row', async () => {
@@ -329,5 +350,104 @@ describe('linked services', () => {
     expect(services.find((s: { id: string }) => s.id === 'spotify').enabled).toBe(true);
     h.advance(11 * 60_000);
     expect((await h.req(`/api/links/spotify/callback?state=${encodeURIComponent(state)}&code=c`)).headers.get('location')).toBe('/account?link=failed');
+  });
+});
+
+describe('safety', () => {
+  it('needs a sign-in from the last fifteen minutes to change the key, empty the tank or delete the account', async () => {
+    const h = harness();
+    h.replies['https://api.anthropic.com/v1/models'] = () => json({ data: [] });
+    await h.signIn();
+    h.advance(16 * 60_000);
+    const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz';
+    for (const [path, method, body] of [
+      ['/api/key', 'PUT', { key }],
+      ['/api/key', 'DELETE', undefined],
+      ['/api/tank', 'DELETE', undefined],
+      ['/api/me', 'DELETE', undefined],
+    ] as const) {
+      const res = await h.req(path, { method, body });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'reauth' });
+    }
+    // A link asked for from the account page brings the owner back there, fresh.
+    const back = await h.signIn('owner@example.com', '/account');
+    expect(back.headers.get('location')).toBe('/account');
+    expect((await h.req('/api/key', { method: 'PUT', body: { key } })).status).toBe(200);
+  });
+
+  it('refuses a change sent from another site with the owner’s cookie', async () => {
+    const h = harness();
+    await h.signIn();
+    const res = await h.req('/api/tank', { method: 'DELETE', headers: { origin: 'https://evil.test' } });
+    expect(res.status).toBe(403);
+    expect((await h.req('/api/tank', { method: 'DELETE', headers: { origin: 'https://tank.test' } })).status).toBe(200);
+    const t = (await h.req('/api/auth/request', { method: 'POST', body: { email: 'x@example.com' } }), h.lastToken());
+    expect((await h.confirm(t, { origin: 'https://evil.test' })).status).toBe(403);
+  });
+
+  it('lets one network address ask for at most twenty links an hour', async () => {
+    const h = harness();
+    const ask = (i: number) => h.req('/api/auth/request', { method: 'POST', body: { email: `p${i}@example.com` }, headers: { 'cf-connecting-ip': '203.0.113.9' } });
+    for (let i = 0; i < 20; i++) expect((await ask(i)).status).toBe(200);
+    expect((await ask(20)).status).toBe(429);
+    expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'p21@example.com' }, headers: { 'cf-connecting-ip': '198.51.100.4' } })).status).toBe(200);
+  });
+
+  it('signs out every device at once', async () => {
+    const h = harness();
+    await h.signIn();
+    const first = h.db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number };
+    await h.signIn();
+    expect((await (await h.req('/api/me')).json()).sessions).toBe(first.n + 1);
+    await h.req('/api/auth/logout-all', { method: 'POST' });
+    expect((h.db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n).toBe(0);
+  });
+
+  it('caps the questions an owner’s own key answers in a day', async () => {
+    const h = harness({ ownKeyDailyCalls: 2 });
+    h.replies['https://api.anthropic.com/v1/models'] = () => json({ data: [] });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{}' }] });
+    await h.signIn();
+    await h.req('/api/key', { method: 'PUT', body: { key: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz' } });
+    for (let i = 0; i < 2; i++) expect((await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(200);
+    expect((await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(429);
+  });
+
+  it('shows the last four characters of a key saved before they were kept', async () => {
+    const h = harness();
+    await h.signIn();
+    const { seal } = await import('../server/crypto');
+    h.db.prepare('UPDATE users SET api_key_sealed = ?').run(seal('test-secret', 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz'));
+    expect((await (await h.req('/api/me')).json()).key).toEqual({ hint: 'wxyz', checkedAt: null, ok: null });
+  });
+
+  it('checks a saved key again on request', async () => {
+    const h = harness();
+    let accept = true;
+    h.replies['https://api.anthropic.com/v1/models'] = () => json({ data: [] }, accept ? 200 : 401);
+    await h.signIn();
+    await h.req('/api/key', { method: 'PUT', body: { key: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz' } });
+    accept = false;
+    expect(await (await h.req('/api/key/check', { method: 'POST' })).json()).toEqual({ ok: false });
+    expect((await (await h.req('/api/me')).json()).key.ok).toBe(false);
+  });
+});
+
+describe('the database', () => {
+  it('adds the newer columns to a database made before them', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const path = join(mkdtempSync(join(tmpdir(), 'aq-')), 'old.db');
+    const old = new DatabaseSync(path);
+    old.exec('CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, tester INTEGER NOT NULL DEFAULT 0, stripe_customer TEXT UNIQUE, sub_status TEXT, sub_until INTEGER, api_key_sealed TEXT)');
+    old.exec("INSERT INTO users (id, email, created_at) VALUES ('u1', 'a@example.com', 1)");
+    old.close();
+    const db = openDb(path);
+    const cols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(['api_key_hint', 'api_key_checked_at', 'api_key_ok']));
+    expect((db.prepare('SELECT email FROM users').get() as { email: string }).email).toBe('a@example.com');
   });
 });
