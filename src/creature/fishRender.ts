@@ -42,6 +42,10 @@ export interface FishLook {
   gulp: number;
   /** The body and fins the fish was born with; null draws the plain fish every fish once was. */
   genome: Genome | null;
+  /** How torn the fins are after fin rot, 0 to 1, from a juvenile on. */
+  torn: number;
+  /** How well fed the body looks, from -1 gaunt to 1 well fed, from a juvenile on. */
+  fed: number;
 }
 
 /** The genome as it shows at this stage: not at all in a fry, half in a juvenile, wholly in a grown fish. */
@@ -260,7 +264,7 @@ interface Frame {
 }
 
 /** Joint positions with the swimming wave applied, their normals, and the half-widths of back and belly. */
-const frameOf = (body: FishView, stage: Stage, shape: Shape): Frame => {
+const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => {
   const W = maxHalfWidth(body.length, stage);
   const q: Pt[] = [];
   const n: Pt[] = [];
@@ -308,8 +312,12 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape): Frame => {
     normals(reach + 1);
   }
   const arch = (t: number, at: number) => (t < 0.08 ? 0 : Math.exp(-(((t - at) / 0.24) ** 2)));
-  const wb = w.map((v, i) => v * (1 + 0.45 * shape.back * arch(i / (JOINTS - 1), shape.deepest)));
-  const wl = w.map((v, i) => v * (1 + 0.5 * shape.belly * arch(i / (JOINTS - 1), shape.deepest + 0.08)));
+  // A well-fed fish fills out at the belly; a gaunt one's belly sinks and its back thins.
+  const gut = (t: number, wide: number) => Math.exp(-(((t - 0.45) / wide) ** 2));
+  const wb = w.map((v, i) => v * (1 + 0.45 * shape.back * arch(i / (JOINTS - 1), shape.deepest)) * (1 + 0.1 * fed * gut(i / (JOINTS - 1), 0.3)));
+  const wl = w.map(
+    (v, i) => v * (1 + 0.5 * shape.belly * arch(i / (JOINTS - 1), shape.deepest + 0.08)) * (1 + (fed > 0 ? 0.3 : 0.42) * fed * gut(i / (JOINTS - 1), 0.2)),
+  );
   return { q, n, wp: backSide > 0 ? wb : wl, wm: backSide > 0 ? wl : wb, W, backSide };
 };
 
@@ -462,7 +470,8 @@ const markedShader = (
     if (av > 1 - 1.05 / wv) return INK;
     // On a dark body a pale rim inside the outline keeps the fish's edge readable.
     if (m.dark && av > 1 - 2.1 / wv) return PAPER;
-    const pt = patternAt(s, v * backSide, (lat * backSide) / kscale);
+    const y = (lat * backSide) / kscale;
+    const pt = patternAt(s, v * backSide, y);
     const ground = pt >= 0 ? pt : m.base;
     const contrast: Pixel = ground >= 8 ? PAPER : INK;
     // Gill arc behind the head.
@@ -472,9 +481,15 @@ const markedShader = (
       const cj = Math.floor(sb / 3);
       if (hash2(ci, cj, seed + 5) < ich * 0.35) return sa - ci * 3 === 1 && sb - cj * 3 === 1 ? INK : PAPER;
     }
-    if (scars > 0.2) {
+    if (scars > 0.2 && s > gillS) {
+      // A scar: a short slash in the colour that shows against what lies under it, edged with the other.
       const k = Math.floor(s / 9);
-      if (hash2(k, 3, seed) < scars * 0.6 && Math.abs((s % 9) - (lat + 4)) < 0.5) return PAPER;
+      if (hash2(k, 3, seed) < scars * 0.6) {
+        // Shallower than the scales' diagonals, and set in a clear band of skin, so it never reads as a scale.
+        const ds = s - (k + 0.5) * 9;
+        const off = y - (hash2(k, 4, seed) - 0.5) * Wf - ds * (hash2(k, 6, seed) < 0.5 ? 0.4 : -0.4);
+        if (Math.abs(ds) < 3.6 && Math.abs(off) < 2.1) return Math.abs(off) < 0.6 ? contrast : contrast === INK ? PAPER : INK;
+      }
     }
     if (blot > 0.1 && noise2(s / 6, v * 1.6 + seed * 0.001, seed) > 0.55 - blot * 0.3) return ink(sa, sb, m.dark ? Math.max(0, m.base - 7) : 10);
     if (m.tailSpot) {
@@ -504,7 +519,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     return;
   }
   const shape = shapeOf(look);
-  const f = frameOf(body, look.stage, shape);
+  const f = frameOf(body, look.stage, shape, look.stage === 'fry' ? 0 : clamp(look.fed, -1, 1));
   const { q, n, wp, wm, W, backSide } = f;
   /** Half-width toward one side of the spine: +1 along the normal, -1 against it. */
   const wd = (i: number, side: number): number => (side > 0 ? wp[i] : wm[i]);
@@ -519,18 +534,27 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   };
   const form = look.form;
   const finrot = look.illness.finrot;
+  const torn = look.stage === 'fry' ? 0 : clamp(look.torn, 0, 1);
   const mk = marksOf(look);
   /**
    * A fin from its rays: each ray, the membrane edge from tip to tip unless the fin is spiny or
    * bare, and the spots of a fish whose fins are spotted, set between the rays so they show.
    */
-  const drawFin = (rays: FinRay[], kind: 'fold' | 'spiny' | 'bare'): void => {
+  const drawFin = (whole: FinRay[], kind: 'fold' | 'spiny' | 'bare', salt: number): void => {
+    // Fins torn by fin rot keep their notches until they mend: some rays stop short, and the
+    // membrane is gone beside them. Which rays is fixed for the fish, so the tears stay put.
+    const cut = whole.map((f) => kind !== 'bare' && torn > 0 && hash2(f.k, salt, look.seed + 17) < torn * 0.5);
+    const rays = whole.map((f, idx) => {
+      if (!cut[idx]) return f;
+      const m = 0.35 + 0.3 * hash2(f.k, salt, look.seed + 18);
+      return { ...f, tip: { x: f.base.x + (f.tip.x - f.base.x) * m, y: f.base.y + (f.tip.y - f.base.y) * m } };
+    });
     let prev: FinRay | null = null;
     const kept = rays.map((f) => keep(Math.round(f.tip.x), Math.round(f.tip.y)));
     rays.forEach((f, idx) => {
       if (kept[idx]) {
         ray(f.base.x, f.base.y, f.tip.x, f.tip.y, f.k);
-        if (prev && finrot < 0.4 && kind === 'fold') ray(prev.tip.x, prev.tip.y, f.tip.x, f.tip.y, f.k + 3);
+        if (prev && finrot < 0.4 && kind === 'fold' && !cut[idx] && !cut[idx - 1]) ray(prev.tip.x, prev.tip.y, f.tip.x, f.tip.y, f.k + 3);
       }
       prev = f;
     });
@@ -591,7 +615,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     // long fold on both edges.
     const step = Math.max(1, Math.round(2.6 / Math.max(seg, 0.2)));
     const spiny = shape.dorsal === 'spiny';
-    const runs: { rays: FinRay[]; spiny: boolean }[] = [];
+    const runs: { rays: FinRay[]; spiny: boolean; salt: number }[] = [];
     const open: (FinRay[] | null)[] = [null, null];
     let odd = false;
     for (let i = Math.round(JOINTS * 0.2); i <= Math.round(JOINTS * 0.92); i += step) {
@@ -620,12 +644,12 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
         if (!run) {
           run = [];
           open[si] = run;
-          runs.push({ rays: run, spiny: spiny && side === backSide });
+          runs.push({ rays: run, spiny: spiny && side === backSide, salt: si + 1 });
         }
         run.push({ base: { x: ex, y: ey }, tip: { x: ex + (dx / dl) * len * rough, y: ey + (dy / dl) * len * rough }, k: i });
       }
     }
-    for (const run of runs) drawFin(run.rays, run.spiny ? 'spiny' : 'fold');
+    for (const run of runs) drawFin(run.rays, run.spiny ? 'spiny' : 'fold', run.salt);
   }
 
   // Tail fin: a fan of rays, forked in the middle.
@@ -651,7 +675,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       // Seen from the front the tail fin is edge-on, so it narrows with the body.
       fan.push({ base: end, tip: { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len }, k: k * 7 });
     }
-    drawFin(fan, look.stage === 'fry' ? 'bare' : 'fold');
+    drawFin(fan, look.stage === 'fry' ? 'bare' : 'fold', 5);
   }
 
   // The pectoral fin, paddling low on the flank: seen side-on it shows below the belly, never on the back.

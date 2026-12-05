@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { genomeOf, rollGenome } from '../src/world/genome';
 import type { Genome } from '../src/world/genome';
-import { createWorld, formFrom } from '../src/world/world';
-import type { CareProfile } from '../src/world/types';
+import { advance, conditionOf, createWorld, formFrom } from '../src/world/world';
+import type { CareProfile, WorldState } from '../src/world/types';
 import { FishBody } from '../src/creature/body';
 import { drawFish } from '../src/creature/fishRender';
 import type { FishLook } from '../src/creature/fishRender';
@@ -76,7 +76,7 @@ const draw = (stage: Stage, growth: number, genome: Genome | null, facing: 1 | -
   r.clear(CLEAR);
   const L = lengthFor(growth);
   const body = new FishBody(CX + (facing * L) / 2, CY, L, facing > 0 ? 0 : Math.PI, 7);
-  const look: FishLook = { stage, form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome, ...over };
+  const look: FishLook = { stage, form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome, torn: 0, fed: 0, ...over };
   drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX, y: CY } }, look, null, time);
   return r;
 };
@@ -298,7 +298,7 @@ describe('markings in two colours', () => {
     r.clear(CLEAR);
     const L = lengthFor(30);
     const body = new FishBody(CX + L / 2 + 7, CY + 5, L, 0, 7);
-    drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX + 7, y: CY + 5 } }, { stage: 'adult', form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome: g }, null, 0);
+    drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX + 7, y: CY + 5 } }, { stage: 'adult', form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome: g, torn: 0, fed: 0 }, null, 0);
     let same = 0;
     let total = 0;
     for (let y = 0; y < CH - 6; y++)
@@ -453,5 +453,72 @@ describe('more of the body and fins', () => {
     }
     // Pelvic fins too show only from adult size.
     expect(differ(draw('juvenile', 11, { ...WILD, pelvic: 'feelers' }), draw('juvenile', 11, WILD))).toBe(0);
+  });
+});
+
+/** A tank with a fish just hatched from its egg. */
+const hatched = (seed = 9): WorldState => {
+  const s = createWorld(seed, Date.UTC(2026, 0, 1, 10), 0);
+  s.egg!.progress = 1;
+  advance(s, 60, { ownerPresent: true });
+  return s;
+};
+
+describe('marks of the fish’s condition', () => {
+  it('leaves fins torn after fin rot, mending over about a week once it clears', () => {
+    const s = hatched();
+    // Kept clean, so the rot does not come back by itself.
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 1 };
+    const fish = s.fish!;
+    expect(fish.torn).toBeUndefined();
+    fish.illness.finrot = 0.8;
+    advance(s, 3600, { ownerPresent: true });
+    expect(fish.torn!).toBeGreaterThan(0.75);
+    // While the rot lasts the tears stay as bad as it got.
+    fish.illness.finrot = 0.5;
+    advance(s, 6 * 3600, { ownerPresent: true });
+    expect(fish.torn!).toBeGreaterThan(0.75);
+    fish.illness.finrot = 0;
+    const peak = fish.torn!;
+    advance(s, 3 * 86400, { ownerPresent: true });
+    expect(fish.torn!).toBeCloseTo(peak - 3 / 7, 1);
+    advance(s, 5 * 86400, { ownerPresent: true });
+    expect(fish.torn).toBe(0);
+  });
+
+  it('looks gaunt on short rations, well fed beyond its need, and plain on ordinary meals', () => {
+    const fish = hatched().fish!;
+    const at = (share: number) => conditionOf({ ...fish, digestedRolling: fish.needRolling * share });
+    expect(at(1)).toBe(0);
+    expect(at(0.85)).toBe(0);
+    expect(at(1.1)).toBe(0);
+    expect(at(0.4)).toBe(-1);
+    expect(at(0.6)).toBeLessThan(0);
+    expect(at(1.5)).toBeGreaterThan(0);
+    expect(at(3)).toBe(1);
+  });
+
+  it('draws torn fins shorter, a gaunt body thinner and a well-fed one fuller, but never on a fry', () => {
+    const finny: Genome = { ...WILD, dorsal: 'sail', tail: 'round', finLength: 1.4 };
+    for (const facing of [1, -1] as const) {
+      const whole = draw('adult', 30, finny, facing);
+      const torn = draw('adult', 30, finny, facing, { torn: 1 });
+      expect(count(torn, INK_PX)).toBeLessThan(count(whole, INK_PX) - 10);
+      const area = (fed: number) => inked(draw('adult', 30, WILD, facing, { fed })).n;
+      expect(area(-1)).toBeLessThan(area(0) - 10);
+      expect(area(1)).toBeGreaterThan(area(0) + 10);
+    }
+    expect(differ(draw('fry', 3, WILD, 1, { torn: 1, fed: -1 }), draw('fry', 3, WILD))).toBe(0);
+    // A juvenile already shows them.
+    expect(differ(draw('juvenile', 11, finny, 1, { torn: 1 }), draw('juvenile', 11, finny))).toBeGreaterThan(0);
+  });
+
+  it('draws scars in the colour that shows: ink on a pale body, pale on a dark one', () => {
+    const form = { eyeScale: 1, finScale: 1, tailScale: 1, barbels: 0, blotches: 0, scars: 1 };
+    const pale: Genome = { ...WILD, scales: 'none', lateral: 'none' };
+    expect(inkOnlyIn(draw('adult', 30, pale, 1, { form }), draw('adult', 30, pale)).n).toBeGreaterThan(10);
+    const dark: Genome = { ...pale, tone: 1 };
+    const turned = (a: Raster, b: Raster) => a.px.reduce((n, p, i) => n + (p === PAPER_PX && b.px[i] === INK_PX ? 1 : 0), 0);
+    expect(turned(draw('adult', 30, dark, 1, { form }), draw('adult', 30, dark))).toBeGreaterThan(10);
   });
 });

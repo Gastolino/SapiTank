@@ -341,6 +341,18 @@ export const mindStageOf = (fish: FishState): number => {
 
 export const effectiveStress = (fish: FishState): number => clamp01(fish.stress + fish.acuteStress);
 
+/**
+ * How well fed the fish looks, from -1 gaunt to 1 well fed, by the food it digested over the
+ * last day against what it needed. Ordinary meals, whose share swings through the day, look
+ * neither; a day of short rations shows, and so does a fish fed far beyond its need.
+ */
+export const conditionOf = (fish: FishState): number => {
+  const share = fish.digestedRolling / Math.max(fish.needRolling, 1e-6);
+  if (share < 0.75) return -Math.min(1, (0.75 - share) / 0.35);
+  if (share > 1.2) return Math.min(1, (share - 1.2) / 0.6);
+  return 0;
+};
+
 /** Whether the owner can ask the fish for things: its mind has woken, or the developer allowed it early. */
 export const wishesOpen = (s: WorldState): boolean => {
   const fish = s.fish;
@@ -792,6 +804,11 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   if (dirt > 0.35) ill.finrot = clamp01(ill.finrot + h * 0.015 * (dirt - 0.35));
   else ill.finrot = clamp01(ill.finrot - h * 0.006);
   if (fish.stomach < capacity(fish.growth) * 0.25) ill.swimBladder = clamp01(ill.swimBladder - h * 0.01);
+  // Fin rot leaves the fins torn as badly as it got; they mend over about a week once it clears.
+  if (ill.finrot > 0 || fish.torn !== undefined) {
+    const torn = Math.max(fish.torn ?? 0, ill.finrot);
+    fish.torn = ill.finrot < 0.1 ? Math.max(0, torn - h / (24 * 7)) : torn;
+  }
 
   // Health.
   const flow = healthFlowOf(s, fish, nutrition, cramp, eff);
