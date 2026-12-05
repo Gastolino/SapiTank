@@ -242,7 +242,10 @@ export const createApp = (deps: Deps): Hono<Env> => {
     }
     if (event.type.startsWith('customer.subscription.') && typeof o.customer === 'string') {
       const status = event.type === 'customer.subscription.deleted' ? 'canceled' : String(o.status ?? '');
-      const until = typeof o.current_period_end === 'number' ? o.current_period_end * 1000 : null;
+      // Since Stripe's 2025-03-31 API version the paid-until date sits on each subscription item, not on the subscription.
+      const items = ((o.items as { data?: { current_period_end?: unknown }[] } | undefined)?.data ?? []).map((i) => i.current_period_end);
+      const end = [o.current_period_end, ...items].filter((v): v is number => typeof v === 'number');
+      const until = end.length ? Math.max(...end) * 1000 : null;
       db.prepare('UPDATE users SET sub_status = ?, sub_until = ? WHERE stripe_customer = ?').run(status, until, o.customer);
     }
     return c.json({ received: true });

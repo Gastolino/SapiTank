@@ -176,6 +176,12 @@ describe('paying for the mind', () => {
     const sub = JSON.stringify({ type: 'customer.subscription.updated', data: { object: { customer: 'cus_1', status: 'active', current_period_end: t + 30 * 86400 } } });
     await h.req('/api/billing/webhook', { method: 'POST', raw: sub, headers: { 'stripe-signature': signed('whsec_x', sub, t) } });
     expect((await (await h.req('/api/me')).json()).mind).toBe('subscription');
+    // The current API version puts the paid-until date on the subscription's items.
+    await h.req('/api/billing/webhook', { method: 'POST', raw: JSON.stringify({ type: 'customer.subscription.deleted', data: { object: { customer: 'cus_1' } } }), headers: { 'stripe-signature': signed('whsec_x', JSON.stringify({ type: 'customer.subscription.deleted', data: { object: { customer: 'cus_1' } } }), t) } });
+    expect((await (await h.req('/api/me')).json()).mind).toBeNull();
+    const basil = JSON.stringify({ type: 'customer.subscription.created', data: { object: { customer: 'cus_1', status: 'active', items: { data: [{ current_period_end: t + 30 * 86400 }] } } } });
+    await h.req('/api/billing/webhook', { method: 'POST', raw: basil, headers: { 'stripe-signature': signed('whsec_x', basil, t) } });
+    expect((await (await h.req('/api/me')).json()).mind).toBe('subscription');
     const gone = JSON.stringify({ type: 'customer.subscription.deleted', data: { object: { customer: 'cus_1', status: 'canceled' } } });
     await h.req('/api/billing/webhook', { method: 'POST', raw: gone, headers: { 'stripe-signature': signed('whsec_x', gone, t) } });
     expect((await (await h.req('/api/me')).json()).mind).toBeNull();

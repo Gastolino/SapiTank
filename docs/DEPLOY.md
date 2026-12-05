@@ -34,6 +34,13 @@ docker run -p 8787:8787 -v sapitank-data:/data --env-file sapitank.env sapitank
 
 Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_URL` starts with `https://`, and the server refuses to start in that case without `SERVER_SECRET`. Back up the `/data` volume: it holds every owner's tank.
 
+## On Railway
+
+1. In Railway, create a project from the GitHub repository and pick the branch to deploy. Railway finds the Dockerfile and builds it.
+2. In the service's Settings, under Volumes, add a volume mounted at `/data`.
+3. Under Variables, add the settings below. Railway sets `PORT` itself.
+4. Under Networking, generate a Railway domain to try the site, then add your own domain and create the CNAME (and TXT) record Railway shows at your DNS provider. Set `BASE_URL` to the address owners will use, and redeploy.
+
 ## Settings
 
 | Variable | What it does |
@@ -49,11 +56,11 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 
 ## Setting up the services
 
-**Stripe.** Create a product with a recurring price and put the price's id in `STRIPE_PRICE_ID`. Add a webhook endpoint at `https://<your site>/api/billing/webhook` for the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`, and put its signing secret in `STRIPE_WEBHOOK_SECRET`. Turn on the customer portal in Stripe's settings, so that Manage the subscription works. Deleting an account deletes the Stripe customer, which cancels the subscription at once.
+**Stripe.** Create a product with a recurring price and put the price's id in `STRIPE_PRICE_ID`. Add a webhook endpoint at `https://<your site>/api/billing/webhook` for the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`, and put its signing secret in `STRIPE_WEBHOOK_SECRET`. Turn on the customer portal in Stripe's settings, so that Manage the subscription works. The server reads the paid-until date both where Stripe's API versions before 2025-03-31 put it and where later versions put it, on the subscription's items. Deleting an account deletes the Stripe customer, which cancels the subscription at once.
 
 **Resend.** Verify the domain you send from and create an API key with permission to send.
 
-**Spotify.** Create an app in Spotify's developer dashboard and add `https://<your site>/api/links/spotify/callback` as a redirect URI. The server asks only for recently played tracks.
+**Spotify.** Create an app in Spotify's developer dashboard and add `https://<your site>/api/links/spotify/callback` as a redirect URI. The server asks only for recently played tracks. Since February 2026 an app in Spotify's Development Mode needs a Premium account behind it and admits only a handful of users, each added by hand in the app's settings; opening it to everyone takes Spotify's extended quota, for which Spotify reviews applications from established businesses. Until then, leave the Spotify settings unset and the account page shows Spotify as not open yet, or set them and add your testers as users.
 
 **Anthropic.** Create an API key for the server's own account. It answers only for owners with a live subscription.
 
