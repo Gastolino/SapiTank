@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { genomeOf, rollGenome } from '../src/world/genome';
+import { genomeOf, inheritGenome, rollGenome } from '../src/world/genome';
 import type { Genome } from '../src/world/genome';
-import { advance, conditionOf, createWorld, formFrom } from '../src/world/world';
+import { advance, conditionOf, createWorld, formFrom, killFish } from '../src/world/world';
 import type { CareProfile, WorldState } from '../src/world/types';
 import { FishBody } from '../src/creature/body';
 import { drawFish } from '../src/creature/fishRender';
 import type { FishLook } from '../src/creature/fishRender';
 import { CLEAR, Raster } from '../src/render/raster';
 import { lengthFor } from '../src/world/biology';
+import { CORPSE_MINUTES } from '../src/world/constants';
 import type { Stage } from '../src/world/constants';
+import { migrate } from '../src/world/save';
 
 describe('the genome a fish is born with', () => {
   it('comes from the egg’s seed, the same every time, and differs from fish to fish', () => {
@@ -568,5 +570,114 @@ describe('how each fish swims, in the drawing only', () => {
     expect(differ(swimming(lively, 2, 'fry', 3), swimming(WILD, 2, 'fry', 3))).toBe(0);
     const juvenile = differ(swimming(lively, 2, 'juvenile', 11), swimming(WILD, 2, 'juvenile', 11));
     expect(juvenile).toBeGreaterThan(0);
+  });
+});
+
+describe('inheritance', () => {
+  const RANGES: Partial<Record<keyof Genome, [number, number]>> = {
+    depth: [0.75, 1.45],
+    back: [0, 1],
+    belly: [0, 1],
+    deepest: [0.25, 0.5],
+    tailLength: [0.8, 1.4],
+    finLength: [0.8, 1.4],
+    marks: [2, 8],
+    markSize: [0, 1],
+    markStrength: [0, 1],
+    tone: [0, 1],
+    eye: [0.8, 1.5],
+    eyeHeight: [-0.6, 1],
+    lips: [0, 1],
+    tailBase: [0, 1],
+    pectoral: [0.75, 1.45],
+    beat: [0.75, 1.3],
+    beatSpeed: [0.8, 1.25],
+  };
+  const SHAPE_KEYS = ['tail', 'dorsal', 'pattern', 'scales', 'lateral', 'mouth', 'barbels', 'head', 'pelvic', 'membrane', 'finBands', 'tailSpot', 'eyeRing'] as const;
+  const parent: Genome = { ...FANCY, depth: 1.2, back: 0.5, belly: 0.5, tailLength: 1.1, finLength: 1.1, tone: 0.5, eye: 1.1, pattern: 'saddle' };
+
+  it('mixes the egg’s genome from its parent’s, the same every time for the same egg', () => {
+    expect(inheritGenome(parent, 1234)).toEqual(inheritGenome(parent, 1234));
+    expect(inheritGenome(parent, 1234)).not.toEqual(inheritGenome(parent, 1235));
+    expect(inheritGenome(parent, 1234)).not.toEqual(inheritGenome({ ...parent, tone: 0.6 }, 1234));
+    // It is a whole genome, with every part the egg's seed would give.
+    expect(Object.keys(inheritGenome(parent, 1234)).sort()).toEqual(Object.keys(rollGenome(1234)).sort());
+  });
+
+  it('keeps each measure near the parent’s and passes on most shapes, sometimes reverting to a wild one', () => {
+    const kids = Array.from({ length: 2000 }, (_, i) => inheritGenome(parent, (i * 2654435761) >>> 0));
+    for (const [k, [lo, hi]] of Object.entries(RANGES) as [keyof Genome, [number, number]][]) {
+      const values = kids.map((c) => c[k] as number);
+      for (const v of values) {
+        expect(v >= lo && v <= hi).toBe(true);
+        expect(Math.abs(v - (parent[k] as number))).toBeLessThanOrEqual(0.12 * (hi - lo) + 1e-9);
+      }
+      // Not a copy: the measures vary from child to child.
+      expect(new Set(values).size).toBeGreaterThan(1000);
+    }
+    for (const k of SHAPE_KEYS) {
+      const kept = kids.filter((c) => c[k] === parent[k]).length / kids.length;
+      expect(kept).toBeGreaterThan(0.8);
+    }
+    // A fancy parent's children now and then revert to a wild shape, usually a common one.
+    const reverted = kids.filter((c) => c.tail !== 'veil');
+    expect(reverted.length / kids.length).toBeGreaterThan(0.08);
+    expect(reverted.length / kids.length).toBeLessThan(0.2);
+    expect(reverted.filter((c) => ['round', 'square', 'forked'].includes(c.tail)).length / reverted.length).toBeGreaterThan(0.55);
+  });
+
+  it('keeps a family line within every range over many generations', () => {
+    let g = rollGenome(1);
+    for (let gen = 0; gen < 300; gen++) {
+      g = inheritGenome(g, (gen * 2654435761 + 7) >>> 0);
+      for (const [k, [lo, hi]] of Object.entries(RANGES) as [keyof Genome, [number, number]][]) {
+        const v = g[k] as number;
+        expect(Number.isFinite(v) && v >= lo && v <= hi).toBe(true);
+      }
+    }
+  });
+
+  it('lays the egg with its mixed genome, leaving the world’s random numbers as they were', () => {
+    const dying = hatched(21);
+    killFish(dying);
+    const a = JSON.parse(JSON.stringify(dying)) as WorldState;
+    const b = JSON.parse(JSON.stringify(dying)) as WorldState;
+    b.fish!.genes.genome = FANCY;
+    for (const w of [a, b]) advance(w, CORPSE_MINUTES * 60 + 120, { ownerPresent: false });
+    expect(a.egg).not.toBeNull();
+    expect(a.egg!.genes.genome).toEqual(inheritGenome(rollGenome(dying.fish!.genes.seed), a.egg!.genes.seed));
+    expect(b.egg!.genes.genome).toEqual(inheritGenome(FANCY, b.egg!.genes.seed));
+    // Apart from the genome, the two tanks are the same: the same egg seed, traits and random numbers.
+    const strip = (w: WorldState) => JSON.stringify({ ...w, egg: { ...w.egg!, genes: { ...w.egg!.genes, genome: null } } });
+    expect(strip(b)).toBe(strip(a));
+    // And the egg hatches a fish that shows it.
+    const laid = a.egg!.genes.genome;
+    a.egg!.progress = 1;
+    advance(a, 60, { ownerPresent: false });
+    expect(a.egg).toBeNull();
+    expect(genomeOf(a.fish!.genes)).toEqual(laid);
+  });
+
+  it('fills an egg genome saved by an older build from the egg’s seed', () => {
+    // The first build with a genome knew only the body and fins.
+    const old = { depth: 1.4, back: 0.1, belly: 0.9, deepest: 0.3, tail: 'veil', tailLength: 1.3, dorsal: 'sail', finLength: 1.2 } as unknown as Genome;
+    const g = genomeOf({ seed: 77, genome: old });
+    expect(g).toEqual({ ...rollGenome(77), ...old });
+    expect(g.tail).toBe('veil');
+    expect(g.pattern).toBe(rollGenome(77).pattern);
+    // Loading such a save fills it in for good, and a fish with such a genome passes on a whole one.
+    const s = hatched(5);
+    s.egg = { genes: { seed: 77, genome: { ...old }, traits: s.fish!.traits, generation: 2, parentName: null }, progress: 0, fx: 0.5, laidAt: s.simTime };
+    s.fish!.genes.genome = { ...old };
+    const m = migrate(JSON.parse(JSON.stringify(s)) as WorldState);
+    expect(m.egg!.genes.genome).toEqual({ ...rollGenome(77), ...old });
+    expect(m.fish!.genes.genome).toEqual({ ...rollGenome(s.fish!.genes.seed), ...old });
+    expect(migrate(JSON.parse(JSON.stringify(m)) as WorldState)).toEqual(m);
+    s.egg = null;
+    killFish(s);
+    advance(s, CORPSE_MINUTES * 60 + 120, { ownerPresent: false });
+    const child = s.egg!.genes.genome!;
+    for (const k of Object.keys(rollGenome(1)) as (keyof Genome)[]) expect(child[k]).toBeDefined();
+    for (const [k, [lo, hi]] of Object.entries(RANGES) as [keyof Genome, [number, number]][]) expect((child[k] as number) >= lo && (child[k] as number) <= hi).toBe(true);
   });
 });

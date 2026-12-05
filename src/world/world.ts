@@ -39,6 +39,7 @@ import {
 } from './biology';
 import type { NutritionParts } from './biology';
 import { layerOf } from './types';
+import { genomeOf, inheritGenome } from './genome';
 import type {
   Layer,
   Snail,
@@ -984,8 +985,12 @@ const mutate = (s: WorldState, traits: Traits): Traits => {
 };
 
 const layEggFrom = (s: WorldState, fish: FishState): void => {
+  const seed = int(s.rng, 1, 1e9);
   const genes: Genes = {
-    seed: int(s.rng, 1, 1e9),
+    seed,
+    // The body, the face and the markings come from the parent's, mixed by a generator of the
+    // egg's own, so the world's random numbers run as they did before eggs carried a genome.
+    genome: inheritGenome(genomeOf(fish.genes), seed),
     traits: mutate(s, fish.traits),
     generation: fish.genes.generation + 1,
     parentName: fish.name || null,

@@ -229,5 +229,103 @@ export const rollGenome = (seed: number): Genome => {
   };
 };
 
-/** A fish's genome: the one its egg carries, or the one its seed gives. */
-export const genomeOf = (genes: Pick<Genes, 'seed' | 'genome'>): Genome => genes.genome ?? rollGenome(genes.seed);
+/** Each measure's range: a child's lies near its parent's, within it. */
+const MEASURES: { [K in keyof Genome]?: [number, number] } = {
+  depth: [0.75, 1.45],
+  back: [0, 1],
+  belly: [0, 1],
+  deepest: [0.25, 0.5],
+  tailLength: [0.8, 1.4],
+  finLength: [0.8, 1.4],
+  marks: [2, 8],
+  markSize: [0, 1],
+  markStrength: [0, 1],
+  tone: [0, 1],
+  eye: [0.8, 1.5],
+  eyeHeight: [-0.6, 1],
+  lips: [0, 1],
+  tailBase: [0, 1],
+  pectoral: [0.75, 1.45],
+  beat: [0.75, 1.3],
+  beatSpeed: [0.8, 1.25],
+};
+
+/** Each shape's wild table, which a child sometimes reverts to. */
+const SHAPES: { [K in keyof Genome]?: [Genome[K], number][] } = {
+  tail: TAILS,
+  dorsal: DORSALS,
+  pattern: PATTERNS,
+  scales: SCALES,
+  lateral: LATERALS,
+  mouth: MOUTHS,
+  barbels: BARBELS,
+  head: HEADS,
+  pelvic: PELVICS,
+  membrane: MEMBRANES,
+  finBands: FIN_BANDS,
+  tailSpot: [
+    [true, 12],
+    [false, 88],
+  ],
+  eyeRing: [
+    [true, 10],
+    [false, 90],
+  ],
+};
+
+/** How far a child's measure strays from its parent's, as a share of the measure's range, at most. */
+const DRIFT = 0.12;
+/** How often a child reverts a shape or a pattern to a wild one instead of taking its parent's. */
+const REVERT = 0.15;
+
+/** A number from a genome's every value, in a fixed order, so the same parent always gives the same one. */
+const hashGenome = (g: Genome): number => {
+  let h = 2166136261;
+  for (const k of Object.keys(MEASURES).concat(Object.keys(SHAPES)).sort()) {
+    const text = `${k}=${String(g[k as keyof Genome])};`;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  }
+  return h >>> 0;
+};
+
+/**
+ * The genome of an egg a fish leaves: each measure the parent's give or take a little, each shape
+ * and pattern usually the parent's, now and then a wild one again. It is drawn with a generator of
+ * its own, seeded from the egg's seed and the parent's genome, never from the world's random numbers.
+ */
+export const inheritGenome = (parent: Genome, seed: number): Genome => {
+  const rnd = generator((seed ^ hashGenome(parent)) >>> 0);
+  const child = { ...parent } as Record<keyof Genome, unknown>;
+  // In a fixed order, so the same parent and seed always give the same child.
+  for (const k of Object.keys(MEASURES).sort() as (keyof Genome)[]) {
+    const [lo, hi] = MEASURES[k]!;
+    const noise = (rnd() + rnd() - 1) * DRIFT * (hi - lo);
+    // A value pushed past an end of its range comes back off it, so a line does not pile up at the ends.
+    const v = (parent[k] as number) + noise;
+    child[k] = Math.min(hi, Math.max(lo, v > hi ? 2 * hi - v : v < lo ? 2 * lo - v : v));
+  }
+  for (const k of Object.keys(SHAPES).sort() as (keyof Genome)[]) {
+    const revert = rnd() < REVERT;
+    const wild = pick(rnd(), SHAPES[k] as [unknown, number][]);
+    if (revert) child[k] = wild;
+  }
+  return child as unknown as Genome;
+};
+
+/** Genomes already filled in, so a fish drawn every frame does not fill its own again. */
+const filled = new WeakMap<Genome, Genome>();
+
+/**
+ * A fish's genome: the one its egg carries, or the one its seed gives. An egg laid by an older
+ * build carries only the parts that build knew, and its seed gives the rest.
+ */
+export const genomeOf = (genes: Pick<Genes, 'seed' | 'genome'>): Genome => {
+  const own = genes.genome;
+  if (!own) return rollGenome(genes.seed);
+  let g = filled.get(own);
+  if (!g) {
+    g = { ...rollGenome(genes.seed), ...own };
+    filled.set(own, g);
+  }
+  return g;
+};

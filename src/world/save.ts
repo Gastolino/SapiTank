@@ -1,3 +1,4 @@
+import { genomeOf } from './genome';
 import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from './world';
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
@@ -92,6 +93,8 @@ export const migrate = (state: WorldState): WorldState => {
     f.eggDays ??= 2;
     f.unwell ??= f.illness.ich > 0.3 || f.illness.finrot > 0.3 || f.illness.swimBladder > 0.3;
   }
+  // A genome an older build gave an egg lacks the parts that came later; the egg's seed gives them.
+  for (const genes of [s.egg?.genes, s.fish?.genes]) if (genes?.genome) genes.genome = { ...genomeOf(genes) };
   // The day accumulator reads the ledger's counters, so it is filled last.
   L.day ??= freshDay(state);
   L.day.pearls ??= 0;
