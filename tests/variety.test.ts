@@ -67,13 +67,17 @@ describe('care shapes the adult by how much of each kind it had', () => {
   });
 });
 
+const CW = 420;
+const CH = 300;
+const CX = 210;
+const CY = 150;
 const draw = (stage: Stage, growth: number, genome: Genome | null, facing: 1 | -1 = 1, over: Partial<FishLook> = {}, time = 0): Raster => {
-  const r = new Raster(320, 220);
+  const r = new Raster(CW, CH);
   r.clear(CLEAR);
   const L = lengthFor(growth);
-  const body = new FishBody(160 + (facing * L) / 2, 110, L, facing > 0 ? 0 : Math.PI, 7);
+  const body = new FishBody(CX + (facing * L) / 2, CY, L, facing > 0 ? 0 : Math.PI, 7);
   const look: FishLook = { stage, form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome, ...over };
-  drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: 160, y: 110 } }, look, null, time);
+  drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX, y: CY } }, look, null, time);
   return r;
 };
 const inked = (r: Raster): { n: number; minY: number; maxY: number; minX: number; maxX: number } => {
@@ -111,13 +115,46 @@ const WILD: Genome = {
   scales: 'fine',
   lateral: 'dotted',
   tailSpot: false,
+  eye: 1,
+  eyeHeight: 0.2,
+  eyeRing: false,
+  mouth: 'level',
+  barbels: 'none',
+  lips: 0,
 };
+/** The fanciest fish the genome allows, to check what a stage shows and keeps inside its box. */
+const FANCY: Genome = {
+  ...WILD,
+  depth: 1.45,
+  back: 1,
+  belly: 1,
+  tail: 'veil',
+  tailLength: 1.4,
+  dorsal: 'sail',
+  finLength: 1.4,
+  pattern: 'mottled',
+  tone: 1,
+  scales: 'diamond',
+  lateral: 'solid',
+  tailSpot: true,
+  eye: 1.5,
+  eyeHeight: 1,
+  eyeRing: true,
+  mouth: 'up',
+  barbels: 'whisker',
+  lips: 1,
+};
+const PAPER_PX = 1;
+const INK_PX = 2;
 
 describe('drawing the fish from its genome', () => {
   it('draws every fry alike, and shows the genome more as the fish grows', () => {
     const a = draw('fry', 3, rollGenome(11));
     const b = draw('fry', 3, rollGenome(99));
     expect(Array.from(a.px)).toEqual(Array.from(b.px));
+    // The plainest and the fanciest genome make the same fry, facing either way and at any moment.
+    for (const facing of [1, -1] as const)
+      for (const time of [0, 1.3]) expect(Array.from(draw('fry', 3, FANCY, facing, {}, time).px)).toEqual(Array.from(draw('fry', 3, WILD, facing, {}, time).px));
     const differ = (stage: Stage, growth: number) => {
       const x = draw(stage, growth, rollGenome(11)).px;
       const y = draw(stage, growth, rollGenome(99)).px;
@@ -140,6 +177,19 @@ describe('drawing the fish from its genome', () => {
         expect(box.maxY - box.minY).toBeLessThan(L * 1.1);
       }
     }
+    // The fanciest fish, raised with every kind of care, stays in the box too, as an adult and a behemoth.
+    const doted = { eyeScale: 1.8, finScale: 2.2, tailScale: 2, barbels: 1, blotches: 1, scars: 1 };
+    for (const [stage, growth] of [['adult', 22], ['adult', 39], ['behemoth', 45]] as const)
+      for (const facing of [1, -1] as const)
+        for (const time of [0, 0.7, 1.9]) {
+          const L = lengthFor(growth);
+          const box = inked(draw(stage, growth, FANCY, facing, { form: doted }, time));
+          expect(box.maxX - box.minX).toBeLessThan(L * 1.9);
+          expect(box.maxY - box.minY).toBeLessThan(L * 1.1);
+          // Nothing strays far from the fish's own place.
+          expect(Math.min(box.minX, CW - box.maxX)).toBeGreaterThan(CX - L * 1.3);
+          expect(Math.min(box.minY, CH - box.maxY)).toBeGreaterThan(CY - L * 0.65);
+        }
   });
 
   it('puts the dorsal fin on the back, whichever way the fish faces', () => {
@@ -208,15 +258,13 @@ describe('markings in two colours', () => {
   });
 
   it('draws marks in ink on a pale body and pale on a dark one, keeping the outline and the eye', () => {
-    const PAPER = 1;
-    const INK = 2;
     for (const facing of [1, -1] as const) {
       const pale = draw('adult', 30, { ...WILD, scales: 'none', lateral: 'none' }, facing);
       const paleBars = draw('adult', 30, { ...WILD, scales: 'none', lateral: 'none', pattern: 'bars', markStrength: 1 }, facing);
-      expect(count(paleBars, INK) - count(pale, INK)).toBeGreaterThan(40);
+      expect(count(paleBars, INK_PX) - count(pale, INK_PX)).toBeGreaterThan(40);
       const dark = draw('adult', 30, { ...WILD, scales: 'none', lateral: 'none', tone: 1 }, facing);
       const darkBars = draw('adult', 30, { ...WILD, scales: 'none', lateral: 'none', tone: 1, pattern: 'bars', markStrength: 1 }, facing);
-      expect(count(darkBars, PAPER) - count(dark, PAPER)).toBeGreaterThan(40);
+      expect(count(darkBars, PAPER_PX) - count(dark, PAPER_PX)).toBeGreaterThan(40);
       // A dark body draws its outline in ink, with a pale rim inside, and the same silhouette as a pale one.
       const a = inked(pale);
       const b = inked(dark);
@@ -225,7 +273,7 @@ describe('markings in two colours', () => {
       const head = facing > 0 ? a.maxX : a.minX;
       let paperNearEye = 0;
       for (let y = a.minY; y <= a.maxY; y++)
-        for (let x = head - facing * 14; x !== head; x += facing) if (dark.px[y * dark.w + x] === PAPER) paperNearEye++;
+        for (let x = head - facing * 14; x !== head; x += facing) if (dark.px[y * dark.w + x] === PAPER_PX) paperNearEye++;
       expect(paperNearEye).toBeGreaterThan(12);
     }
   });
@@ -234,20 +282,105 @@ describe('markings in two colours', () => {
     const g: Genome = { ...WILD, pattern: 'spots', tone: 0.5 };
     // Shifted by whole pixels, the same fish is drawn exactly the same.
     const a = draw('adult', 30, g);
-    const r = new Raster(320, 220);
+    const r = new Raster(CW, CH);
     r.clear(CLEAR);
     const L = lengthFor(30);
-    const body = new FishBody(160 + L / 2 + 7, 110 + 5, L, 0, 7);
-    drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: 167, y: 115 } }, { stage: 'adult', form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome: g }, null, 0);
+    const body = new FishBody(CX + L / 2 + 7, CY + 5, L, 0, 7);
+    drawFish(r, { joints: body.joints, length: L, segLen: body.segLen, tailAmp: 0.15, tailPhase: 0.6, finPhase: 0, squash: 1, eyes: 'side', baseSegLen: body.segLen, haze: 0, centre: { x: CX + 7, y: CY + 5 } }, { stage: 'adult', form: null, illness: { ich: 0, finrot: 0, swimBladder: 0 }, health: 1, dead: false, fade: 0, seed: 5, gulp: 0, genome: g }, null, 0);
     let same = 0;
     let total = 0;
-    for (let y = 0; y < 200; y++)
-      for (let x = 0; x < 300; x++) {
-        const p = a.px[y * 320 + x];
+    for (let y = 0; y < CH - 6; y++)
+      for (let x = 0; x < CW - 8; x++) {
+        const p = a.px[y * CW + x];
         if (!p) continue;
         total++;
-        if (r.px[(y + 5) * 320 + x + 7] === p) same++;
+        if (r.px[(y + 5) * CW + x + 7] === p) same++;
       }
     expect(same / total).toBeGreaterThan(0.97);
+  });
+});
+
+/** The mean height of the pixels that are ink in one drawing and not in another. */
+const inkOnlyIn = (a: Raster, b: Raster): { n: number; y: number; x: number } => {
+  let n = 0;
+  let sy = 0;
+  let sx = 0;
+  for (let i = 0; i < a.px.length; i++)
+    if (a.px[i] === INK_PX && b.px[i] !== INK_PX) {
+      n++;
+      sy += Math.floor(i / a.w);
+      sx += i % a.w;
+    }
+  return { n, y: n ? sy / n : 0, x: n ? sx / n : 0 };
+};
+
+describe('the face', () => {
+  const rolls = Array.from({ length: 4000 }, (_, i) => rollGenome((i * 2654435761) >>> 0));
+  const share = (f: (g: Genome) => boolean) => rolls.filter(f).length / rolls.length;
+
+  it('rolls a plain face often and a fancy one seldom', () => {
+    for (const g of rolls) {
+      expect(g.eye >= 0.8 && g.eye <= 1.5).toBe(true);
+      expect(g.eyeHeight >= -0.6 && g.eyeHeight <= 1).toBe(true);
+      expect(g.lips >= 0 && g.lips <= 1).toBe(true);
+    }
+    expect(share((g) => g.barbels === 'none')).toBeGreaterThan(0.65);
+    expect(share((g) => g.barbels === 'whisker')).toBeLessThan(0.07);
+    expect(share((g) => g.barbels === 'whisker')).toBeGreaterThan(0.01);
+    expect(share((g) => g.eyeRing)).toBeLessThan(0.14);
+    expect(share((g) => g.mouth === 'level')).toBeGreaterThan(0.5);
+  });
+
+  it('sets the eye high or low on the head, and the mouth up or down, whichever way the fish faces', () => {
+    for (const facing of [1, -1] as const) {
+      const high = draw('adult', 30, { ...WILD, eyeHeight: 1 }, facing);
+      const low = draw('adult', 30, { ...WILD, eyeHeight: -0.6 }, facing);
+      expect(inkOnlyIn(high, low).y).toBeLessThan(inkOnlyIn(low, high).y - 1);
+      const up = draw('adult', 30, { ...WILD, mouth: 'up' }, facing);
+      const down = draw('adult', 30, { ...WILD, mouth: 'down' }, facing);
+      // The snout, the front column of the fish, sits higher on a fish whose mouth is turned up.
+      const snoutY = (r: Raster): number => {
+        const b = inked(r);
+        const x = facing > 0 ? b.maxX - 1 : b.minX + 1;
+        const ys: number[] = [];
+        for (let y = 0; y < r.h; y++) if (r.px[y * r.w + x]) ys.push(y);
+        return ys.reduce((a, v) => a + v, 0) / ys.length;
+      };
+      expect(snoutY(up)).toBeLessThan(snoutY(down) - 1);
+    }
+  });
+
+  it('hangs barbels from the mouth below the head, side-on and facing either way, swaying with time', () => {
+    for (const facing of [1, -1] as const)
+      for (const barbels of ['stub', 'long', 'double', 'whisker'] as const) {
+        const plain = draw('adult', 30, WILD, facing);
+        const withBarbels = draw('adult', 30, { ...WILD, barbels }, facing);
+        const extra = inkOnlyIn(withBarbels, plain);
+        expect(extra.n).toBeGreaterThan(3);
+        // They hang below the spine, at the front of the fish.
+        expect(extra.y).toBeGreaterThan(CY);
+        const box = inked(plain);
+        const front = facing > 0 ? box.maxX : box.minX;
+        expect(Math.abs(extra.x - front)).toBeLessThan((box.maxX - box.minX) * 0.35);
+        expect(differ(draw('adult', 30, { ...WILD, barbels }, facing, {}, 0), draw('adult', 30, { ...WILD, barbels }, facing, {}, 1))).toBeGreaterThan(0);
+      }
+  });
+
+  it('grows a short pair of barbels on a fish raised on play, even when its genome gave it none', () => {
+    const form = { eyeScale: 1, finScale: 1, tailScale: 1, barbels: 1, blotches: 0, scars: 0 };
+    const played = draw('adult', 30, WILD, 1, { form });
+    const plain = draw('adult', 30, WILD, 1, { form: { ...form, barbels: 0 } });
+    expect(inkOnlyIn(played, plain).y).toBeGreaterThan(CY);
+    // And longer barbels where it had them.
+    const long = inked(draw('adult', 30, { ...WILD, barbels: 'long' }, 1, { form }));
+    expect(long.maxY).toBeGreaterThan(inked(draw('adult', 30, { ...WILD, barbels: 'long' })).maxY);
+  });
+
+  it('shows the eye ring and barbels from adult size, and lips only on a behemoth', () => {
+    const fine = { eyeRing: true, barbels: 'long' as const, lips: 1 };
+    expect(differ(draw('juvenile', 11, { ...WILD, ...fine }), draw('juvenile', 11, WILD))).toBe(0);
+    expect(differ(draw('adult', 30, { ...WILD, eyeRing: true }), draw('adult', 30, WILD))).toBeGreaterThan(4);
+    expect(differ(draw('adult', 39, { ...WILD, lips: 1 }), draw('adult', 39, WILD))).toBe(0);
+    expect(differ(draw('behemoth', 42, { ...WILD, lips: 1 }), draw('behemoth', 42, WILD))).toBeGreaterThan(3);
   });
 });

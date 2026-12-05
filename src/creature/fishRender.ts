@@ -9,7 +9,7 @@ import { INK, PAPER, dither, hazeDrops } from '../render/raster';
 import type { Pixel, Pt, Raster } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { AdultForm, Illness } from '../world/types';
-import type { DorsalShape, Genome, Lateral, Pattern, Scales, TailShape } from '../world/genome';
+import type { Barbels, DorsalShape, Genome, Lateral, Pattern, Scales, TailShape } from '../world/genome';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
 
@@ -54,13 +54,31 @@ interface Shape {
   tailLength: number;
   dorsal: DorsalShape | null;
   finLength: number;
+  /** The face. The eye's size and height and the set of the mouth show half in a juvenile; the eye
+   * ring and barbels only from adult size, and lips only on a behemoth. */
+  eye: number;
+  eyeHeight: number;
+  eyeRing: boolean;
+  /** How far the snout is turned up (positive) or down, in half-widths of the body. */
+  mouthSet: number;
+  barbels: Barbels;
+  lips: number;
 }
+
+const PLAIN_FACE = { eye: 1, eyeHeight: 0, eyeRing: false, mouthSet: 0, barbels: 'none' as Barbels, lips: 0 };
 
 const shapeOf = (look: FishLook): Shape => {
   const g = look.genome;
   const k = !g || look.stage === 'fry' ? 0 : look.stage === 'juvenile' ? 0.5 : 1;
-  if (!g || k === 0) return { depth: 1, back: 0, belly: 0, deepest: 0.35, tail: null, tailLength: 1, dorsal: null, finLength: 1 };
+  if (!g || k === 0) return { depth: 1, back: 0, belly: 0, deepest: 0.35, tail: null, tailLength: 1, dorsal: null, finLength: 1, ...PLAIN_FACE };
+  const adult = k === 1;
   return {
+    eye: 1 + (g.eye - 1) * k,
+    eyeHeight: g.eyeHeight * k,
+    eyeRing: adult && g.eyeRing,
+    mouthSet: (g.mouth === 'up' ? 0.6 : g.mouth === 'down' ? -0.55 : 0) * k,
+    barbels: adult ? g.barbels : 'none',
+    lips: look.stage === 'behemoth' ? g.lips : 0,
     depth: 1 + (g.depth - 1) * k,
     back: g.back * k,
     belly: g.belly * k,
@@ -215,18 +233,30 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape): Frame => {
     w.push(W * shape.depth * profile(t, stage));
   }
   // Recompute normals on the waved spine so the outline follows the wave.
-  for (let i = 0; i < JOINTS; i++) {
-    const a = q[Math.max(0, i - 1)];
-    const b = q[Math.min(JOINTS - 1, i + 1)];
-    const tx = a.x - b.x;
-    const ty = a.y - b.y;
-    const tl = Math.hypot(tx, ty) || 1;
-    n[i] = { x: -ty / tl, y: tx / tl };
-  }
+  const normals = (to: number): void => {
+    for (let i = 0; i < to; i++) {
+      const a = q[Math.max(0, i - 1)];
+      const b = q[Math.min(JOINTS - 1, i + 1)];
+      const tx = a.x - b.x;
+      const ty = a.y - b.y;
+      const tl = Math.hypot(tx, ty) || 1;
+      n[i] = { x: -ty / tl, y: tx / tl };
+    }
+  };
+  normals(JOINTS);
   // The back is the side that faces up, whichever way the fish faces; behind the head it arches by
   // the genome's back, and the belly hangs by its belly, deepest about where the genome says.
   const mid = n[Math.round(JOINTS * 0.4)];
   const backSide: 1 | -1 = mid.y > 0 ? -1 : 1;
+  // The set of the mouth turns the snout up toward the back or down toward the belly.
+  if (shape.mouthSet) {
+    const reach = Math.ceil((JOINTS - 1) * 0.2);
+    for (let i = 0; i < reach; i++) {
+      const k = shape.mouthSet * W * shape.depth * (1 - i / reach) ** 2 * backSide;
+      q[i] = { x: q[i].x + n[i].x * k, y: q[i].y + n[i].y * k };
+    }
+    normals(reach + 1);
+  }
   const arch = (t: number, at: number) => (t < 0.08 ? 0 : Math.exp(-(((t - at) / 0.24) ** 2)));
   const wb = w.map((v, i) => v * (1 + 0.45 * shape.back * arch(i / (JOINTS - 1), shape.deepest)));
   const wl = w.map((v, i) => v * (1 + 0.5 * shape.belly * arch(i / (JOINTS - 1), shape.deepest + 0.08)));
@@ -270,7 +300,7 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
   }
   if (look.dead) return;
   // From the front, an eye on each side of the head, looking where the fish looks.
-  const ey = Math.round(cy - ry * 0.25);
+  const ey = Math.round(cy - ry * (0.25 + 0.3 * shape.eyeHeight));
   const off = Math.max(1, Math.round(rx - 0.5));
   for (const sx of [cx - off, cx + off]) {
     const dx = lookAt ? Math.sign(lookAt.x - sx) : 0;
@@ -667,29 +697,79 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     r.triangle(La, Rb, Ra, shade);
   }
 
-  // Barbels trail from the snout of a fish raised on play.
-  if ((form?.barbels ?? 0) > 0.3) {
-    const head = q[0];
-    for (const side of [-1, 1]) {
-      let px = head.x + n[0].x * wd(0, side) * side;
-      let py = head.y + n[0].y * wd(0, side) * side;
-      for (let k = 1; k <= 6; k++) {
-        const jj = q[Math.min(JOINTS - 1, k)];
-        const sway = Math.sin(time * 3 + k * 0.8 + side) * 0.6;
-        const nx = jj.x + n[Math.min(JOINTS - 1, k)].x * (wd(0, side) + k * 0.6 + sway) * side;
-        const ny = jj.y + n[Math.min(JOINTS - 1, k)].y * (wd(0, side) + k * 0.6 + sway) * side;
-        r.line(px, py, nx, ny, INK);
-        px = nx;
-        py = ny;
-      }
+  // ---- the face
+  /** A point a share t along the spine and lat across it, toward the back. */
+  const at = (t: number, lat: number): Pt => {
+    const x = clamp(t, 0, 1) * (JOINTS - 1);
+    const i = Math.min(JOINTS - 2, Math.floor(x));
+    const u = x - i;
+    const k = lat * backSide;
+    return {
+      x: q[i].x + (q[i + 1].x - q[i].x) * u + (n[i].x + (n[i + 1].x - n[i].x) * u) * k,
+      y: q[i].y + (q[i + 1].y - q[i].y) * u + (n[i].y + (n[i + 1].y - n[i].y) * u) * k,
+    };
+  };
+  const grown = look.stage === 'adult' || look.stage === 'behemoth';
+  const len = body.length;
+  if (look.genome && grown && fade <= 0.6) {
+    // The mouth: a short gape back from the snout, slanting with the set of the mouth.
+    const gape = (shape.mouthSet > 0 ? -0.38 : shape.mouthSet < 0 ? 0.16 : -0.1) * W;
+    const jaw = (W * 0.7) / len;
+    const lipColour: Pixel = mk?.dark ? PAPER : INK;
+    if (shape.lips > 0.35) {
+      // Thick lips on a behemoth: a full, rounded mouth at the tip of the snout.
+      const lr = 0.6 + shape.lips * W * 0.13;
+      const tip = at(0.004, 0);
+      r.fillCircle(tip.x, tip.y, lr, INK);
+      const g0 = at(0, 0);
+      const g1 = at(jaw * 0.5, gape * 0.5);
+      r.line(g0.x, g0.y, g1.x, g1.y, PAPER);
     }
+    const m0 = at(0.006, 0);
+    const m1 = at(jaw, gape);
+    r.line(m0.x, m0.y, m1.x, m1.y, lipColour);
+  }
+  // Barbels hang from the mouth, swaying as the fish swims; play grows them longer, and a fish
+  // raised on play grows a short pair even when its genome gave it none.
+  const playBarbels = form?.barbels ?? 0;
+  const barbels: Barbels = !grown ? 'none' : shape.barbels !== 'none' ? shape.barbels : playBarbels > 0.3 ? 'stub' : 'none';
+  if (barbels !== 'none' && fade <= 0.6) {
+    const grow = 1 + 0.6 * playBarbels;
+    const fl = Math.hypot(q[0].x - q[2].x, q[0].y - q[2].y) || 1;
+    const fwd = { x: (q[0].x - q[2].x) / fl, y: (q[0].y - q[2].y) / fl };
+    const down = { x: -n[1].x * backSide, y: -n[1].y * backSide };
+    const chin = at(0.02, -0.25 * W);
+    const lip = at(0.004, 0.05 * W);
+    const hang = (from: Pt, length: number, trail: boolean, phase: number): void => {
+      let prev = from;
+      for (let k = 1; k <= 6; k++) {
+        const u = k / 6;
+        const sway = Math.sin(time * 3 + k * 0.8 + phase) * (0.4 + 0.06 * length) * u;
+        // A barbel reaches forward a little and hangs down and back; a whisker trails back along the flank.
+        const along = trail ? length * (0.25 * Math.sin(Math.PI * u) - 0.6 * u) : length * (0.25 * Math.sin(Math.PI * u * 0.9) - 0.45 * u * u);
+        const drop = (trail ? length * 0.55 * Math.sin(Math.PI * 0.5 * Math.min(1, u * 1.6)) : length * 0.8 * u) + sway;
+        const p = { x: from.x + fwd.x * along + down.x * drop, y: from.y + fwd.y * along + down.y * drop };
+        ray(prev.x, prev.y, p.x, p.y, k * 3 + phase);
+        prev = p;
+      }
+    };
+    if (barbels === 'stub') hang(chin, W * 1.1 * grow, false, 0);
+    if (barbels === 'long') hang(chin, W * 2.2 * grow, false, 0);
+    if (barbels === 'double') {
+      hang(lip, W * 1.0 * grow, false, 1);
+      hang(chin, W * 2.2 * grow, false, 0);
+    }
+    if (barbels === 'whisker') hang(lip, W * 3.2 * grow, true, 2);
   }
 
-  // ---- the eye
+  // ---- the eye, set high or low on the head and kept inside it
   const ei = Math.max(1, Math.round(JOINTS * (look.stage === 'fry' ? 0.07 : 0.09)));
-  const eye = q[ei];
   const eyeScale = form?.eyeScale ?? 1;
-  const re = look.stage === 'fry' ? Math.max(1, W * 0.45) : Math.max(1, W * 0.3 * eyeScale);
+  const re = look.stage === 'fry' ? Math.max(1, W * 0.45) : Math.max(1, Math.min(W * 0.3 * eyeScale * shape.eye, W * shape.depth * 0.66));
+  const eyeSide = shape.eyeHeight >= 0 ? backSide : -backSide;
+  const room = wd(ei, eyeSide);
+  const eyeOff = eyeSide * Math.min(Math.abs(shape.eyeHeight) * room * 0.5, Math.max(0, room - re - 1.2));
+  const eye = { x: q[ei].x + n[ei].x * eyeOff, y: q[ei].y + n[ei].y * eyeOff };
   const ex = Math.round(eye.x);
   const ey = Math.round(eye.y);
   if (fade > 0.6) return;
@@ -713,6 +793,12 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   // From the front both eyes show, one on each side of the head.
   const spots = body.eyes === 'front' ? [ex - Math.max(1, Math.round(W * 0.55)), ex + Math.max(1, Math.round(W * 0.55))] : [ex];
   for (const sx of spots) {
+    if (shape.eyeRing && body.eyes === 'side') {
+      // A ring round the eye, a pixel or two out from it.
+      const ring = re < 1.6 ? 2 : Math.round(re) + 2;
+      r.fillCircle(sx, ey, ring, PAPER);
+      r.circle(sx, ey, ring, INK);
+    }
     if (re < 1.6 || body.eyes === 'front') {
       r.fillCircle(sx, ey, 1, PAPER);
       r.seti(sx + Math.round(lx), ey + Math.round(ly), INK);

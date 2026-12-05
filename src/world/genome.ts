@@ -13,6 +13,9 @@ export type DorsalShape = 'round' | 'low' | 'spiny' | 'split' | 'sail';
 export type Pattern = 'none' | 'bars' | 'stripes' | 'spots' | 'saddle' | 'eyebar' | 'bellyline' | 'mottled' | 'finspots';
 export type Scales = 'none' | 'fine' | 'coarse' | 'diamond';
 export type Lateral = 'none' | 'dotted' | 'solid';
+export type Mouth = 'up' | 'level' | 'down';
+/** Barbels hanging from the mouth: a short pair, a long pair, both, or long whiskers trailing back. */
+export type Barbels = 'none' | 'stub' | 'long' | 'double' | 'whisker';
 
 export interface Genome {
   /** How deep the body is for its length, as a factor on the stage's usual depth: 0.75 to 1.45. */
@@ -44,6 +47,19 @@ export interface Genome {
   lateral: Lateral;
   /** A dark eyespot ringed with pale at the base of the tail. */
   tailSpot: boolean;
+
+  // The face.
+  /** Eye size, as a factor: 0.8 to 1.5. */
+  eye: number;
+  /** Where the eye sits on the head: -0.6 low to 1 high. */
+  eyeHeight: number;
+  /** A ring round the eye. */
+  eyeRing: boolean;
+  /** Which way the mouth is set: turned up to the surface, level, or down to the floor. */
+  mouth: Mouth;
+  barbels: Barbels;
+  /** How thick the lips are, 0 to 1; they show only on a behemoth. */
+  lips: number;
 }
 
 const TAILS: [TailShape, number][] = [
@@ -88,6 +104,20 @@ const LATERALS: [Lateral, number][] = [
   ['dotted', 55],
   ['none', 25],
   ['solid', 20],
+];
+
+const MOUTHS: [Mouth, number][] = [
+  ['level', 60],
+  ['up', 22],
+  ['down', 18],
+];
+
+const BARBELS: [Barbels, number][] = [
+  ['none', 72],
+  ['stub', 12],
+  ['long', 7],
+  ['double', 5],
+  ['whisker', 4],
 ];
 
 /** A small generator of its own (mulberry32), so a genome never draws on the world's random numbers. */
@@ -136,6 +166,12 @@ export const rollGenome = (seed: number): Genome => {
     scales: pick(rnd(), SCALES),
     lateral: pick(rnd(), LATERALS),
     tailSpot: rnd() < 0.12,
+    eye: mid(rnd, 0.8, 1.5),
+    eyeHeight: mid(rnd, -0.6, 1),
+    eyeRing: rnd() < 0.1,
+    mouth: pick(rnd(), MOUTHS),
+    barbels: pick(rnd(), BARBELS),
+    lips: rnd() ** 2,
   };
 };
 
