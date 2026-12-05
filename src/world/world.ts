@@ -825,6 +825,9 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   if (ctx.ownerPresent) fish.bond = clamp01(fish.bond + 0.03 * h * (1 - fish.bond));
   else if (sinceOwner > 24) fish.bond = clamp01(fish.bond - 0.004 * h);
 
+  // Temperament drifts slowly with how the fish is kept.
+  driftTraits(s, fish, h, nutrition);
+
   // The juvenile's care decides the adult form.
   if (fish.stage === 'juvenile') {
     for (const ch of CHANNEL_KEYS) fish.care[ch] += CHANNELS[ch].weight * channelSaturation(s.ledger, ch) * h;
@@ -976,6 +979,37 @@ export const formFrom = (care: CareProfile, hours: number): AdultForm => {
     blotches: clamp01((full(care.comfort, 0.2) - 0.5) * 2),
     scars: full(care.neglect, 0.3),
   };
+};
+
+/** How far a trait can drift in a day of the strongest care or neglect, and how far in all from the temperament the fish hatched with. */
+export const TRAIT_DRIFT_PER_DAY = 0.012;
+export const TRAIT_DRIFT_REACH = 0.2;
+
+/**
+ * Lets the fish's temperament drift with how it is kept, a little each hour, as the design
+ * record intends. Time together and kind words over the last day make it bolder and more
+ * sociable; a day or more alone, short rations and frights (knocks on the glass that startled
+ * it today, and the fear they leave) make it shyer. At the strongest a trait moves about a
+ * hundredth a day, so a change shows over weeks, and never further than a fixed reach from the
+ * temperament it hatched with. It reads only the world, never its random numbers.
+ */
+export const driftTraits = (s: WorldState, fish: FishState, h: number, nutrition: number): void => {
+  const L = s.ledger;
+  const warmth = clamp01(0.75 * channelSaturation(L, 'presence') + 0.5 * channelSaturation(L, 'kind'));
+  const neglect = Math.max(clamp01((hoursSinceOwner(s) - 24) / 48), clamp01((0.6 - nutrition) / 0.4));
+  const fright = Math.max(clamp01(fish.acuteStress / 0.25), clamp01((L.startlesToday ?? 0) / 6));
+  const step = (TRAIT_DRIFT_PER_DAY * h) / 24;
+  const born = fish.genes.traits;
+  const move = (k: keyof Traits, by: number): void => {
+    const lo = Math.max(0.05, born[k] - TRAIT_DRIFT_REACH);
+    const hi = Math.min(0.95, born[k] + TRAIT_DRIFT_REACH);
+    // A trait already outside its reach (an older save, a developer's change) is only drawn back toward it.
+    const v = fish.traits[k] + clamp(by, -1, 1) * step;
+    fish.traits[k] = v < lo ? Math.max(v, Math.min(fish.traits[k], lo)) : v > hi ? Math.min(v, Math.max(fish.traits[k], hi)) : v;
+  };
+  move('boldness', warmth - neglect - fright);
+  // Company makes it seek company; being left alone does not make it want company less.
+  move('sociability', warmth);
 };
 
 const mutate = (s: WorldState, traits: Traits): Traits => {

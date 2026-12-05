@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { genomeOf, inheritGenome, rollGenome } from '../src/world/genome';
 import type { Genome } from '../src/world/genome';
-import { advance, conditionOf, createWorld, formFrom, killFish } from '../src/world/world';
+import { TRAIT_DRIFT_REACH, addToChannel, advance, conditionOf, createWorld, driftTraits, formFrom, killFish, recordTap } from '../src/world/world';
 import type { CareProfile, WorldState } from '../src/world/types';
 import { FishBody } from '../src/creature/body';
 import { drawFish } from '../src/creature/fishRender';
@@ -679,5 +679,78 @@ describe('inheritance', () => {
     const child = s.egg!.genes.genome!;
     for (const k of Object.keys(rollGenome(1)) as (keyof Genome)[]) expect(child[k]).toBeDefined();
     for (const [k, [lo, hi]] of Object.entries(RANGES) as [keyof Genome, [number, number]][]) expect((child[k] as number) >= lo && (child[k] as number) <= hi).toBe(true);
+  });
+});
+
+describe('temperament drifts with care', () => {
+  /** A fish kept fed and clean for some days: visited and spoken to kindly each day, or left alone, and perhaps knocked at. */
+  const keep = (days: number, how: { visit: boolean; knocks?: number }, seed = 9): WorldState => {
+    const s = hatched(seed);
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 3 };
+    for (let d = 0; d < days; d++) {
+      if (how.visit) {
+        advance(s, 20 * 60, { ownerPresent: true });
+        addToChannel(s, 'kind', 3);
+      }
+      for (let k = 0; k < (how.knocks ?? 0); k++) recordTap(s, true);
+      advance(s, 86400 - (how.visit ? 20 * 60 : 0), { ownerPresent: false });
+    }
+    return s;
+  };
+
+  it('makes a fish bolder and more sociable over weeks of time together and kind words', () => {
+    const week = keep(7, { visit: true }).fish!;
+    const born = week.genes.traits;
+    expect(week.traits.boldness - born.boldness).toBeGreaterThan(0.03);
+    expect(week.traits.boldness - born.boldness).toBeLessThan(0.1);
+    const month = keep(28, { visit: true }).fish!;
+    expect(month.traits.boldness).toBeGreaterThan(week.traits.boldness + 0.05);
+    expect(month.traits.sociability).toBeGreaterThan(born.sociability + 0.1);
+    // The rest of its temperament stays as it hatched.
+    for (const k of ['activity', 'curiosity', 'playfulness', 'greed', 'depth'] as const) expect(month.traits[k]).toBe(born[k]);
+  });
+
+  it('makes a neglected or frightened fish shyer, and leaves alone a fish’s wish for company', () => {
+    const visited = keep(14, { visit: true }).fish!;
+    const alone = keep(14, { visit: false }).fish!;
+    const born = alone.genes.traits;
+    expect(alone.traits.boldness).toBeLessThan(born.boldness - 0.08);
+    expect(alone.traits.sociability).toBeCloseTo(born.sociability, 2);
+    const knocked = keep(14, { visit: true, knocks: 8 }).fish!;
+    expect(knocked.traits.boldness).toBeLessThan(visited.traits.boldness - 0.05);
+  });
+
+  it('keeps every drift within its reach of the temperament the fish hatched with', () => {
+    for (const warm of [true, false])
+      for (const seed of [3, 13, 23, 33]) {
+        const s = hatched(seed);
+        const fish = s.fish!;
+        // A hundred days of the warmest company, or of being left alone and frightened.
+        if (warm) addToChannel(s, 'kind', 50);
+        else {
+          s.owner.lastPresentAt = s.simTime - 1e9;
+          fish.acuteStress = 1;
+        }
+        for (let hr = 0; hr < 2400; hr++) driftTraits(s, fish, 1, 1);
+        const moved = fish.traits.boldness - fish.genes.traits.boldness;
+        expect(warm ? moved : -moved).toBeGreaterThan(0.1);
+        for (const k of Object.keys(fish.traits) as (keyof typeof fish.traits)[]) {
+          expect(Math.abs(fish.traits[k] - fish.genes.traits[k])).toBeLessThanOrEqual(TRAIT_DRIFT_REACH + 1e-9);
+          expect(fish.traits[k] >= 0.05 && fish.traits[k] <= 0.95).toBe(true);
+        }
+      }
+  });
+
+  it('drifts the same way every time, without the world’s random numbers', () => {
+    expect(keep(10, { visit: true, knocks: 2 }).fish!.traits).toEqual(keep(10, { visit: true, knocks: 2 }).fish!.traits);
+    const s = hatched();
+    const rng = { ...s.rng };
+    const before = { ...s.fish!.traits };
+    s.fish!.acuteStress = 1;
+    driftTraits(s, s.fish!, 24, 1);
+    expect(s.rng).toEqual(rng);
+    // A day of the worst fright moves boldness by about a hundredth, no more.
+    expect(before.boldness - s.fish!.traits.boldness).toBeGreaterThan(0.005);
+    expect(before.boldness - s.fish!.traits.boldness).toBeLessThan(0.02);
   });
 });
