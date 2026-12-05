@@ -11,6 +11,7 @@ const harness = (over: Partial<Config> = {}) => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const replies: Record<string, (init?: RequestInit) => Response> = {};
   let clock = Date.UTC(2026, 11, 5, 12);
+  let mailFails = false;
   const config: Config = { baseUrl: 'https://tank.test', secret: 'test-secret', testers: ['tester@example.com'], ...over };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -21,7 +22,12 @@ const harness = (over: Partial<Config> = {}) => {
   const app = createApp({
     db,
     config,
-    mailer: { send: async (to, _s, text) => void mail.push({ to, text }) },
+    mailer: {
+      send: async (to, _s, text) => {
+        if (mailFails) throw new Error('Resend answered 403: validation_error The aquarimo.com domain is not verified.');
+        mail.push({ to, text });
+      },
+    },
     fetch: fakeFetch,
     pages: { html: (name) => `<html>${name}</html>` },
     now: () => clock,
@@ -50,6 +56,7 @@ const harness = (over: Partial<Config> = {}) => {
     advance: (ms: number) => void (clock += ms),
     now: () => clock,
     signOut: () => void (cookie = ''),
+    failMail: (on: boolean) => void (mailFails = on),
   };
 };
 
@@ -83,11 +90,32 @@ describe('signing in by emailed link', () => {
     expect(res.headers.get('location')).toBe('/?link=expired');
   });
 
-  it('sends at most five links an hour to one address and answers the same either way', async () => {
+  it('sends at most five links an hour to one address', async () => {
     const h = harness();
-    for (let i = 0; i < 7; i++) expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(200);
+    for (let i = 0; i < 5; i++) expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(200);
+    expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(429);
     expect(h.mail.length).toBe(5);
+    h.advance(3_600_001);
+    expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(200);
     expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'not an email' } })).status).toBe(400);
+  });
+
+  it('tells the page when the email could not be sent, without using up the hourly limit', async () => {
+    const h = harness();
+    h.failMail(true);
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m: string) => void errors.push(m));
+    for (let i = 0; i < 6; i++) {
+      const res = await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } });
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'mail_failed' });
+    }
+    spy.mockRestore();
+    expect(errors[0]).toContain('domain is not verified');
+    expect(errors[0]).not.toContain('a@example.com');
+    h.failMail(false);
+    expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(200);
+    expect(h.mail.length).toBe(1);
   });
 
   it('marks testers from the configuration, and signing out ends the session', async () => {

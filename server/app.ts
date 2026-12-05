@@ -89,11 +89,19 @@ export const createApp = (deps: Deps): Hono<Env> => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return c.json({ error: 'bad_email' }, 400);
     // At most five links an hour to one address, so the form cannot be used to flood an inbox.
     const recent = db.prepare('SELECT COUNT(*) AS n FROM login_tokens WHERE email = ? AND created_at > ?').get(email, now() - 3_600_000) as { n: number };
-    if (recent.n >= 5) return c.json({ ok: true });
+    // Saying so reveals nothing about accounts: the limit counts links asked for, whoever owns the address.
+    if (recent.n >= 5) return c.json({ error: 'too_many' }, 429);
     const t = token();
     db.prepare('INSERT INTO login_tokens (token_hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)').run(sha256(t), email, now(), now() + LINK_MINUTES * 60_000);
     const link = `${config.baseUrl}/auth/verify?token=${encodeURIComponent(t)}`;
-    await mailer.send(email, 'Your link to Aquarimo', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
+    try {
+      await mailer.send(email, 'Your link to Aquarimo', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
+    } catch (err) {
+      // A link that was never sent does not count against the hourly limit, and the page says it failed.
+      db.prepare('DELETE FROM login_tokens WHERE token_hash = ?').run(sha256(t));
+      console.error(`sign-in mail failed: ${(err as Error).message}`);
+      return c.json({ error: 'mail_failed' }, 502);
+    }
     // The same answer whether or not the address has an account.
     return c.json({ ok: true });
   });

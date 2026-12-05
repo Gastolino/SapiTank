@@ -44,15 +44,20 @@ const config: Config = {
     : {}),
 };
 
+const mailFrom = env.MAIL_FROM ?? 'Aquarimo <tank@aquarimo.com>';
 const mailer: Mailer = env.RESEND_API_KEY
   ? {
       send: async (to, subject, text) => {
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: env.MAIL_FROM ?? 'Aquarimo <tank@aquarimo.com>', to, subject, text }),
+          body: JSON.stringify({ from: mailFrom, to, subject, text }),
         });
-        if (!res.ok) console.error(`mail to ${to} failed: ${res.status}`);
+        // Resend says why it refused, such as a sender on a domain it has not verified.
+        if (!res.ok) {
+          const why = (await res.json().catch(() => ({}))) as { name?: string; message?: string };
+          throw new Error(`Resend answered ${res.status}: ${why.name ?? ''} ${why.message ?? ''}`.trim());
+        }
       },
     }
   : {
@@ -87,5 +92,5 @@ serve({ fetch: app.fetch, port }, () => {
   console.log(`SapiTank at ${baseUrl}`);
   if (!config.stripe) console.log('  billing: off (set STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET)');
   if (!config.anthropic) console.log('  mind for subscribers: off (set ANTHROPIC_API_KEY)');
-  if (!env.RESEND_API_KEY) console.log('  email: printed here (set RESEND_API_KEY to send)');
+  console.log(env.RESEND_API_KEY ? `  email: sent through Resend from ${mailFrom}` : '  email: printed here (set RESEND_API_KEY to send)');
 });
