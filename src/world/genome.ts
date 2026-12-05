@@ -16,6 +16,10 @@ export type Lateral = 'none' | 'dotted' | 'solid';
 export type Mouth = 'up' | 'level' | 'down';
 /** Barbels hanging from the mouth: a short pair, a long pair, both, or long whiskers trailing back. */
 export type Barbels = 'none' | 'stub' | 'long' | 'double' | 'whisker';
+export type HeadShape = 'round' | 'pointed' | 'blunt';
+export type PelvicShape = 'small' | 'feelers';
+export type Membrane = 'clear' | 'dotted';
+export type FinBands = 'none' | 'band' | 'bands' | 'edge';
 
 export interface Genome {
   /** How deep the body is for its length, as a factor on the stage's usual depth: 0.75 to 1.45. */
@@ -60,6 +64,19 @@ export interface Genome {
   barbels: Barbels;
   /** How thick the lips are, 0 to 1; they show only on a behemoth. */
   lips: number;
+
+  // More of the body and fins.
+  head: HeadShape;
+  /** How thick the body is where the tail fin joins it: 0 slim to 1 thick. */
+  tailBase: number;
+  /** Small pelvic fins, or long thread-like feelers. */
+  pelvic: PelvicShape;
+  /** Size of the pectoral fin, as a factor: 0.75 to 1.45. */
+  pectoral: number;
+  /** Clear fins, or fins whose membrane is dotted between the rays. */
+  membrane: Membrane;
+  /** Bands across the dorsal, anal and tail fins: none, one, two, or a dark edge. */
+  finBands: FinBands;
 }
 
 const TAILS: [TailShape, number][] = [
@@ -120,6 +137,29 @@ const BARBELS: [Barbels, number][] = [
   ['whisker', 4],
 ];
 
+const HEADS: [HeadShape, number][] = [
+  ['round', 50],
+  ['pointed', 30],
+  ['blunt', 20],
+];
+
+const PELVICS: [PelvicShape, number][] = [
+  ['small', 88],
+  ['feelers', 12],
+];
+
+const MEMBRANES: [Membrane, number][] = [
+  ['clear', 80],
+  ['dotted', 20],
+];
+
+const FIN_BANDS: [FinBands, number][] = [
+  ['none', 65],
+  ['band', 15],
+  ['edge', 12],
+  ['bands', 8],
+];
+
 /** A small generator of its own (mulberry32), so a genome never draws on the world's random numbers. */
 const generator = (seed: number): (() => number) => {
   let a = (seed ^ 0x9e3779b9) >>> 0;
@@ -172,6 +212,12 @@ export const rollGenome = (seed: number): Genome => {
     mouth: pick(rnd(), MOUTHS),
     barbels: pick(rnd(), BARBELS),
     lips: rnd() ** 2,
+    head: pick(rnd(), HEADS),
+    tailBase: mid(rnd, 0, 1),
+    pelvic: pick(rnd(), PELVICS),
+    pectoral: mid(rnd, 0.75, 1.45),
+    membrane: pick(rnd(), MEMBRANES),
+    finBands: pick(rnd(), FIN_BANDS),
   };
 };
 

@@ -9,7 +9,7 @@ import { INK, PAPER, dither, hazeDrops } from '../render/raster';
 import type { Pixel, Pt, Raster } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { AdultForm, Illness } from '../world/types';
-import type { Barbels, DorsalShape, Genome, Lateral, Pattern, Scales, TailShape } from '../world/genome';
+import type { Barbels, DorsalShape, FinBands, Genome, HeadShape, Lateral, Membrane, Pattern, PelvicShape, Scales, TailShape } from '../world/genome';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
 
@@ -63,16 +63,48 @@ interface Shape {
   mouthSet: number;
   barbels: Barbels;
   lips: number;
+  /** The head's shape, and how far toward it from the round head every fish starts with. */
+  head: HeadShape;
+  headK: number;
+  /** Half-width of the body where the tail fin joins it, as a share of the deepest. */
+  tailEnd: number;
+  /** Pelvic fins, from adult size; null draws none. */
+  pelvic: PelvicShape | null;
+  pectoral: number;
+  /** The membrane and bands of the fins, from adult size: too fine for a juvenile's small fins. */
+  membrane: Membrane;
+  finBands: FinBands;
 }
 
-const PLAIN_FACE = { eye: 1, eyeHeight: 0, eyeRing: false, mouthSet: 0, barbels: 'none' as Barbels, lips: 0 };
+const PLAIN = {
+  eye: 1,
+  eyeHeight: 0,
+  eyeRing: false,
+  mouthSet: 0,
+  barbels: 'none' as Barbels,
+  lips: 0,
+  head: 'round' as HeadShape,
+  headK: 0,
+  tailEnd: 0.18,
+  pelvic: null,
+  pectoral: 1,
+  membrane: 'clear' as Membrane,
+  finBands: 'none' as FinBands,
+};
 
 const shapeOf = (look: FishLook): Shape => {
   const g = look.genome;
   const k = !g || look.stage === 'fry' ? 0 : look.stage === 'juvenile' ? 0.5 : 1;
-  if (!g || k === 0) return { depth: 1, back: 0, belly: 0, deepest: 0.35, tail: null, tailLength: 1, dorsal: null, finLength: 1, ...PLAIN_FACE };
+  if (!g || k === 0) return { depth: 1, back: 0, belly: 0, deepest: 0.35, tail: null, tailLength: 1, dorsal: null, finLength: 1, ...PLAIN };
   const adult = k === 1;
   return {
+    head: g.head,
+    headK: k,
+    tailEnd: 0.18 + (0.08 + 0.24 * g.tailBase - 0.18) * k,
+    pelvic: adult ? g.pelvic : null,
+    pectoral: 1 + (g.pectoral - 1) * k,
+    membrane: adult ? g.membrane : 'clear',
+    finBands: adult ? g.finBands : 'none',
     eye: 1 + (g.eye - 1) * k,
     eyeHeight: g.eyeHeight * k,
     eyeRing: adult && g.eyeRing,
@@ -188,12 +220,30 @@ const dorsalAt = (shape: DorsalShape | null, t: number, odd: boolean): number =>
 
 const WIDTH_RATIO: Record<Stage, number> = { fry: 0.17, juvenile: 0.12, adult: 0.1, behemoth: 0.085 };
 
+/** Each head's length along the body, the width of the snout's tip, and how quickly it fills out. */
+const HEADS: Record<HeadShape, { hl: number; tip: number; pow: number }> = {
+  round: { hl: 0.08, tip: 0.32, pow: 1 },
+  pointed: { hl: 0.19, tip: 0.1, pow: 0.85 },
+  blunt: { hl: 0.05, tip: 0.66, pow: 0.7 },
+};
+
+/** Where the eye sits along the body, a little further back behind a long snout. */
+const eyeIndex = (stage: Stage, shape: Shape): number =>
+  Math.max(1, Math.round(JOINTS * eyeAt(stage, shape)));
+const eyeAt = (stage: Stage, shape: Shape): number =>
+  stage === 'fry' ? 0.07 : 0.09 + (shape.head === 'pointed' ? 0.035 : shape.head === 'blunt' ? -0.01 : 0) * shape.headK;
+
 /** Half-width of the body at a position t along it, as a fraction of the maximum. */
-const profile = (t: number, stage: Stage): number => {
+const profile = (t: number, stage: Stage, shape: Shape): number => {
   const headBulge = stage === 'fry' ? 1.15 : 1;
-  if (t < 0.08) return (0.32 + 0.68 * Math.sin((Math.PI / 2) * (t / 0.08))) * headBulge;
-  if (t < 0.22) return headBulge - (headBulge - 1) * ((t - 0.08) / 0.14);
-  return 1 - 0.82 * Math.pow((t - 0.22) / 0.78, 1.25);
+  const snout = (h: { hl: number; tip: number; pow: number }) => (h.tip + (1 - h.tip) * Math.sin((Math.PI / 2) * (t / h.hl)) ** h.pow) * headBulge;
+  if (t < 0.22) {
+    const round = t < 0.08 ? snout(HEADS.round) : headBulge - (headBulge - 1) * ((t - 0.08) / 0.14);
+    if (!shape.headK || shape.head === 'round') return round;
+    const h = HEADS[shape.head];
+    return round + ((t < h.hl ? snout(h) : 1) - round) * shape.headK;
+  }
+  return 1 - (1 - shape.tailEnd) * Math.pow((t - 0.22) / 0.78, 1.25);
 };
 
 export const maxHalfWidth = (length: number, stage: Stage): number => Math.max(1.4, length * WIDTH_RATIO[stage]);
@@ -230,7 +280,7 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape): Frame => {
     const t = i / (JOINTS - 1);
     const off = Math.sin(body.tailPhase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
     q.push({ x: j[i].x + n[i].x * off, y: j[i].y + n[i].y * off });
-    w.push(W * shape.depth * profile(t, stage));
+    w.push(W * shape.depth * profile(t, stage, shape));
   }
   // Recompute normals on the waved spine so the outline follows the wave.
   const normals = (to: number): void => {
@@ -323,6 +373,7 @@ const mod = (a: number, m: number): number => ((a % m) + m) % m;
 const markedShader = (
   m: Marks,
   look: FishLook,
+  shape: Shape,
   f: Frame,
   body: FishView,
   gillS: number,
@@ -332,7 +383,7 @@ const markedShader = (
   const kscale = body.segLen / Math.max(1e-6, seg);
   const Lf = seg * (JOINTS - 1);
   const Wf = W / kscale;
-  const eyeS = (Math.max(1, Math.round(JOINTS * 0.09)) / (JOINTS - 1)) * Lf;
+  const eyeS = (eyeIndex(look.stage, shape) / (JOINTS - 1)) * Lf;
   const trunk0 = gillS + 1;
   const trunk1 = Lf * 0.93;
   const iTS = Math.round((JOINTS - 1) * 0.77);
@@ -483,20 +534,42 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       }
       prev = f;
     });
-    if (!mk?.finSpots || kind === 'bare') return;
+    if (kind === 'bare') return;
+    const bands = shape.finBands === 'band' ? [0.55] : shape.finBands === 'bands' ? [0.38, 0.72] : shape.finBands === 'edge' ? [0.8] : [];
+    const along = (f: FinRay, m: number): Pt => ({ x: f.base.x + (f.tip.x - f.base.x) * m, y: f.base.y + (f.tip.y - f.base.y) * m });
     for (let idx = 1; idx < rays.length; idx++) {
       if (!kept[idx] || !kept[idx - 1]) continue;
       const a = rays[idx - 1];
       const b = rays[idx];
-      const m = idx % 2 ? 0.42 : 0.74;
-      const pa = { x: a.base.x + (a.tip.x - a.base.x) * m, y: a.base.y + (a.tip.y - a.base.y) * m };
-      const pb = { x: b.base.x + (b.tip.x - b.base.x) * m, y: b.base.y + (b.tip.y - b.base.y) * m };
       const short = Math.min(Math.hypot(a.tip.x - a.base.x, a.tip.y - a.base.y), Math.hypot(b.tip.x - b.base.x, b.tip.y - b.base.y));
-      if (short < 3 || Math.hypot(pa.x - pb.x, pa.y - pb.y) < 2.2) continue;
+      if (short < 3) continue;
+      // A dotted membrane: a dotted ray between each pair of rays, which moves with the fin.
+      if (shape.membrane === 'dotted') {
+        const p0 = along(a, 0.5);
+        const p1 = along(b, 0.5);
+        const q0 = { x: (a.base.x + b.base.x) / 2, y: (a.base.y + b.base.y) / 2 };
+        const q1 = { x: (a.tip.x + b.tip.x) / 2, y: (a.tip.y + b.tip.y) / 2 };
+        if (Math.hypot(p0.x - p1.x, p0.y - p1.y) >= 1.6) dots(q0.x, q0.y, q1.x, q1.y, b.k + 7);
+      }
+      for (const m of bands) {
+        const pa = along(a, m);
+        const pb = along(b, m);
+        ray(pa.x, pa.y, pb.x, pb.y, b.k + 9);
+      }
+      if (!mk?.finSpots) continue;
+      const m = idx % 2 ? 0.42 : 0.74;
+      const pa = along(a, m);
+      const pb = along(b, m);
+      if (Math.hypot(pa.x - pb.x, pa.y - pb.y) < 2.2) continue;
       const cx = (pa.x + pb.x) / 2;
       const cy = (pa.y + pb.y) / 2;
       ray(cx, cy, cx, cy, b.k + 5);
     }
+  };
+  /** Every other pixel of a line, thinned for depth like a ray. */
+  const dots = (x0: number, y0: number, x1: number, y1: number, k: number): void => {
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 1; i < steps; i += 2) if (!hz || ((i * 5 + k) & 15) >= hz) r.set(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, INK);
   };
   const finScale = form?.finScale ?? 1;
   const tailScale = form?.tailScale ?? 1;
@@ -596,8 +669,45 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
         const dx = n[i].x * side * (1 - mix) + (tail.x / tl) * mix;
         const dy = n[i].y * side * (1 - mix) + (tail.y / tl) * mix;
         const dl = Math.hypot(dx, dy) || 1;
-        const len = W * 1.05 * (1 - k * 0.15);
+        const len = W * 1.05 * shape.pectoral * (1 - k * 0.15);
         ray(ex, ey, ex + (dx / dl) * len * (0.4 + 0.6 * squash), ey + (dy / dl) * len, k * 5 + (side > 0 ? 1 : 9));
+      }
+    }
+  }
+
+  // The pelvic fins under the belly behind the pectoral: a small paddle, or long feelers that trail and sway.
+  if (shape.pelvic) {
+    const i = Math.round(JOINTS * (shape.pelvic === 'feelers' ? 0.3 : 0.34));
+    const side = -backSide;
+    const ex = q[i].x + n[i].x * wd(i, side) * side;
+    const ey = q[i].y + n[i].y * wd(i, side) * side;
+    const tx = q[i + 2].x - q[i].x;
+    const ty = q[i + 2].y - q[i].y;
+    const tl = Math.hypot(tx, ty) || 1;
+    const back = { x: tx / tl, y: ty / tl };
+    const out = { x: n[i].x * side, y: n[i].y * side };
+    if (shape.pelvic === 'small') {
+      const len = W * 0.6 * Math.sqrt(finScale);
+      const flap = 0.15 * Math.sin(body.finPhase + 2);
+      const tips = [0.45 + flap, 0.75 + flap].map((mix) => {
+        const dx = out.x * (1 - mix) + back.x * mix;
+        const dy = out.y * (1 - mix) + back.y * mix;
+        const dl = Math.hypot(dx, dy) || 1;
+        return { x: ex + (dx / dl) * len, y: ey + (dy / dl) * len };
+      });
+      for (const [k, t] of tips.entries()) ray(ex, ey, t.x, t.y, k * 4 + 2);
+      ray(tips[0].x, tips[0].y, tips[1].x, tips[1].y, 11);
+    } else {
+      const len = W * (2.2 + 0.8 * shape.finLength) * Math.sqrt(finScale);
+      let prev = { x: ex, y: ey };
+      for (let k = 1; k <= 7; k++) {
+        const u = k / 7;
+        const sway = Math.sin(time * 2.2 + k * 0.7) * (0.3 + 0.05 * len) * u;
+        const a = len * 0.85 * u;
+        const d = len * 0.42 * Math.sin(Math.PI * 0.5 * Math.min(1, u * 1.8)) + sway;
+        const p = { x: ex + back.x * a + out.x * d, y: ey + back.y * a + out.y * d };
+        ray(prev.x, prev.y, p.x, p.y, k * 3 + 1);
+        prev = p;
       }
     }
   }
@@ -609,7 +719,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   // The gill arc sits a fifth of the way back, measured at full size like the markings.
   const gillS = 0.2 * body.baseSegLen * (JOINTS - 1);
   const cell = look.stage === 'behemoth' ? 6 : 5;
-  const shadeMarked = mk ? markedShader(mk, look, f, body, gillS) : null;
+  const shadeMarked = mk ? markedShader(mk, look, shape, f, body, gillS) : null;
   for (let i = 0; i < JOINTS - 1; i++) {
     const a = q[i];
     const b = q[i + 1];
@@ -763,7 +873,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   }
 
   // ---- the eye, set high or low on the head and kept inside it
-  const ei = Math.max(1, Math.round(JOINTS * (look.stage === 'fry' ? 0.07 : 0.09)));
+  const ei = eyeIndex(look.stage, shape);
   const eyeScale = form?.eyeScale ?? 1;
   const re = look.stage === 'fry' ? Math.max(1, W * 0.45) : Math.max(1, Math.min(W * 0.3 * eyeScale * shape.eye, W * shape.depth * 0.66));
   const eyeSide = shape.eyeHeight >= 0 ? backSide : -backSide;

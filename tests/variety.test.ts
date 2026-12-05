@@ -121,6 +121,12 @@ const WILD: Genome = {
   mouth: 'level',
   barbels: 'none',
   lips: 0,
+  head: 'round',
+  tailBase: 0.5,
+  pelvic: 'small',
+  pectoral: 1,
+  membrane: 'clear',
+  finBands: 'none',
 };
 /** The fanciest fish the genome allows, to check what a stage shows and keeps inside its box. */
 const FANCY: Genome = {
@@ -143,6 +149,12 @@ const FANCY: Genome = {
   mouth: 'up',
   barbels: 'whisker',
   lips: 1,
+  head: 'pointed',
+  tailBase: 1,
+  pelvic: 'feelers',
+  pectoral: 1.45,
+  membrane: 'dotted',
+  finBands: 'bands',
 };
 const PAPER_PX = 1;
 const INK_PX = 2;
@@ -382,5 +394,64 @@ describe('the face', () => {
     expect(differ(draw('adult', 30, { ...WILD, eyeRing: true }), draw('adult', 30, WILD))).toBeGreaterThan(4);
     expect(differ(draw('adult', 39, { ...WILD, lips: 1 }), draw('adult', 39, WILD))).toBe(0);
     expect(differ(draw('behemoth', 42, { ...WILD, lips: 1 }), draw('behemoth', 42, WILD))).toBeGreaterThan(3);
+  });
+});
+
+/** How many pixels the fish covers in the column a given distance in from its snout or its tail. */
+const column = (r: Raster, facing: 1 | -1, fromSnout: number): number => {
+  const b = inked(r);
+  const x = facing > 0 ? b.maxX - fromSnout : b.minX + fromSnout;
+  let n = 0;
+  for (let y = 0; y < r.h; y++) if (r.px[y * r.w + x]) n++;
+  return n;
+};
+
+describe('more of the body and fins', () => {
+  const rolls = Array.from({ length: 4000 }, (_, i) => rollGenome((i * 2654435761) >>> 0));
+  const share = (f: (g: Genome) => boolean) => rolls.filter(f).length / rolls.length;
+
+  it('rolls the wild head and fins often and the fancy ones seldom', () => {
+    for (const g of rolls) {
+      expect(g.tailBase >= 0 && g.tailBase <= 1).toBe(true);
+      expect(g.pectoral >= 0.75 && g.pectoral <= 1.45).toBe(true);
+    }
+    expect(share((g) => g.head === 'round')).toBeGreaterThan(0.4);
+    expect(share((g) => g.pelvic === 'feelers')).toBeLessThan(0.18);
+    expect(share((g) => g.membrane === 'dotted')).toBeLessThan(0.28);
+    expect(share((g) => g.finBands === 'none')).toBeGreaterThan(0.55);
+  });
+
+  it('shapes the snout pointed, round or blunt, and the tail base slim or thick, facing either way', () => {
+    for (const facing of [1, -1] as const) {
+      // Without a pectoral fin or barbels in the way, just behind the snout's tip.
+      const snout = (head: Genome['head']) => column(draw('adult', 30, { ...WILD, head }, facing), facing, 2);
+      expect(snout('pointed')).toBeLessThan(snout('round'));
+      expect(snout('round')).toBeLessThan(snout('blunt'));
+      const slim = draw('adult', 30, { ...WILD, tailBase: 0, tail: 'round' }, facing);
+      const thick = draw('adult', 30, { ...WILD, tailBase: 1, tail: 'round' }, facing);
+      expect(count(thick, INK_PX) + count(thick, PAPER_PX)).toBeGreaterThan(count(slim, INK_PX) + count(slim, PAPER_PX) + 10);
+    }
+  });
+
+  it('trails pelvic feelers under the belly, swaying, and draws a larger pectoral fin larger', () => {
+    for (const facing of [1, -1] as const) {
+      const small = draw('adult', 30, WILD, facing);
+      const feelers = draw('adult', 30, { ...WILD, pelvic: 'feelers' }, facing);
+      const extra = inkOnlyIn(feelers, small);
+      expect(extra.n).toBeGreaterThan(6);
+      expect(extra.y).toBeGreaterThan(CY + 2);
+      expect(differ(feelers, draw('adult', 30, { ...WILD, pelvic: 'feelers' }, facing, {}, 1))).toBeGreaterThan(0);
+      expect(count(draw('adult', 30, { ...WILD, pectoral: 1.45 }, facing), INK_PX)).toBeGreaterThan(count(draw('adult', 30, { ...WILD, pectoral: 0.75 }, facing), INK_PX));
+    }
+  });
+
+  it('dots the fin membrane and bands the fins of a grown fish only', () => {
+    const big: Genome = { ...WILD, dorsal: 'sail', tail: 'round', finLength: 1.4 };
+    for (const fins of [{ membrane: 'dotted' as const }, { finBands: 'band' as const }, { finBands: 'bands' as const }, { finBands: 'edge' as const }]) {
+      expect(count(draw('adult', 39, { ...big, ...fins }), INK_PX)).toBeGreaterThan(count(draw('adult', 39, big), INK_PX) + 5);
+      expect(differ(draw('juvenile', 11, { ...big, ...fins }), draw('juvenile', 11, big))).toBe(0);
+    }
+    // Pelvic fins too show only from adult size.
+    expect(differ(draw('juvenile', 11, { ...WILD, pelvic: 'feelers' }), draw('juvenile', 11, WILD))).toBe(0);
   });
 });
