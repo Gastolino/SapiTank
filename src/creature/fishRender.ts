@@ -146,8 +146,9 @@ interface Marks {
   /** The body's tone, and whether it is dark enough to show its marks pale. */
   base: number;
   dark: boolean;
-  /** The marks' tone. */
+  /** The marks' tone, and how strong they are from 0 to 1. */
   mark: number;
+  strength: number;
   scales: Scales;
   lateral: Lateral;
   tailSpot: boolean;
@@ -173,6 +174,7 @@ const marksOf = (look: FishLook): Marks | null => {
     base,
     dark,
     mark,
+    strength,
     scales: adult ? g.scales : 'none',
     lateral: adult || g.lateral !== 'solid' ? g.lateral : 'dotted',
     tailSpot: adult && g.tailSpot,
@@ -411,7 +413,8 @@ const markedShader = (
   const big = look.stage === 'behemoth';
   const cell = m.scales === 'coarse' ? (big ? 9 : 7) : m.scales === 'diamond' ? (big ? 7 : 6) : big ? 6 : 5;
   // Small marks need a strong tone to read at all.
-  const strong = m.dark ? Math.min(m.mark, 2) : Math.max(m.mark, 13);
+  const strong = m.dark ? (m.mark <= 2 ? 0 : 2) : m.mark >= 13.5 ? 16 : 13;
+  const solid = m.dark ? 0 : 16;
   const patterned = m.pattern !== 'none' && m.pattern !== 'finspots';
   const seed = look.seed;
   const ich = look.illness.ich;
@@ -438,14 +441,16 @@ const markedShader = (
       }
       case 'spots': {
         if (s < trunk0 || s > Lf * 0.9) return -1;
-        // Each spot sits in a cell of its own, so spots never run together.
-        const cs = 3.6 + 4.4 * m.size;
+        // Each spot sits in a cell of its own, so spots never run together; on a big fish they grow
+        // with it. They are solid, since a dithered spot reads as a speck; faint ones are smaller.
+        const cs = Math.max(3.6 + 4.4 * m.size, Wf * (0.6 + 0.7 * m.size));
         const ci = Math.floor(s / cs);
         const cj = Math.floor((y + 64) / cs);
         if (hash2(ci, cj, seed + 11) > 0.2 + 0.06 * m.count) return -1;
         const jx = (hash2(ci, cj, seed + 12) - 0.5) * cs * 0.25;
         const jy = (hash2(ci, cj, seed + 13) - 0.5) * cs * 0.25;
-        return Math.hypot(s - (ci + 0.5) * cs - jx, y + 64 - (cj + 0.5) * cs - jy) < cs * 0.27 + 0.45 ? strong : -1;
+        const rr = cs * (0.22 + 0.08 * m.strength) + 0.45;
+        return Math.hypot(s - (ci + 0.5) * cs - jx, y + 64 - (cj + 0.5) * cs - jy) < rr ? solid : -1;
       }
       case 'saddle': {
         if (s < gillS || s > trunk1) return -1;
@@ -467,7 +472,7 @@ const markedShader = (
         return d < -0.45 + 0.25 * m.size && d > -0.8 ? m.mark : -1;
       case 'mottled': {
         if (s < gillS * 0.6) return -1;
-        const sc = 2.6 + 2 * m.size;
+        const sc = Math.max(2.6 + 2 * m.size, Wf * (0.35 + 0.3 * m.size));
         return noise2(s / sc, (y + 64) / (sc * 0.8), seed + 21) > 0.62 - 0.05 * m.count ? m.mark : -1;
       }
       default:
