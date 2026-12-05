@@ -59,7 +59,6 @@ import {
   forgetWish,
   knownAnswer,
   maskKey,
-  explainWish,
   recordNoJudgement,
   recordWish,
   touchWish,
@@ -405,7 +404,6 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   const known = knownAnswer(world, words);
   if (known) {
     showAnswer(answerAgain(world, words, known, mind.source));
-    if (SANDBOX) hud.toast('SANDBOX: NO NEW QUESTION. THE FISH HAS THIS, OR TURNED IT DOWN IN THE LAST DAY.', 8);
     return;
   }
   const token = { world, bornAt: fish.bornAt, words, page };
@@ -418,16 +416,12 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   if (world !== token.world || !now?.alive || now.bornAt !== token.bornAt || !wishesOpen(world)) return;
   const name = now.name ? now.name.toUpperCase() : 'YOUR FISH';
   switch (reply.kind) {
-    case 'judged': {
-      const why = SANDBOX ? explainWish(world, words, reply.raw) : '';
+    case 'judged':
       showAnswer(recordWish(world, words, reply.raw, mind.source));
-      if (why) hud.toast(`SANDBOX: ${why}`, 10);
       return;
-    }
     case 'declined':
     case 'unclear':
       showAnswer(recordNoJudgement(world, words, mind.source, reply.kind === 'declined'));
-      if (SANDBOX) hud.toast(reply.kind === 'declined' ? 'SANDBOX: CLAUDE DECLINED TO JUDGE IT, SO THE FISH TURNS AWAY.' : 'SANDBOX: THE ANSWER COULD NOT BE READ, SO THE FISH DOES NOT UNDERSTAND.', 10);
       return;
     case 'off':
       hud.toast('ASKING IS OFF IN THIS VIEW.', 6);
@@ -560,7 +554,7 @@ if (loaded.unreadable) hud.toast('THE SAVED TANK COULD NOT BE READ, SO A NEW ONE
 if (SANDBOX && loaded.fresh) {
   const name = world.fish?.name?.toUpperCase() ?? 'THE FISH';
   hud.toast(`SANDBOX: ${name} IS GROWN AND ITS MIND IS AWAKE. PRESS ? TO OFFER IT SOMETHING.`, 10);
-  hud.toast('AFTER EACH ANSWER THE SANDBOX SAYS WHY. DEV > START A NEW TANK BRINGS ANOTHER GROWN FISH.', 10);
+  hud.toast('DEV > START A NEW TANK BRINGS ANOTHER GROWN FISH.', 10);
 } else if (loaded.fresh) {
   hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
   if (devTools) hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);

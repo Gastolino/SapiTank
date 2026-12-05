@@ -1,5 +1,4 @@
 import { sandboxWorld } from '../src/world/sandbox';
-import { explainWish } from '../src/world/wishes';
 import { wishesOpen } from '../src/world/world';
 
 const NOW = Date.UTC(2026, 11, 5, 15);
@@ -24,15 +23,5 @@ describe('the sandbox', () => {
     const b = sandboxWorld(2, NOW, 0);
     expect(wishesOpen(b)).toBe(true);
     expect(a.fish?.genes.seed).not.toBe(b.fish?.genes.seed);
-  });
-
-  it('explains an answer before it is recorded, and changes nothing', () => {
-    const s = sandboxWorld(20261205, NOW, 60);
-    const before = JSON.stringify(s);
-    const raw = { understood: true, safe: true, kind: 'decor', appeal: 2, name: 'SHIP', sprite: ['.##.', '####'] };
-    expect(explainWish(s, 'a little ship', raw)).toMatch(/^JUDGED DECOR, APPEAL 2 OF 3.*CHANCE \d+%, ROLLED \d+: (YES|NO)\.$/);
-    expect(explainWish(s, 'a knife', { understood: true, safe: false })).toContain('UNSAFE');
-    expect(explainWish(s, 'gibberish', null)).toContain('COULD NOT MAKE IT OUT');
-    expect(JSON.stringify(s)).toBe(before);
   });
 });

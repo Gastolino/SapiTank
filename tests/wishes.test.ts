@@ -18,7 +18,6 @@ import {
   cleanFrames,
   cleanName,
   cleanSprite,
-  decideWish,
   forgetWish,
   judge,
   knownAnswer,
@@ -30,11 +29,9 @@ import {
   recordWish,
   validOpening,
   wantOffer,
-  wishChance,
   wishFacts,
   wishesOpen,
 } from '../src/world/wishes';
-import type { Judgement } from '../src/world/wishes';
 import { buildWishPrompt, fenceWords } from '../src/mind/wish';
 import type { WishAsk } from '../src/mind/wish';
 import { stubJudge, stubSample } from '../src/mind/stub';
@@ -61,7 +58,7 @@ const open = (seed = 12) => {
 const ask = (words: string, page: WishAsk['page'] = null): WishAsk => ({
   words,
   page,
-  fish: { stage: 'juvenile', temperament: ['curious', 'greedy'], now: ['hungry'] },
+  fish: { stage: 'juvenile', temperament: ['curious', 'greedy'], now: ['hungry'], today: 'it has taken nothing new today' },
   owned: [],
   wanted: null,
 });
@@ -70,7 +67,7 @@ const judged = (over: Record<string, unknown> = {}) => ({
   understood: true,
   safe: true,
   kind: 'food',
-  appeal: 3,
+  take: true,
   name: 'HOT DOG',
   sprite: ['.###.', '#####', '.###.'],
   ...over,
@@ -187,7 +184,7 @@ describe('judging an answer', () => {
     const j = judge({ ...judged({ kind: 'decor', sprite: ['#####', '#ooo#', '#ooo#', '#ooo#', '#####'] }), price: 2, name: 'HOME', note: 'x' }, 'a home');
     expect(j.ok).toBe(true);
     if (!j.ok) return;
-    expect(Object.keys(j.j).sort()).toEqual(['appeal', 'ident', 'kind', 'name', 'sprite']);
+    expect(Object.keys(j.j).sort()).toEqual(['ident', 'kind', 'name', 'sprite', 'take']);
     expect(priceFor(j.j.kind, j.j.sprite)).toBeGreaterThan(2);
   });
 
@@ -200,23 +197,30 @@ describe('judging an answer', () => {
   });
 });
 
-describe('the fish decides, with numbers that stay on the page', () => {
-  const food = (appeal: number): Judgement => ({ kind: 'food', appeal, name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'] });
+describe('the fish decides by the mind thinking as it, and the world keeps the hard rules', () => {
+  it('takes what the mind, thinking as this fish, takes, and turns from what it refuses', () => {
+    expect(recordWish(open(), 'a hot dog', judged({ take: true }), 'claude').answer).toBe('yes');
+    expect(recordWish(open(), 'a hot dog', judged({ take: false }), 'claude').answer).toBe('no');
+  });
 
-  it('gives the same answer to the same thing, however it is worded', () => {
-    const s = open();
-    const a = decideWish(s, food(2), false);
-    for (let i = 0; i < 5; i++) expect(decideWish(s, food(2), false)).toBe(a);
+  it('does not understand an answer that leaves out what the fish decided', () => {
+    const { take: _take, ...noDecision } = judged();
+    expect(recordWish(open(), 'a hot dog', noDecision, 'claude').answer).toBe('unclear');
+    expect(recordWish(open(), 'a hot dog', judged({ take: 'yes' }), 'claude').answer).toBe('unclear');
+  });
+
+  it('refuses what the mind judged unsafe, whatever it says the fish would do', () => {
+    expect(recordWish(open(), 'a knife', judged({ safe: false, take: true }), 'claude').answer).toBe('no');
   });
 
   it('keeps a no for a day when the owner rewords the offer, even if the mind thinks better of it', () => {
     let checked = 0;
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
       const s = open(seed);
-      if (recordWish(s, 'a hot dog', judged({ appeal: 1 }), 'claude').answer !== 'no') continue;
+      if (recordWish(s, 'a hot dog', judged({ take: false }), 'claude').answer !== 'no') continue;
       checked++;
       // Asked again in other words, judged the same thing and with more appeal, it is still a no.
-      for (const words of ['a big hot dog', 'a tasty hot dog', 'two hot dogs']) expect(recordWish(s, words, judged({ appeal: 3 }), 'claude').answer).toBe('no');
+      for (const words of ['a big hot dog', 'a tasty hot dog', 'two hot dogs']) expect(recordWish(s, words, judged({ take: true }), 'claude').answer).toBe('no');
       expect(s.wishes).toHaveLength(0);
       expect(s.wishLog.every((e) => e.named === 'HOT DOG')).toBe(true);
     }
@@ -227,7 +231,7 @@ describe('the fish decides, with numbers that stay on the page', () => {
     let checked = 0;
     for (let seed = 1; seed < 600 && checked < 6; seed++) {
       const s = open(seed);
-      if (recordWish(s, 'a hot dog', judged({ appeal: 1 }), 'claude').answer !== 'no') continue;
+      if (recordWish(s, 'a hot dog', judged({ take: false }), 'claude').answer !== 'no') continue;
       checked++;
       const again: [string, Record<string, unknown>][] = [
         ['a hotdog', { name: 'HOTDOG' }],
@@ -237,38 +241,20 @@ describe('the fish decides, with numbers that stay on the page', () => {
         ['a frankfurter', { name: 'FRANKFURTER', base: 'HOT DOG' }],
         ['a big hotdog', { name: 'BIG HOTDOG' }],
       ];
-      for (const [words, over] of again) expect(recordWish(s, words, judged({ appeal: 3, ...over }), 'claude').answer).toBe('no');
+      for (const [words, over] of again) expect(recordWish(s, words, judged({ take: true, ...over }), 'claude').answer).toBe('no');
       expect(s.wishes).toHaveLength(0);
     }
     expect(checked).toBe(6);
   });
 
-  it('rolls the same for one thing, however its name is spelled', () => {
-    for (let seed = 1; seed < 60; seed++) {
-      const s = open(seed);
-      const a = decideWish(s, food(2), false);
-      expect(decideWish(s, { ...food(2), name: 'HOTDOG' }, false)).toBe(a);
-      const j = judge(judged({ appeal: 2, name: 'FRANKFURTER', base: 'hot dogs' }), 'a frankfurter');
-      expect(j.ok && decideWish(s, j.j, false)).toBe(a);
-    }
-  });
-
   it('keeps things named only by their kind apart, so a vague no does not block what the fish wants', () => {
-    let refused = 0;
-    let taken = 0;
-    for (let seed = 1; seed < 300; seed++) {
-      const s = open(seed);
-      s.fish!.traits.greed = 0;
-      const vague = recordWish(s, 'something sweet', judged({ appeal: 0, name: 'CANDY' }), 'claude');
-      if (vague.answer !== 'no') continue;
-      expect(s.wishLog[s.wishLog.length - 1].named).toBe('SOMETHING SWEET');
-      refused++;
-      s.want = { kind: 'food', since: s.simTime };
-      expect(wantOffer(s, 'food')).toBe('a treat');
-      if (recordWish(s, 'a treat', judged({ appeal: 1, name: 'TREAT' }), 'claude').answer === 'yes') taken++;
-    }
-    expect(refused).toBeGreaterThan(20);
-    expect(taken / refused).toBeGreaterThan(0.6);
+    const s = open();
+    expect(recordWish(s, 'something sweet', judged({ take: false, name: 'CANDY' }), 'claude').answer).toBe('no');
+    expect(s.wishLog[s.wishLog.length - 1].named).toBe('SOMETHING SWEET');
+    s.want = { kind: 'food', since: s.simTime };
+    expect(wantOffer(s, 'food')).toBe('a treat');
+    // The treat it wants is another thing, so the fish's own answer stands.
+    expect(recordWish(s, 'a treat', judged({ take: true, name: 'TREAT' }), 'claude').answer).toBe('yes');
   });
 
   it('lets a no cover only the same thing: a DOG says nothing about a HOT DOG, nor a declined BOMB about a BATH BOMB', () => {
@@ -282,12 +268,12 @@ describe('the fish decides, with numbers that stay on the page', () => {
       let checked = 0;
       for (let seed = 1; seed < 400 && checked < 8; seed++) {
         const s = open(seed);
-        if (recordWish(s, first, judged({ appeal: 1, ...j1 }), 'claude').answer !== 'no') continue;
+        if (recordWish(s, first, judged({ take: false, ...j1 }), 'claude').answer !== 'no') continue;
         checked++;
         // The page asks again, and the fish answers as it would have without the first no.
         expect(knownAnswer(s, second)).toBeNull();
         const alone = open(seed);
-        expect(recordWish(s, second, judged({ appeal: 2, ...j2 }), 'claude').answer).toBe(recordWish(alone, second, judged({ appeal: 2, ...j2 }), 'claude').answer);
+        expect(recordWish(s, second, judged({ take: true, ...j2 }), 'claude').answer).toBe(recordWish(alone, second, judged({ take: true, ...j2 }), 'claude').answer);
       }
       expect(checked).toBe(8);
     }
@@ -302,7 +288,7 @@ describe('the fish decides, with numbers that stay on the page', () => {
     let checked = 0;
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
       const s = open(seed);
-      if (recordWish(s, 'something sweet', judged({ appeal: 1, name: 'CANDY' }), 'claude').answer !== 'no') continue;
+      if (recordWish(s, 'something sweet', judged({ take: false, name: 'CANDY' }), 'claude').answer !== 'no') continue;
       checked++;
       for (const words of ['something sweet please', 'something sweet to eat', 'how about something sweet', 'Something sweet?']) expect(knownAnswer(s, words)?.answer).toBe('no');
       expect(knownAnswer(s, 'something salty')).toBeNull();
@@ -404,7 +390,7 @@ describe('the fish decides, with numbers that stay on the page', () => {
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
       const s = open(seed);
       s.fish!.traits.greed = 1;
-      if (recordWish(s, 'something sweet', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
+      if (recordWish(s, 'something sweet', judged({ take: true, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
       checked++;
       // The TREAT on the page is a candy: a treat is asked about, and the empty offer stays.
       expect(knownAnswer(s, 'a treat')).toBeNull();
@@ -419,7 +405,7 @@ describe('the fish decides, with numbers that stay on the page', () => {
     let checked = 0;
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
       const s = open(seed);
-      if (recordWish(s, '寿司', judged({ appeal: 1, name: 'SUSHI' }), 'claude').answer !== 'no') continue;
+      if (recordWish(s, '寿司', judged({ take: false, name: 'SUSHI' }), 'claude').answer !== 'no') continue;
       checked++;
       // The same words again are answered without a question, and other words get their own roll.
       expect(knownAnswer(s, '寿司')?.answer).toBe('no');
@@ -427,7 +413,7 @@ describe('the fish decides, with numbers that stay on the page', () => {
       // The no is to that food, not to every treat.
       expect(wantOffer(s, 'food')).toBe('a treat');
       const alone = open(seed);
-      expect(recordWish(s, 'ラーメン', judged({ appeal: 2, name: 'RAMEN' }), 'claude').answer).toBe(recordWish(alone, 'ラーメン', judged({ appeal: 2, name: 'RAMEN' }), 'claude').answer);
+      expect(recordWish(s, 'ラーメン', judged({ take: true, name: 'RAMEN' }), 'claude').answer).toBe(recordWish(alone, 'ラーメン', judged({ take: true, name: 'RAMEN' }), 'claude').answer);
     }
     expect(checked).toBe(5);
     const t = open();
@@ -441,28 +427,26 @@ describe('the fish decides, with numbers that stay on the page', () => {
     for (let seed = 1; seed < 400 && checked < 5; seed++) {
       const s = open(seed);
       s.fish!.traits.greed = 1;
-      if (recordWish(s, 'something sweet', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
+      if (recordWish(s, 'something sweet', judged({ take: true, name: 'CANDY', base: 'CANDY' }), 'claude').answer !== 'yes') continue;
       checked++;
       expect(s.wishes[0].name).toBe('TREAT');
       expect(knownAnswer(s, 'something salty')).toBeNull();
-      expect(recordWish(s, 'something salty', judged({ appeal: 3, name: 'PRETZEL', base: 'PRETZEL' }), 'claude').answer).not.toBe('has');
+      expect(recordWish(s, 'something salty', judged({ take: true, name: 'PRETZEL', base: 'PRETZEL' }), 'claude').answer).not.toBe('has');
       // The same thing under its kind's name is still the same thing.
-      expect(recordWish(s, 'something sugary', judged({ appeal: 3, name: 'CANDY', base: 'CANDY' }), 'claude').answer).toBe('has');
+      expect(recordWish(s, 'something sugary', judged({ take: true, name: 'CANDY', base: 'CANDY' }), 'claude').answer).toBe('has');
     }
     expect(checked).toBe(5);
   });
 
-  it('wants more of what suits it, and less when it has said yes a lot today', () => {
+  it('tells the mind, in words without numbers, what the fish took today', () => {
     const s = open();
-    s.fish!.traits.greed = 0.95;
-    const greedy = wishChance(s, food(2), false);
-    s.fish!.traits.greed = 0.05;
-    expect(wishChance(s, food(2), false)).toBeLessThan(greedy);
-    expect(wishChance(s, food(3), false)).toBeGreaterThan(wishChance(s, food(1), false));
-    for (let i = 0; i < 3; i++) s.wishLog.push({ t: s.simTime, asked: `x${i}`, accepted: true, wishId: null, source: 'claude', answer: 'yes' });
-    expect(wishChance(s, food(2), false)).toBeLessThan(0.3 * greedy + 1e-9);
-    // What it showed it wanted, it nearly always takes.
-    expect(wishChance(s, food(1), true)).toBeGreaterThanOrEqual(0.8);
+    expect(wishFacts(s).today).toBe('it has taken nothing new today');
+    recordWish(s, 'a hot dog', judged({ take: true }), 'claude');
+    expect(wishFacts(s).today).toBe('it took something new earlier today');
+    for (const [w, n] of [['a worm', 'WORM'], ['a berry', 'BERRY']]) recordWish(s, w, judged({ take: true, name: n, base: n }), 'claude');
+    expect(wishFacts(s).today).toBe('it has already taken several new things today');
+    const prompt = buildWishPrompt({ words: 'a cake', page: null, fish: wishFacts(s), owned: [], wanted: null });
+    expect(prompt).toContain('- today: it has already taken several new things today');
   });
 });
 
@@ -488,7 +472,7 @@ describe('wishes in the world', () => {
   it('keeps a yes, logs a no and an unclear, and feeds a wished food with a once-a-day treat', () => {
     const s = open();
     s.fish!.traits.greed = 1;
-    const res = recordWish(s, 'a hot dog', judged({ appeal: 3 }), 'claude');
+    const res = recordWish(s, 'a hot dog', judged({ take: true }), 'claude');
     const item = res.item ?? (recordWish(s, 'a sausage', judged({ name: 'SAUSAGE' }), 'claude').item as NonNullable<typeof res.item>);
     expect(item.name).toMatch(/HOT DOG|SAUSAGE/);
     expect(item.price).toBe(0);
@@ -510,7 +494,7 @@ describe('wishes in the world', () => {
     s.fish!.traits.curiosity = 0;
     let turned = '';
     for (const w of ['a pebble', 'a stick', 'a leaf', 'a coin', 'a button', 'a spoon']) {
-      if (recordWish(s, w, judged({ kind: 'thing', appeal: 0, name: w.slice(2).toUpperCase(), sprite: ['####', '#..#', '####'] }), 'claude').answer === 'no') {
+      if (recordWish(s, w, judged({ kind: 'thing', take: false, name: w.slice(2).toUpperCase(), sprite: ['####', '#..#', '####'] }), 'claude').answer === 'no') {
         turned = w;
         break;
       }
@@ -535,7 +519,7 @@ describe('wishes in the world', () => {
     const s = open();
     for (let i = 0; i < WISH_LIMIT; i++)
       s.wishes.push({ id: 1000 + i, kind: 'thing', name: `T${i}`, sprite: ['####', '#..#', '####'], price: 3, asked: `t${i}`, t: 0, source: 'claude' });
-    expect(recordWish(s, 'a hot dog', judged({ appeal: 3, kind: 'food' }), 'claude').answer).toMatch(/full|no/);
+    expect(recordWish(s, 'a hot dog', judged({ take: true, kind: 'food' }), 'claude').answer).toMatch(/full|no/);
     s.pearls = 100;
     expect(buyWish(s, 1000, 0.5, 1, 0.5).ok).toBe(true);
     expect(forgetWish(s, 1000).ok).toBe(false);
@@ -658,7 +642,7 @@ describe('wishes in the world', () => {
   it('clears a want when the owner offers that kind of thing and the fish takes it', () => {
     const s = open();
     s.want = { kind: 'food', since: s.simTime };
-    const res = recordWish(s, 'a hot dog', judged({ appeal: 2 }), 'claude');
+    const res = recordWish(s, 'a hot dog', judged({ take: true }), 'claude');
     if (res.answer === 'yes') {
       expect(s.want).toBeNull();
       expect(res.item!.wanted).toBe(true);

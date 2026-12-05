@@ -66,13 +66,15 @@ export const stubJudge = (prompt: string): unknown => {
   if (!found) return { understood: false, safe: true };
   const temperament = /^- temperament: (.*)$/m.exec(prompt)?.[1] ?? '';
   const already = /^- it already has: (.*)$/m.exec(prompt)?.[1] ?? '[]';
-  let appeal = 2 + (LIKES[found.kind].test(temperament) ? 1 : 0);
-  if (already.includes(`"${found.name}"`)) appeal -= 2;
+  // The stand-in thinks simply: a fish takes what suits its temperament, and not what it already has.
+  const suits = LIKES[found.kind].test(temperament);
+  const has = already.includes(`"${found.name}"`);
   return {
     understood: true,
     safe: true,
     kind: found.kind,
-    appeal: Math.max(0, Math.min(3, appeal)),
+    thought: has ? 'I have one of these.' : suits ? 'That is just my kind of thing.' : 'Something new. Why not.',
+    take: !has && (suits || !/on edge|unwell/.test(prompt)),
     name: found.name,
     base: found.name,
     sprite: [...found.sprite],

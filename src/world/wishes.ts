@@ -41,13 +41,15 @@ export interface FishFacts {
   temperament: string[];
   /** How it seems now: hungry, on edge, unwell. */
   now: string[];
+  /** What it has taken lately, in words. */
+  today: string;
 }
 
 /** A mind's judgement of an offer, once the world has cleaned it. */
 export interface Judgement {
   kind: WishKind;
-  /** How much a fish like this one would care for it, 0 to 3. */
-  appeal: number;
+  /** Whether the fish, as the mind thought it through, takes the thing. */
+  take: boolean;
   name: string;
   /** What the thing is, for comparing it with other offers whatever their words; never shown. */
   ident?: string;
@@ -370,7 +372,9 @@ export const judge = (raw: unknown, offer: string): Judged => {
   if (!kind) return { ok: false, why: 'unclear' };
   const frames = cleanFrames(o.sprite, o.frame2, kind);
   if (!frames) return { ok: false, why: 'unclear' };
-  const appeal = typeof o.appeal === 'number' && Number.isFinite(o.appeal) ? clamp(Math.round(o.appeal), 0, 3) : 1;
+  // The fish's own answer, thought through by the mind; without one there is nothing to go by.
+  if (typeof o.take !== 'boolean') return { ok: false, why: 'unclear' };
+  const take = o.take;
   const home = kind === 'decor' && frames.sprite.some((r) => r.includes('o'));
   const name = nameFor(offer, o.name, kind, home);
   // The mind's plain word for the thing tells offers of it apart from their wording: "a hotdog",
@@ -386,7 +390,7 @@ export const judge = (raw: unknown, offer: string): Judged => {
   const ident = (based ? core(base!, 'base') : own) || rawKey(offer) || core(name);
   return {
     ok: true,
-    j: { kind, appeal, name, ident, ...(based ? { based: true } : {}), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
+    j: { kind, take, name, ident, ...(based ? { based: true } : {}), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
   };
 };
 
@@ -406,31 +410,6 @@ const hash01 = (s: string): number => {
 
 /** A stand-in for a compared key where the whole state is shown, so a word the mind gave never reaches the screen. */
 export const maskKey = (k: string): string => `#${Math.floor(hash01(k) * 0xffffff).toString(16).padStart(6, '0')}`;
-
-const BASE = [0.03, 0.3, 0.65, 0.9];
-
-/** How likely this fish is to want a judged thing, from its temperament and how it is now. */
-export const wishChance = (s: WorldState, j: Judgement, wanted: boolean): number => {
-  const fish = s.fish!;
-  const t = fish.traits;
-  const home = j.kind === 'decor' && j.sprite.some((r) => r.includes('o'));
-  const aff =
-    j.kind === 'food' ? t.greed : j.kind === 'game' ? t.playfulness : j.kind === 'thing' ? t.curiosity : home ? 1 - t.boldness : (t.curiosity + 1 - t.boldness) / 2;
-  let p = BASE[j.appeal] * (0.7 + 0.6 * aff);
-  if (j.kind === 'food' && hungerOf(fish, s.ledger) > 0.6) p += 0.15;
-  if (effectiveStress(fish) > 0.6) p *= 0.7;
-  if (s.wishLog.filter((e) => e.accepted && s.simTime - e.t < DAY_MS).length >= 3) p *= 0.3;
-  // It asked for this kind of thing itself.
-  if (wanted) p = Math.max(p, 0.8);
-  return clamp(p, 0.02, 0.95);
-};
-
-/**
- * The fish's answer. The roll belongs to the fish and the thing as judged, not
- * to the owner's wording, so "a big hot dog" rolls the same as "a hot dog".
- */
-export const decideWish = (s: WorldState, j: Judgement, wanted: boolean): boolean =>
-  hash01(`${s.fish!.genes.seed}|${identOf(j).replace(/ /g, '')}|${j.kind}`) < wishChance(s, j, wanted);
 
 // ------------------------------------------------------------ the record
 
@@ -537,8 +516,9 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     return { answer: 'full' };
   }
   const wanted = s.want?.kind === j.kind;
-  // A thing turned down today stays turned down, whatever words offer it again.
-  if (turnedDown(s, j, k) || !decideWish(s, j, wanted)) return turnAway(s, asked, source, 'no', j.kind, k);
+  // The fish decides as the mind thought it through; a thing it turned down today stays turned down,
+  // whatever words offer it again and whatever the mind thinks the second time.
+  if (turnedDown(s, j, k) || !j.take) return turnAway(s, asked, source, 'no', j.kind, k);
   const item: WishItem = {
     id: newId(s),
     kind: j.kind,
@@ -557,26 +537,6 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   emit(s, 'info', `${fishCalled(s)} WANTS IT: THE ${item.name} IS ${whereIs(item.kind)}.`);
   logWish(s, asked, source, 'yes', item, j.kind, k);
   return { answer: 'yes', item };
-};
-
-/**
- * For the sandbox only: why the fish will answer an offer as it does, worked
- * out before the answer is recorded and changing nothing. It names the mind's
- * verdict in the game's own terms (kind, appeal, safe) and the chance the
- * fish's character gives, never anything the mind wrote.
- */
-export const explainWish = (s: WorldState, offer: string, raw: unknown): string => {
-  if (!wishesOpen(s) || !s.fish) return 'NO FISH TO ANSWER.';
-  const judged = judge(raw, tidy(offer));
-  if (!judged.ok) return judged.why === 'unsafe' ? 'THE MIND JUDGED IT UNSAFE FOR A FISH, SO IT TURNS AWAY.' : 'THE MIND COULD NOT MAKE IT OUT, SO THE FISH DOES NOT UNDERSTAND.';
-  const j = judged.j;
-  const k = identOf(j);
-  const verdict = `JUDGED ${j.kind.toUpperCase()}, APPEAL ${j.appeal} OF 3`;
-  if (turnedDown(s, j, k)) return `${verdict}. TURNED DOWN IN THE LAST DAY, SO STILL NO.`;
-  const wanted = s.want?.kind === j.kind;
-  const chance = wishChance(s, j, wanted);
-  const roll = hash01(`${s.fish.genes.seed}|${k.replace(/ /g, '')}|${j.kind}`);
-  return `${verdict}${wanted ? ', THE KIND IT WANTS' : ''}. CHANCE ${Math.round(chance * 100)}%, ROLLED ${Math.round(roll * 100)}: ${roll < chance ? 'YES' : 'NO'}.`;
 };
 
 /** The mind could not judge the offer: Claude declined it, so the fish turns away; or the answer came back unreadable. */
@@ -624,7 +584,9 @@ export const wishFacts = (s: WorldState): FishFacts => {
   const now = [hungerOf(fish, s.ledger) > 0.6 ? 'hungry' : null, fish.health < 0.6 ? 'unwell' : effectiveStress(fish) > 0.5 ? 'on edge' : null].filter(
     (w): w is string => !!w,
   );
-  return { stage: fish.stage, temperament, now };
+  const takenToday = s.wishLog.filter((e) => e.accepted && s.simTime - e.t < DAY_MS).length;
+  const today = takenToday >= 3 ? 'it has already taken several new things today' : takenToday > 0 ? 'it took something new earlier today' : 'it has taken nothing new today';
+  return { stage: fish.stage, temperament, now, today };
 };
 
 /** Puts a wished decoration or thing in the tank for its price; a wished thing exists once, bought once. */
