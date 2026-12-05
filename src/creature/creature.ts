@@ -31,6 +31,7 @@ import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
 import { Telemetry } from './telemetry';
+import { genomeOf } from '../world/genome';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
 export const anticipationOf = (s: WorldState): number => {
@@ -388,6 +389,7 @@ export class Creature {
       fade,
       seed: fish.genes.seed % 100000,
       gulp: this.brain.gulp > 0 ? 1 : 0,
+      genome: genomeOf(fish.genes),
     };
     const lookAt = this.brain.lookAt ?? pointer;
     const hole = inside > 0 && den ? this.lastPois.find((p) => p.key === den.key)?.hole ?? null : null;

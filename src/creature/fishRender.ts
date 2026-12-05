@@ -9,6 +9,7 @@ import { INK, PAPER, dither, hazeDrops } from '../render/raster';
 import type { Pixel, Pt, Raster } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { AdultForm, Illness } from '../world/types';
+import type { DorsalShape, Genome, TailShape } from '../world/genome';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
 
@@ -39,7 +40,80 @@ export interface FishLook {
   seed: number;
   /** Mouth open while eating. */
   gulp: number;
+  /** The body and fins the fish was born with; null draws the plain fish every fish once was. */
+  genome: Genome | null;
 }
+
+/** The genome as it shows at this stage: not at all in a fry, half in a juvenile, wholly in a grown fish. */
+interface Shape {
+  depth: number;
+  back: number;
+  belly: number;
+  deepest: number;
+  tail: TailShape | null;
+  tailLength: number;
+  dorsal: DorsalShape | null;
+  finLength: number;
+}
+
+const shapeOf = (look: FishLook): Shape => {
+  const g = look.genome;
+  const k = !g || look.stage === 'fry' ? 0 : look.stage === 'juvenile' ? 0.5 : 1;
+  if (!g || k === 0) return { depth: 1, back: 0, belly: 0, deepest: 0.35, tail: null, tailLength: 1, dorsal: null, finLength: 1 };
+  return {
+    depth: 1 + (g.depth - 1) * k,
+    back: g.back * k,
+    belly: g.belly * k,
+    deepest: g.deepest,
+    tail: g.tail,
+    tailLength: 1 + (g.tailLength - 1) * k,
+    dorsal: g.dorsal,
+    finLength: 1 + (g.finLength - 1) * k,
+  };
+};
+
+/** Length of each tail ray, as a factor, by its place across the fan: u from -1 to 1, a = |u|. */
+const tailRay = (shape: TailShape | null, a: number, spread: number): number => {
+  switch (shape) {
+    case 'round':
+      return 1 - 0.3 * a * a;
+    case 'square':
+      return 0.85 / Math.cos(a * spread);
+    case 'deepfork':
+      return 0.3 + 0.75 * Math.pow(a, 0.9);
+    case 'spade':
+      return 0.65 + 0.55 * Math.pow(1 - a, 1.5);
+    case 'lyre':
+      return 0.45 + 1.25 * Math.pow(a, 5);
+    case 'veil':
+      return 1.35 - 0.15 * a;
+    case 'sword':
+    case 'forked':
+    default:
+      return 0.6 + 0.4 * a;
+  }
+};
+
+/** Height of the dorsal fin at t along the body, as a factor; 0 where there is none. `odd` alternates rays. */
+const dorsalAt = (shape: DorsalShape | null, t: number, odd: boolean): number => {
+  const bump = (a: number, b: number) => (t > a && t < b ? Math.sin((Math.PI * (t - a)) / (b - a)) : 0);
+  switch (shape) {
+    case 'round':
+      return bump(0.32, 0.72);
+    case 'low':
+      return 0.6 * bump(0.28, 0.85);
+    case 'sail': {
+      const u = (t - 0.22) / 0.58;
+      return u > 0 && u < 1 ? 1.9 * Math.sin(Math.PI * u) * (1 - 0.5 * u) : 0;
+    }
+    case 'spiny':
+      return 1.1 * bump(0.3, 0.8) * (odd ? 1 : 0.65);
+    case 'split':
+      return 0.9 * bump(0.28, 0.47) + 0.8 * bump(0.55, 0.78);
+    default:
+      return bump(0.32, 0.9);
+  }
+};
 
 const WIDTH_RATIO: Record<Stage, number> = { fry: 0.17, juvenile: 0.12, adult: 0.1, behemoth: 0.085 };
 
@@ -56,12 +130,16 @@ export const maxHalfWidth = (length: number, stage: Stage): number => Math.max(1
 interface Frame {
   q: Pt[];
   n: Pt[];
-  w: number[];
+  /** Half-widths toward +n and toward -n. */
+  wp: number[];
+  wm: number[];
   W: number;
+  /** Which side of the spine is the back, +1 or -1 along the normal: the side facing up. */
+  backSide: 1 | -1;
 }
 
-/** Joint positions with the swimming wave applied, their normals and half-widths. */
-const frameOf = (body: FishView, stage: Stage): Frame => {
+/** Joint positions with the swimming wave applied, their normals, and the half-widths of back and belly. */
+const frameOf = (body: FishView, stage: Stage, shape: Shape): Frame => {
   const W = maxHalfWidth(body.length, stage);
   const q: Pt[] = [];
   const n: Pt[] = [];
@@ -81,7 +159,7 @@ const frameOf = (body: FishView, stage: Stage): Frame => {
     const t = i / (JOINTS - 1);
     const off = Math.sin(body.tailPhase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
     q.push({ x: j[i].x + n[i].x * off, y: j[i].y + n[i].y * off });
-    w.push(W * profile(t, stage));
+    w.push(W * shape.depth * profile(t, stage));
   }
   // Recompute normals on the waved spine so the outline follows the wave.
   for (let i = 0; i < JOINTS; i++) {
@@ -92,7 +170,14 @@ const frameOf = (body: FishView, stage: Stage): Frame => {
     const tl = Math.hypot(tx, ty) || 1;
     n[i] = { x: -ty / tl, y: tx / tl };
   }
-  return { q, n, w, W };
+  // The back is the side that faces up, whichever way the fish faces; behind the head it arches by
+  // the genome's back, and the belly hangs by its belly, deepest about where the genome says.
+  const mid = n[Math.round(JOINTS * 0.4)];
+  const backSide: 1 | -1 = mid.y > 0 ? -1 : 1;
+  const arch = (t: number, at: number) => (t < 0.08 ? 0 : Math.exp(-(((t - at) / 0.24) ** 2)));
+  const wb = w.map((v, i) => v * (1 + 0.45 * shape.back * arch(i / (JOINTS - 1), shape.deepest)));
+  const wl = w.map((v, i) => v * (1 + 0.5 * shape.belly * arch(i / (JOINTS - 1), shape.deepest + 0.08)));
+  return { q, n, wp: backSide > 0 ? wb : wl, wm: backSide > 0 ? wl : wb, W, backSide };
 };
 
 /**
@@ -102,15 +187,16 @@ const frameOf = (body: FishView, stage: Stage): Frame => {
  */
 const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null): void => {
   const W = maxHalfWidth(view.length, look.stage);
+  const shape = shapeOf(look);
   const c = view.centre;
   const rx = Math.max(1.5, 0.55 * W, 0.5 * view.length * view.squash);
-  const ry = Math.max(1.5, W);
+  const ry = Math.max(1.5, W * shape.depth);
   const t = Math.round(view.haze * 16);
   const ink = (x: number, y: number): Pixel => (hazeDrops(x, y, t) ? PAPER : INK);
   const cx = Math.round(c.x);
   const cy = Math.round(c.y);
   // Dorsal and ventral fins stand up and down from the oval.
-  const fin = Math.max(1, Math.round(0.55 * W * (look.form?.finScale ?? 1)));
+  const fin = Math.max(1, Math.round(0.55 * W * (look.form?.finScale ?? 1) * shape.finLength));
   for (let k = 1; k <= fin; k++) {
     r.seti(cx, Math.round(cy - ry) - k, ink(cx, cy - k));
     if (look.stage !== 'fry') r.seti(cx, Math.round(cy + ry) + k, ink(cx, cy + k));
@@ -149,8 +235,11 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     drawEndOn(r, body, look, lookAt);
     return;
   }
-  const f = frameOf(body, look.stage);
-  const { q, n, w, W } = f;
+  const shape = shapeOf(look);
+  const f = frameOf(body, look.stage, shape);
+  const { q, n, wp, wm, W, backSide } = f;
+  /** Half-width toward one side of the spine: +1 along the normal, -1 against it. */
+  const wd = (i: number, side: number): number => (side > 0 ? wp[i] : wm[i]);
   // Markings and fin spacing use the full-size segment, so they do not shift as the fish changes depth.
   const seg = body.baseSegLen;
   const hz = Math.round(body.haze * 16);
@@ -171,32 +260,37 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   if (look.stage === 'fry') {
     for (let i = Math.round(JOINTS * 0.35); i < JOINTS; i += 1)
       for (const side of [-1, 1]) {
-        const ext = w[i] + 1.3;
+        const ext = wd(i, side) + 1.3;
         const x = q[i].x + n[i].x * ext * side;
         const y = q[i].y + n[i].y * ext * side;
         if (i % 2 === 0 && keep(Math.round(x), Math.round(y))) r.set(x, y, INK);
       }
   } else {
-    // Fin folds run along both edges: rays joined by a membrane edge.
-    const start = 0.32;
-    const end = 0.9;
+    // The dorsal fin along the back, shaped by the genome, and the anal fin along the belly behind it:
+    // rays joined by a membrane edge, except where the dorsal fin is spiny. A plain fish has the same
+    // long fold on both edges.
     const step = Math.max(1, Math.round(2.6 / Math.max(seg, 0.2)));
     const prevTip: (Pt | null)[] = [null, null];
-    for (let i = Math.round(JOINTS * start); i <= Math.round(JOINTS * end); i += step) {
+    const spiny = shape.dorsal === 'spiny';
+    let odd = false;
+    for (let i = Math.round(JOINTS * 0.2); i <= Math.round(JOINTS * 0.92); i += step) {
       const t = i / (JOINTS - 1);
-      const len = W * 0.55 * finScale * Math.sin((Math.PI * (t - start)) / (end - start)) * (1 - finrot * 0.5);
+      odd = !odd;
+      const dorsal = dorsalAt(shape.dorsal, t, odd);
+      const anal = shape.dorsal === null ? dorsal : 0.8 * (t > 0.55 && t < 0.9 ? Math.sin((Math.PI * (t - 0.55)) / 0.35) : 0);
       const k = Math.min(JOINTS - 1, i + 1);
       const tx = q[k].x - q[i].x;
       const ty = q[k].y - q[i].y;
       const tl = Math.hypot(tx, ty) || 1;
       for (let si = 0; si < 2; si++) {
         const side = si ? 1 : -1;
+        const len = W * 0.55 * finScale * shape.finLength * (side === backSide ? dorsal : anal) * (1 - finrot * 0.5);
         if (len < 0.8) {
           prevTip[si] = null;
           continue;
         }
-        const ex = q[i].x + n[i].x * w[i] * side;
-        const ey = q[i].y + n[i].y * w[i] * side;
+        const ex = q[i].x + n[i].x * wd(i, side) * side;
+        const ey = q[i].y + n[i].y * wd(i, side) * side;
         const dx = n[i].x * side + (tx / tl) * 0.9;
         const dy = n[i].y * side + (ty / tl) * 0.9;
         const dl = Math.hypot(dx, dy) || 1;
@@ -205,7 +299,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
         if (keep(Math.round(tip.x), Math.round(tip.y))) {
           ray(ex, ey, tip.x, tip.y, i);
           const p = prevTip[si];
-          if (p && finrot < 0.4) ray(p.x, p.y, tip.x, tip.y, i + 3);
+          if (p && finrot < 0.4 && !(spiny && side === backSide)) ray(p.x, p.y, tip.x, tip.y, i + 3);
         }
         prevTip[si] = tip;
       }
@@ -217,17 +311,21 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     const end = q[JOINTS - 1];
     const before = q[JOINTS - 4];
     const a = Math.atan2(end.y - before.y, end.x - before.x);
-    const rays = look.stage === 'fry' ? 5 : 7;
-    const spread = look.stage === 'fry' ? 0.45 : 0.62;
+    const fancy = shape.tail === 'veil' || shape.tail === 'lyre';
+    const rays = look.stage === 'fry' ? 5 : fancy ? 9 : 7;
+    const spread = look.stage === 'fry' ? 0.45 : shape.tail === 'veil' ? 0.85 : 0.62;
     // Head-on, the tail fin hides behind the body; only its tips show above and below.
-    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * (squash < 0.35 ? 0.55 : 1);
+    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * shape.tailLength * (squash < 0.35 ? 0.55 : 1);
+    const en = n[JOINTS - 1];
     let prev: Pt | null = null;
     for (let k = 0; k < rays; k++) {
       const u = (k / (rays - 1)) * 2 - 1;
-      const fork = look.stage === 'fry' ? 1 : 0.6 + 0.4 * Math.abs(u);
+      const ra = a + u * spread;
+      let fork = look.stage === 'fry' ? 1 : tailRay(shape.tail, Math.abs(u), spread);
+      // A swordtail's lowest ray runs out long below the fan.
+      if (shape.tail === 'sword' && Math.abs(u) === 1 && Math.sign((Math.cos(ra) - Math.cos(a)) * en.x + (Math.sin(ra) - Math.sin(a)) * en.y) !== backSide) fork *= 1.9 / Math.max(1, tailScale);
       const rough = 1 - finrot * 0.7 * (0.4 + 0.6 * hash2(k, 7, look.seed));
       const len = baseLen * fork * rough;
-      const ra = a + u * spread;
       // Seen from the front the tail fin is edge-on, so it narrows with the body.
       const tip = { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len };
       if (keep(Math.round(tip.x), Math.round(tip.y))) {
@@ -238,12 +336,13 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     }
   }
 
-  // Pectoral fins, paddling.
+  // The pectoral fin, paddling low on the flank: seen side-on it shows below the belly, never on the back.
+  // A plain fish, drawn the same top and bottom, keeps one on each edge.
   if (look.stage !== 'fry') {
     const i = Math.round(JOINTS * 0.19);
-    for (const side of [-1, 1]) {
-      const ex = q[i].x + n[i].x * w[i] * side;
-      const ey = q[i].y + n[i].y * w[i] * side;
+    for (const side of look.genome ? [-backSide] : [-1, 1]) {
+      const ex = q[i].x + n[i].x * wd(i, side) * side;
+      const ey = q[i].y + n[i].y * wd(i, side) * side;
       const tail = { x: q[i + 2].x - q[i].x, y: q[i + 2].y - q[i].y };
       const tl = Math.hypot(tail.x, tail.y) || 1;
       const flap = 0.5 + 0.35 * Math.sin(body.finPhase + (side > 0 ? 0 : 1.3));
@@ -268,10 +367,10 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   for (let i = 0; i < JOINTS - 1; i++) {
     const a = q[i];
     const b = q[i + 1];
-    const La = { x: a.x + n[i].x * w[i], y: a.y + n[i].y * w[i] };
-    const Ra = { x: a.x - n[i].x * w[i], y: a.y - n[i].y * w[i] };
-    const Lb = { x: b.x + n[i + 1].x * w[i + 1], y: b.y + n[i + 1].y * w[i + 1] };
-    const Rb = { x: b.x - n[i + 1].x * w[i + 1], y: b.y - n[i + 1].y * w[i + 1] };
+    const La = { x: a.x + n[i].x * wp[i], y: a.y + n[i].y * wp[i] };
+    const Ra = { x: a.x - n[i].x * wm[i], y: a.y - n[i].y * wm[i] };
+    const Lb = { x: b.x + n[i + 1].x * wp[i + 1], y: b.y + n[i + 1].y * wp[i + 1] };
+    const Rb = { x: b.x - n[i + 1].x * wm[i + 1], y: b.y - n[i + 1].y * wm[i + 1] };
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const d2 = dx * dx + dy * dy || 1e-6;
@@ -292,8 +391,9 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       const cy = a.y + dy * tau;
       const nx = n[i].x + (n[i + 1].x - n[i].x) * tau;
       const ny = n[i].y + (n[i + 1].y - n[i].y) * tau;
-      const wv = Math.max(0.6, w[i] + (w[i + 1] - w[i]) * tau);
       const lat = (px - cx) * nx + (py - cy) * ny;
+      const wa = lat >= 0 ? wp : wm;
+      const wv = Math.max(0.6, wa[i] + (wa[i + 1] - wa[i]) * tau);
       const v = lat / wv;
       const av = Math.abs(v);
       const s = (i + tau) * seg;
@@ -349,13 +449,13 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   if ((form?.barbels ?? 0) > 0.3) {
     const head = q[0];
     for (const side of [-1, 1]) {
-      let px = head.x + n[0].x * w[0] * side;
-      let py = head.y + n[0].y * w[0] * side;
+      let px = head.x + n[0].x * wd(0, side) * side;
+      let py = head.y + n[0].y * wd(0, side) * side;
       for (let k = 1; k <= 6; k++) {
         const jj = q[Math.min(JOINTS - 1, k)];
         const sway = Math.sin(time * 3 + k * 0.8 + side) * 0.6;
-        const nx = jj.x + n[Math.min(JOINTS - 1, k)].x * (w[0] + k * 0.6 + sway) * side;
-        const ny = jj.y + n[Math.min(JOINTS - 1, k)].y * (w[0] + k * 0.6 + sway) * side;
+        const nx = jj.x + n[Math.min(JOINTS - 1, k)].x * (wd(0, side) + k * 0.6 + sway) * side;
+        const ny = jj.y + n[Math.min(JOINTS - 1, k)].y * (wd(0, side) + k * 0.6 + sway) * side;
         r.line(px, py, nx, ny, INK);
         px = nx;
         py = ny;

@@ -820,7 +820,7 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   if (STAGES.indexOf(st) > STAGES.indexOf(fish.stage)) {
     fish.stage = st;
     fish.stageLog.push({ stage: st, t: s.simTime });
-    if (st === 'adult' && !fish.form) fish.form = formFrom(fish.care);
+    if (st === 'adult' && !fish.form) fish.form = formFrom(fish.care, juvenileHours(fish, s.simTime));
     const article = st === 'adult' ? 'AN' : 'A';
     emit(s, 'stage', `${label(fish)} IS NOW ${article} ${st.toUpperCase()}.`);
     turningPoint(s, 'stage', `${label(fish)} IS NOW ${article} ${st.toUpperCase()}.`);
@@ -931,16 +931,32 @@ export const logDev = (s: WorldState, detail: string): void => logCare(s, 'dev',
 
 const label = (fish: FishState): string => (fish.name ? fish.name.toUpperCase() : 'YOUR FISH');
 
-export const formFrom = (care: CareProfile): AdultForm => {
-  const total = Object.values(care).reduce((a, b) => a + b, 0) || 1;
-  const share = (k: keyof CareProfile) => care[k] / total;
+/** Hours a fish has spent as a juvenile, up to now or to the day it grew up. */
+export const juvenileHours = (fish: FishState, now: number): number => {
+  const start = fish.stageLog.find((e) => e.stage === 'juvenile')?.t;
+  if (start === undefined) return 0;
+  const end = fish.stageLog.find((e) => e.stage === 'adult')?.t ?? now;
+  return Math.max(0, (end - start) / 3_600_000);
+};
+
+/**
+ * The adult form, from how much of each kind of care the juvenile had, each by
+ * its own level: the share of the juvenile's hours it was given at its full
+ * rate, where about 60% counts as plenty. So an owner who does many things well
+ * raises a fish marked by all of them, and neglect leaves its own marks,
+ * instead of every kind of care averaging out.
+ */
+export const formFrom = (care: CareProfile, hours: number): AdultForm => {
+  const h = Math.max(1, hours);
+  const full = (sum: number, rate: number) => clamp01(sum / (rate * h) / 0.6);
+  const lv = (ch: Channel) => full(care[ch], CHANNELS[ch].weight);
   return {
-    eyeScale: 1 + 0.8 * (share('presence') + share('teach') + share('kind')),
-    finScale: 1 + 1.2 * share('music'),
-    tailScale: 1 + share('steps') + share('outdoors'),
-    barbels: clamp01(share('play') * 4),
-    blotches: clamp01(share('comfort') * 2.2 - 0.3),
-    scars: clamp01(share('neglect') * 3),
+    eyeScale: 1 + 0.8 * ((lv('presence') + lv('teach') + lv('kind')) / 3),
+    finScale: 1 + 1.2 * lv('music'),
+    tailScale: 1 + (lv('steps') + lv('outdoors')) / 2,
+    barbels: lv('play'),
+    blotches: clamp01((full(care.comfort, 0.2) - 0.5) * 2),
+    scars: full(care.neglect, 0.3),
   };
 };
 

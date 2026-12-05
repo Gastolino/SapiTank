@@ -146,9 +146,13 @@ The mind gathers its own points from time together, kind words, jokes and teachi
 
 The mind can never run ahead of the body, because a fry cannot write a letter however much its owner teaches it. Points earned early are kept, and they take effect as the body catches up. The mind can, however, lag behind: a behemoth whose owner never talked to it writes like a juvenile.
 
+### What a fish is born with
+
+Every fish also carries a genome, fixed at hatching and drawn from its egg's seed with a generator of its own, so it costs the world's random sequence nothing and a fish saved before the genome existed gets the same one every time it loads. The first slice decides the silhouette: how deep the body is (0.75 to 1.45 times the usual), how far the back arches and the belly hangs, where the body is deepest, the tail (round, square, forked, deeply forked, spade, lyre, sword or veil, the last three seldom), the dorsal fin (round, low, spiny, split or sail), and the length of the tail and the fins. The renderer draws the back on whichever side faces up, the dorsal fin along it, an anal fin along the belly behind the middle, and the pectoral fin low on the flank. A fry shows none of this, so every fry looks alike; a juvenile shows half of it, and a grown fish all of it, so raising a fish reveals who it is. The genome lives in the world as plain numbers and never reaches the screen as one. Markings, the face and the way the fish moves come next, then inheritance when a new egg draws on its parent.
+
 ### Adult form
 
-During the juvenile stage the world records which channels dominated the fish's care, and that profile decides its adult form. Walking and time outdoors produce a long, muscular body with a broad tail. Music produces long fins and ornate dithered patterns. Teaching and talk produce large eyes and an expressive head. A lush tank produces camouflage markings. Play produces barbels and a restless manner. Neglect produces a gaunt body, scars and darker dithering. Code draws every form, and most fish combine several of these traits.
+During the juvenile stage the world records how much of each kind of care the fish had, and that decides its adult form. Each kind counts by its own level, the share of the juvenile's hours it was given at its full rate, with about 60% counting as plenty, so an owner who does many things well raises a fish marked by all of them instead of an average of them. Walking and time outdoors produce a long, muscular body with a broad tail. Music produces long fins and ornate dithered patterns. Teaching and talk produce large eyes and an expressive head. A lush tank produces camouflage markings. Play produces barbels and a restless manner. Neglect produces a gaunt body, scars and darker dithering. Code draws every form, and most fish combine several of these traits.
 
 ## Architecture
 

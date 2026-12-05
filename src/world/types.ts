@@ -1,5 +1,6 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
+import type { Genome } from './genome';
 
 /** Personality traits, each in [0, 1]. */
 export interface Traits {
@@ -15,6 +16,8 @@ export interface Traits {
 
 export interface Genes {
   seed: number;
+  /** The body and fins the egg carries; without it, the seed gives them (see genome.ts). */
+  genome?: Genome;
   traits: Traits;
   generation: number;
   /** Name of the parent, if this egg came from a fish that died. */

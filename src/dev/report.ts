@@ -17,6 +17,7 @@ import {
   effectiveStress,
   finrotDirtOf,
   formFrom,
+  juvenileHours,
   growthOf,
   healthFlowOf,
   hoursSinceOwner,
@@ -467,7 +468,7 @@ const growthSection = (s: WorldState): RSection => {
   lines.push({ label: 'MIND', value: `${f(fish.mind, 1)} ${MIND_STAGES[mindStage]}`, note: `BOTTLES GO NO FURTHER THAN ${MIND_STAGES[MIND_CAP_BY_STAGE[fish.stage]]} AT THIS BODY STAGE.` });
 
   if (fish.stage === 'juvenile') {
-    const form = formFrom(fish.care);
+    const form = formFrom(fish.care, juvenileHours(fish, s.simTime));
     const traits = [
       form.eyeScale > 1.2 ? 'LARGE EYES' : null,
       form.finScale > 1.2 ? 'LONG FINS' : null,

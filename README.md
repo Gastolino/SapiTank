@@ -51,6 +51,10 @@ This writes the whole tank as one self-contained file, `dist/single/index.html`,
 - **Tap the glass.** A shy or unbonded fish startles and flees to the back; a bonded fish comes to look. Repeated tapping stresses it.
 - **Hold and drag in the water.** A bonded, bold fish follows your finger.
 
+## Every fish is its own
+
+Each fish is born with its own body and fins: deeper or slimmer, an arched back or a full belly, and one of eight tails and five dorsal fins, some of them seldom seen. Every fry looks alike; a juvenile starts to show its shape and a grown fish shows all of it. How you cared for it while it was young then marks the adult: large eyes from time together and teaching, long fins from music, a broad tail from walks and time outdoors, barbels from play, camouflage from a comfortable tank, and scars from neglect, each by how much of it the fish had.
+
 ## The tank's depth
 
 The tank has two layers: the front one, where the fish meets you, and a shaded one behind it, drawn a step smaller and dimmer. The fish moves between them as it goes about its business, and a frightened one keeps to the back until its fear fades. To reverse, it turns through the depth in a few stepped views (side-on, three-quarters, end-on and round again) instead of looping in front of the glass, and just past a spot it fins backwards to it.
