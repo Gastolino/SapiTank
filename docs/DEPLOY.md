@@ -45,7 +45,7 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 
 | Variable | What it does |
 | --- | --- |
-| `BASE_URL` | Where owners reach the site, such as `https://sapitank.app`. Sign-in links and Stripe and Spotify return addresses are built from it. |
+| `BASE_URL` | Where owners reach the site, such as `https://aquarimo.com`. Sign-in links and Stripe and Spotify return addresses are built from it. |
 | `SERVER_SECRET` | A long random string. It seals owners' Claude keys and linked-service tokens, and signs Spotify's state. If you change it, sealed secrets can no longer be opened and owners have to enter them again. |
 | `DATABASE_PATH` | The SQLite file; `/data/sapitank.db` in the image. |
 | `TESTERS` | Emails that see the developer tools. |

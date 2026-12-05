@@ -4,7 +4,7 @@
  *
  * Settings, all from the environment:
  *   PORT              port to listen on (8787)
- *   BASE_URL          where the site is reached, e.g. https://sapitank.app (http://localhost:8787)
+ *   BASE_URL          where the site is reached, e.g. https://aquarimo.com (http://localhost:8787)
  *   SERVER_SECRET     long random string; seals owners' secrets and signs states (required in production)
  *   DATABASE_PATH     the SQLite file (data/sapitank.db)
  *   SITE_DIR          the built site (dist/site)
@@ -50,7 +50,7 @@ const mailer: Mailer = env.RESEND_API_KEY
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: env.MAIL_FROM ?? 'SapiTank <tank@sapitank.app>', to, subject, text }),
+          body: JSON.stringify({ from: env.MAIL_FROM ?? 'Aquarimo <tank@aquarimo.com>', to, subject, text }),
         });
         if (!res.ok) console.error(`mail to ${to} failed: ${res.status}`);
       },

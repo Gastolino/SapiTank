@@ -12,7 +12,7 @@ import type { Db, UserRow } from './db';
 import { seal, sha256, sign, token, unseal, verifySigned, verifyStripe } from './crypto';
 
 export interface Config {
-  /** Where the site is served, without a trailing slash, e.g. https://sapitank.app. */
+  /** Where the site is served, without a trailing slash, e.g. https://aquarimo.com. */
   baseUrl: string;
   /** The server's own secret, for sealing owners' secrets and signing OAuth states. */
   secret: string;
@@ -93,7 +93,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
     const t = token();
     db.prepare('INSERT INTO login_tokens (token_hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)').run(sha256(t), email, now(), now() + LINK_MINUTES * 60_000);
     const link = `${config.baseUrl}/auth/verify?token=${encodeURIComponent(t)}`;
-    await mailer.send(email, 'Your link to SapiTank', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
+    await mailer.send(email, 'Your link to Aquarimo', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
     // The same answer whether or not the address has an account.
     return c.json({ ok: true });
   });
