@@ -31,7 +31,8 @@ export type HudCommand =
   | { kind: 'forget-wish'; id: number }
   | { kind: 'buy'; id: ShopId }
   | { kind: 'speed'; value: number }
-  | { kind: 'dev'; action: DevAction };
+  | { kind: 'dev'; action: DevAction }
+  | { kind: 'account' };
 
 export type DevAction =
   | 'hatch'
@@ -107,6 +108,10 @@ export interface HudContext {
   flagCount: number;
   /** Whether the FLAG button shows beside DEV. */
   quickFlag: boolean;
+  /** Whether the developer tools show: always in the standalone tank, and only for testers on the site. */
+  dev: boolean;
+  /** Whether the ME button to the owner's account page shows: on the site only. */
+  account: boolean;
   /**
    * Who answers wishes; whether asking shows at all in this view (`live`: only
    * where Claude can answer, so elsewhere the "?" pages hold only what the fish
@@ -400,15 +405,24 @@ export class Hud {
 
     const h = hourOfDay(s);
     const clock = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
-    const devW = textWidth('DEV') + 4;
+    // An owner who is not a tester sees the clock where DEV would be.
+    const devW = c.dev ? textWidth('DEV') + 4 : 0;
     const devX = r.w - devW - 3;
-    this.button(r, devX, y - 2, devW, 9, () => this.toggle('dev'), this.panel === 'dev', (bx, by, inv) =>
-      drawText(r, 'DEV', bx + 2, by + 2, inv ? PAPER : INK),
-    );
-    this.label(r, clock, devX - textWidth(clock) - 5, y);
+    if (c.dev)
+      this.button(r, devX, y - 2, devW, 9, () => this.toggle('dev'), this.panel === 'dev', (bx, by, inv) =>
+        drawText(r, 'DEV', bx + 2, by + 2, inv ? PAPER : INK),
+      );
+    let clockEnd = devX - (c.dev ? 5 : 0);
+    if (c.account) {
+      const aw = textWidth('ME') + 4;
+      const ax = clockEnd - aw;
+      this.button(r, ax, y - 2, aw, 9, () => this.onCommand({ kind: 'account' }), false, (bx, by, inv) => drawText(r, 'ME', bx + 2, by + 2, inv ? PAPER : INK));
+      clockEnd = ax - 5;
+    }
+    this.label(r, clock, clockEnd - textWidth(clock), y);
     // Second row, right to left: the quick flag button, the time speed, the fish's age.
     let x2 = r.w - 3;
-    if (c.quickFlag) {
+    if (c.dev && c.quickFlag) {
       const fw = textWidth('FLAG') + 4;
       x2 -= fw;
       this.button(r, x2, y + 8, fw, 9, () => this.onCommand({ kind: 'dev', action: 'flag' }), false, (bx, by, inv) =>

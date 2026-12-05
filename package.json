@@ -9,12 +9,21 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-    "build:single": "npm run build && node scripts/inline-build.mjs"
+    "build:single": "npm run build && node scripts/inline-build.mjs",
+    "dev:server": "vite-node server/main.ts",
+    "dev:site": "vite --config vite.site.config.ts",
+    "build:site": "vite build --config vite.site.config.ts",
+    "build:server": "esbuild server/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/main.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "start": "node --disable-warning=ExperimentalWarning dist/server/main.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
     "vitest": "^3.2.7"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.19",
+    "hono": "^4.13.23"
   }
 }

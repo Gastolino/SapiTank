@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#15101e" />
+    <meta name="description" content="A fish that lives in your browser, grows from how you care for it, and keeps its own thoughts." />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="./site.css" />
+    <title>SapiTank</title>
+  </head>
+  <body>
+    <header>
+      <a class="mark" href="/">SapiTank</a>
+      <nav id="nav-in" hidden><a href="/tank">Your tank</a><a href="/account">Account</a></nav>
+    </header>
+    <main>
+      <h1>A fish that lives in your browser, grows from how you look after it, and keeps its own thoughts.</h1>
+      <p class="lead">You start with an egg on the gravel. It hatches in two days. From then on the fish eats when you feed it, sickens when the water fouls, and grows into the shape your care gives it. No two fish are born alike.</p>
+
+      <div class="note" id="notice"></div>
+
+      <section class="card" id="signin">
+        <form id="signin-form">
+          <label for="email">Sign in or start a tank with your email. We send you a link; there is no password.</label>
+          <input id="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+          <label class="check"><input id="adult" type="checkbox" required /> <span>I am 18 or older.</span></label>
+          <button type="submit">Send me a link</button>
+        </form>
+      </section>
+      <section class="card" id="signed-in" hidden>
+        <p>You are signed in as <strong id="who"></strong>.</p>
+        <div class="row"><a class="button" href="/tank">Go to your tank</a><a href="/account">Account</a></div>
+      </section>
+
+      <h2>How a fish grows</h2>
+      <p>The tank keeps time while you are away. Come back after a day and the fish has lived that day: it ate what was left, the water changed, the snails moved. How you fed it, cleaned for it and kept it company decides whether it grows sleek or stout, bright or pale.</p>
+
+      <h2>The mind</h2>
+      <p>Once it is grown, a fish begins to want things. It never talks. You can offer it something, and it decides for itself whether to take it; now and then it leaves a bottle on the gravel. Deciding takes Claude, so the mind comes with a subscription, or with your own Claude key if you have one. Without either, the fish lives and grows all the same, and its wishes stay closed.</p>
+
+      <h2>What your fish keeps to itself</h2>
+      <p>What your fish remembers stays with the fish. There is no journal to read and no command that opens one. You can ask it things, and it tells you if it decides to. The services you link (the weather where you live, the music you play) only colour its world; you can unlink them at any time, and deleting your account deletes everything.</p>
+    </main>
+    <footer>SapiTank. Made with care for small fish.</footer>
+    <script type="module" src="../src/site/landing.ts"></script>
+  </body>
+</html>

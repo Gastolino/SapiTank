@@ -1,0 +1,62 @@
+# Running the site
+
+The site is one Node server that serves three pages (the landing page, the tank and the account page) and the API behind them. It keeps everything in one SQLite file. This page sets out what it needs and how to run it.
+
+## On your own computer
+
+You need Node 22.5 or later, because the server uses Node's built-in SQLite driver.
+
+```bash
+npm install
+```
+
+```bash
+npm run build:site
+```
+
+```bash
+npm run dev:server
+```
+
+Open http://localhost:8787 and ask for a sign-in link. Without an email service the server prints the link in its terminal; open it in the same browser. Accounts listed in `TESTERS` (comma-separated emails) see the developer tools in the tank; everyone else sees ME where DEV would be, which leads to the account page.
+
+To work on the pages with live reloading, run the server with `BASE_URL=http://localhost:5174` and, in a second terminal, `npm run dev:site`, then open http://localhost:5174. Vite passes `/api` and `/auth` on to the server.
+
+## In production
+
+```bash
+docker build -t sapitank .
+```
+
+```bash
+docker run -p 8787:8787 -v sapitank-data:/data --env-file sapitank.env sapitank
+```
+
+Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_URL` starts with `https://`, and the server refuses to start in that case without `SERVER_SECRET`. Back up the `/data` volume: it holds every owner's tank.
+
+## Settings
+
+| Variable | What it does |
+| --- | --- |
+| `BASE_URL` | Where owners reach the site, such as `https://sapitank.app`. Sign-in links and Stripe and Spotify return addresses are built from it. |
+| `SERVER_SECRET` | A long random string. It seals owners' Claude keys and linked-service tokens, and signs Spotify's state. If you change it, sealed secrets can no longer be opened and owners have to enter them again. |
+| `DATABASE_PATH` | The SQLite file; `/data/sapitank.db` in the image. |
+| `TESTERS` | Emails that see the developer tools. |
+| `RESEND_API_KEY`, `MAIL_FROM` | Sends sign-in links through Resend. `MAIL_FROM` must be an address on a domain you have verified there. |
+| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | The subscription. Without all three, the account page says subscriptions are not open yet. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `MIND_DAILY_CALLS` | The key that answers subscribers' fish, the model it asks, and how many questions a subscriber's fish may ask a day (40 by default). Owners who give their own key are not counted against this. |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Linking Spotify. |
+
+## Setting up the services
+
+**Stripe.** Create a product with a recurring price and put the price's id in `STRIPE_PRICE_ID`. Add a webhook endpoint at `https://<your site>/api/billing/webhook` for the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`, and put its signing secret in `STRIPE_WEBHOOK_SECRET`. Turn on the customer portal in Stripe's settings, so that Manage the subscription works. Deleting an account deletes the Stripe customer, which cancels the subscription at once.
+
+**Resend.** Verify the domain you send from and create an API key with permission to send.
+
+**Spotify.** Create an app in Spotify's developer dashboard and add `https://<your site>/api/links/spotify/callback` as a redirect URI. The server asks only for recently played tracks.
+
+**Anthropic.** Create an API key for the server's own account. It answers only for owners with a live subscription.
+
+## What the server keeps
+
+The server keeps an owner's email, their sessions (hashed), their tank, their subscription's status, their linked services (sealed), and the number of questions their fish asked each day. A sign-in link is stored only as a hash, so a copy of the database holds no link that works. The weather link keeps the owner's place rounded to a tenth of a degree. Deleting the account removes every row that belongs to it.

@@ -34,6 +34,18 @@ npm run build:single
 
 This writes the whole tank as one self-contained file, `dist/single/index.html`, which runs inside sandboxed viewers. Where a browser refuses local storage, the tank still runs but forgets itself when the page closes.
 
+## The site
+
+The site is the tank with an account behind it: an owner signs in with a link sent by email, the tank is kept on the server and catches up on the time they were away, a subscription (or the owner's own Claude key) gives the fish its mind, and the account page links the services that colour the fish's world. The server lives in `server/`, the pages in `site/`, and their scripts in `src/site/`. [docs/DEPLOY.md](docs/DEPLOY.md) explains how to run it locally and in production, and what each setting does.
+
+```bash
+npm run build:site
+```
+
+```bash
+npm run dev:server
+```
+
 ## What you can do
 
 - **Feed.** Press FEED, then tap the water where the food should fall; press FEED again to stop. Each tap drops a pinch, so you can overfeed, and uneaten food rots into ammonia. While you feed, a strip above the toolbar switches between flakes and the foods your fish wished for, and its "?" opens the feed page with its question marks. FEED starts with the food you used last, flakes included.

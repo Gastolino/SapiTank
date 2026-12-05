@@ -1,0 +1,412 @@
+/**
+ * The SapiTank server: accounts by emailed link, the owner's tank, the
+ * subscription that pays for the fish's mind (or the owner's own Claude key),
+ * the services an owner links, and the route by which the fish's mind asks
+ * Claude. It is a Hono app made from its dependencies, so tests drive it
+ * without a network or a port.
+ */
+import { Hono } from 'hono';
+import type { Context, Next } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import type { Db, UserRow } from './db';
+import { seal, sha256, sign, token, unseal, verifySigned, verifyStripe } from './crypto';
+
+export interface Config {
+  /** Where the site is served, without a trailing slash, e.g. https://sapitank.app. */
+  baseUrl: string;
+  /** The server's own secret, for sealing owners' secrets and signing OAuth states. */
+  secret: string;
+  stripe?: { secretKey: string; priceId: string; webhookSecret: string };
+  spotify?: { clientId: string; clientSecret: string };
+  /** The key that answers for subscribers, the model for routine questions, and how many a day each owner may ask. */
+  anthropic?: { apiKey: string; model: string; dailyCalls: number };
+  /** Accounts that see the developer tools in the tank. */
+  testers: string[];
+}
+
+export interface Mailer {
+  send: (to: string, subject: string, text: string) => Promise<void>;
+}
+
+export interface Pages {
+  /** The built HTML of a page of the site, or null when it is missing. */
+  html: (name: 'index' | 'tank' | 'account') => string | null;
+}
+
+export interface Deps {
+  db: Db;
+  config: Config;
+  mailer: Mailer;
+  fetch: typeof fetch;
+  pages: Pages;
+  now?: () => number;
+}
+
+const SESSION_COOKIE = 'st_session';
+const SESSION_DAYS = 30;
+const LINK_MINUTES = 15;
+const TANK_LIMIT = 2_000_000;
+const SERVICES = [
+  { id: 'presence', label: 'Time with your fish', platform: 'web', always: true },
+  { id: 'weather', label: 'Local weather', platform: 'web' },
+  { id: 'spotify', label: 'Music you listen to (Spotify)', platform: 'web' },
+  { id: 'steps', label: 'Steps and walking (Apple Health)', platform: 'iphone' },
+  { id: 'outdoors', label: 'Time outdoors', platform: 'iphone' },
+] as const;
+
+type Env = { Variables: { user: UserRow } };
+
+export const createApp = (deps: Deps): Hono<Env> => {
+  const { db, config, mailer } = deps;
+  const now = deps.now ?? Date.now;
+  const app = new Hono<Env>();
+  const secure = config.baseUrl.startsWith('https://');
+
+  const userBy = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow | undefined;
+  const sessionUser = (c: Context<Env>): UserRow | null => {
+    const raw = getCookie(c, SESSION_COOKIE);
+    if (!raw) return null;
+    const row = db.prepare('SELECT user_id, expires_at FROM sessions WHERE id_hash = ?').get(sha256(raw)) as { user_id: string; expires_at: number } | undefined;
+    if (!row || row.expires_at < now()) return null;
+    db.prepare('UPDATE sessions SET last_seen = ? WHERE id_hash = ?').run(now(), sha256(raw));
+    return userBy(row.user_id) ?? null;
+  };
+  const requireUser = async (c: Context<Env>, next: Next) => {
+    const user = sessionUser(c);
+    if (!user) return c.json({ error: 'signed_out' }, 401);
+    c.set('user', user);
+    await next();
+  };
+  /** Whether the owner's fish has a mind: a live subscription, or their own key. */
+  const mindOf = (u: UserRow): 'subscription' | 'own_key' | null =>
+    u.api_key_sealed ? 'own_key' : (u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now() ? 'subscription' : null;
+
+  // ------------------------------------------------------------ signing in
+
+  app.post('/api/auth/request', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { email?: unknown };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return c.json({ error: 'bad_email' }, 400);
+    // At most five links an hour to one address, so the form cannot be used to flood an inbox.
+    const recent = db.prepare('SELECT COUNT(*) AS n FROM login_tokens WHERE email = ? AND created_at > ?').get(email, now() - 3_600_000) as { n: number };
+    if (recent.n >= 5) return c.json({ ok: true });
+    const t = token();
+    db.prepare('INSERT INTO login_tokens (token_hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)').run(sha256(t), email, now(), now() + LINK_MINUTES * 60_000);
+    const link = `${config.baseUrl}/auth/verify?token=${encodeURIComponent(t)}`;
+    await mailer.send(email, 'Your link to SapiTank', `Open this link to visit your tank:\n\n${link}\n\nIt works once, within ${LINK_MINUTES} minutes. If you did not ask for it, ignore this email.`);
+    // The same answer whether or not the address has an account.
+    return c.json({ ok: true });
+  });
+
+  app.get('/auth/verify', (c) => {
+    const t = c.req.query('token') ?? '';
+    const row = db.prepare('SELECT email, expires_at, used_at FROM login_tokens WHERE token_hash = ?').get(sha256(t)) as
+      | { email: string; expires_at: number; used_at: number | null }
+      | undefined;
+    if (!row || row.used_at !== null || row.expires_at < now()) return c.redirect('/?link=expired');
+    db.prepare('UPDATE login_tokens SET used_at = ? WHERE token_hash = ?').run(now(), sha256(t));
+    let user = db.prepare('SELECT * FROM users WHERE email = ?').get(row.email) as unknown as UserRow | undefined;
+    if (!user) {
+      const id = token(12);
+      db.prepare('INSERT INTO users (id, email, created_at, tester) VALUES (?, ?, ?, ?)').run(id, row.email, now(), config.testers.includes(row.email) ? 1 : 0);
+      user = userBy(id)!;
+    }
+    const sid = token();
+    db.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)').run(sha256(sid), user.id, now(), now() + SESSION_DAYS * 86_400_000, now());
+    setCookie(c, SESSION_COOKIE, sid, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: SESSION_DAYS * 86_400 });
+    return c.redirect('/tank');
+  });
+
+  app.post('/api/auth/logout', (c) => {
+    const raw = getCookie(c, SESSION_COOKIE);
+    if (raw) db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(sha256(raw));
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ the owner
+
+  app.get('/api/me', requireUser, (c) => {
+    const u = c.get('user');
+    return c.json({
+      email: u.email,
+      tester: !!u.tester,
+      mind: mindOf(u),
+      subscription: { status: u.sub_status, until: u.sub_until, available: !!config.stripe },
+      ownKey: !!u.api_key_sealed,
+    });
+  });
+
+  app.delete('/api/me', requireUser, async (c) => {
+    const u = c.get('user');
+    // Deleting the customer at Stripe cancels their subscription at once, so nobody pays for a fish that is gone.
+    if (config.stripe && u.stripe_customer) {
+      const res = await deps.fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(u.stripe_customer)}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${config.stripe.secretKey}` },
+      });
+      if (!res.ok && res.status !== 404) return c.json({ error: 'billing_unreachable' }, 502);
+    }
+    // Everything goes with the account: sessions, tank, links and the mind, by the database's cascades.
+    db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ the tank
+
+  app.get('/api/tank', requireUser, (c) => {
+    const u = c.get('user');
+    const row = db.prepare('SELECT file, version FROM tanks WHERE user_id = ?').get(u.id) as { file: string; version: number } | undefined;
+    return c.json({ file: row?.file ?? null, version: row?.version ?? 0, tester: !!u.tester, mind: mindOf(u) });
+  });
+
+  /** Stores a tank the browser saved, if it was saved from the version the server holds. */
+  const putTank = (user: UserRow, file: unknown, version: unknown): { status: 200 | 400 | 409 | 413; body: object } => {
+    if (typeof file !== 'string' || typeof version !== 'number') return { status: 400, body: { error: 'bad_request' } };
+    if (file.length > TANK_LIMIT) return { status: 413, body: { error: 'too_large' } };
+    try {
+      const parsed = JSON.parse(file) as { state?: { version?: unknown } };
+      if (parsed?.state?.version !== 1) throw new Error('not a save');
+    } catch {
+      return { status: 400, body: { error: 'not_a_tank' } };
+    }
+    const row = db.prepare('SELECT version FROM tanks WHERE user_id = ?').get(user.id) as { version: number } | undefined;
+    const current = row?.version ?? 0;
+    // Saved from an older copy, as from a second open tab: the newer one wins and this one reloads.
+    if (version !== current) return { status: 409, body: { error: 'stale', version: current } };
+    db.prepare(
+      'INSERT INTO tanks (user_id, file, version, saved_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET file = excluded.file, version = excluded.version, saved_at = excluded.saved_at',
+    ).run(user.id, file, current + 1, now());
+    return { status: 200, body: { version: current + 1 } };
+  };
+
+  app.put('/api/tank', requireUser, async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { file?: unknown; version?: unknown };
+    const r = putTank(c.get('user'), body.file, body.version);
+    return c.json(r.body, r.status);
+  });
+
+  app.delete('/api/tank', requireUser, (c) => {
+    db.prepare('DELETE FROM tanks WHERE user_id = ?').run(c.get('user').id);
+    return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ paying for the mind
+
+  const stripe = async (path: string, form: Record<string, string>): Promise<Record<string, unknown>> => {
+    const s = config.stripe!;
+    const res = await deps.fetch(`https://api.stripe.com/v1/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${s.secretKey}`, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(form).toString(),
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) throw new Error(`stripe ${res.status}: ${JSON.stringify(json).slice(0, 200)}`);
+    return json;
+  };
+
+  app.post('/api/billing/checkout', requireUser, async (c) => {
+    if (!config.stripe) return c.json({ error: 'billing_unavailable' }, 503);
+    const u = c.get('user');
+    const form: Record<string, string> = {
+      mode: 'subscription',
+      'line_items[0][price]': config.stripe.priceId,
+      'line_items[0][quantity]': '1',
+      client_reference_id: u.id,
+      success_url: `${config.baseUrl}/account?subscribed=1`,
+      cancel_url: `${config.baseUrl}/account`,
+    };
+    if (u.stripe_customer) form.customer = u.stripe_customer;
+    else form.customer_email = u.email;
+    const session = await stripe('checkout/sessions', form);
+    return c.json({ url: session.url });
+  });
+
+  app.post('/api/billing/portal', requireUser, async (c) => {
+    if (!config.stripe) return c.json({ error: 'billing_unavailable' }, 503);
+    const u = c.get('user');
+    if (!u.stripe_customer) return c.json({ error: 'no_subscription' }, 400);
+    const session = await stripe('billing_portal/sessions', { customer: u.stripe_customer, return_url: `${config.baseUrl}/account` });
+    return c.json({ url: session.url });
+  });
+
+  app.post('/api/billing/webhook', async (c) => {
+    if (!config.stripe) return c.json({ error: 'billing_unavailable' }, 503);
+    const raw = await c.req.text();
+    if (!verifyStripe(config.stripe.webhookSecret, c.req.header('stripe-signature'), raw, Math.floor(now() / 1000))) return c.json({ error: 'bad_signature' }, 400);
+    const event = JSON.parse(raw) as { type: string; data: { object: Record<string, unknown> } };
+    const o = event.data.object;
+    if (event.type === 'checkout.session.completed' && typeof o.client_reference_id === 'string' && typeof o.customer === 'string') {
+      db.prepare('UPDATE users SET stripe_customer = ? WHERE id = ?').run(o.customer, o.client_reference_id);
+    }
+    if (event.type.startsWith('customer.subscription.') && typeof o.customer === 'string') {
+      const status = event.type === 'customer.subscription.deleted' ? 'canceled' : String(o.status ?? '');
+      const until = typeof o.current_period_end === 'number' ? o.current_period_end * 1000 : null;
+      db.prepare('UPDATE users SET sub_status = ?, sub_until = ? WHERE stripe_customer = ?').run(status, until, o.customer);
+    }
+    return c.json({ received: true });
+  });
+
+  /** The owner's own Claude key, sealed with the server's secret; it pays for the mind instead of a subscription. */
+  app.put('/api/key', requireUser, async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { key?: unknown };
+    const key = typeof body.key === 'string' ? body.key.trim() : '';
+    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) return c.json({ error: 'bad_key' }, 400);
+    db.prepare('UPDATE users SET api_key_sealed = ? WHERE id = ?').run(seal(config.secret, key), c.get('user').id);
+    return c.json({ ok: true });
+  });
+
+  app.delete('/api/key', requireUser, (c) => {
+    db.prepare('UPDATE users SET api_key_sealed = NULL WHERE id = ?').run(c.get('user').id);
+    return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ linked services
+
+  const linkOf = (userId: string, service: string) =>
+    db.prepare('SELECT enabled, data_sealed FROM links WHERE user_id = ? AND service = ?').get(userId, service) as { enabled: number; data_sealed: string | null } | undefined;
+  const setLink = (userId: string, service: string, enabled: boolean, data: object | null) =>
+    db
+      .prepare(
+        'INSERT INTO links (user_id, service, enabled, data_sealed, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, service) DO UPDATE SET enabled = excluded.enabled, data_sealed = excluded.data_sealed, updated_at = excluded.updated_at',
+      )
+      .run(userId, service, enabled ? 1 : 0, data ? seal(config.secret, JSON.stringify(data)) : null, now());
+
+  app.get('/api/links', requireUser, (c) => {
+    const u = c.get('user');
+    return c.json({
+      services: SERVICES.map((s) => {
+        const row = linkOf(u.id, s.id);
+        const available = s.platform === 'web' && (s.id !== 'spotify' || !!config.spotify);
+        return { id: s.id, label: s.label, platform: s.platform, available, enabled: 'always' in s ? true : !!row?.enabled };
+      }),
+    });
+  });
+
+  app.put('/api/links/weather', requireUser, async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: unknown; lat?: unknown; lon?: unknown };
+    const u = c.get('user');
+    if (body.enabled !== true) {
+      setLink(u.id, 'weather', false, null);
+      return c.json({ ok: true });
+    }
+    const lat = Number(body.lat);
+    const lon = Number(body.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return c.json({ error: 'bad_place' }, 400);
+    // Only a rounded place is kept: enough for the weather, not enough to find a house.
+    setLink(u.id, 'weather', true, { lat: Math.round(lat * 10) / 10, lon: Math.round(lon * 10) / 10 });
+    return c.json({ ok: true });
+  });
+
+  /** The weather at the owner's linked place, for the tank's light and mood, or null when not linked. */
+  app.get('/api/weather', requireUser, async (c) => {
+    const row = linkOf(c.get('user').id, 'weather');
+    if (!row?.enabled || !row.data_sealed) return c.json({ weather: null });
+    const place = JSON.parse(unseal(config.secret, row.data_sealed) ?? 'null') as { lat: number; lon: number } | null;
+    if (!place) return c.json({ weather: null });
+    const res = await deps.fetch(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&current=temperature_2m,cloud_cover,precipitation,is_day`);
+    if (!res.ok) return c.json({ weather: null });
+    const j = (await res.json()) as { current?: { temperature_2m?: number; cloud_cover?: number; precipitation?: number; is_day?: number } };
+    const cur = j.current ?? {};
+    return c.json({ weather: { temperature: cur.temperature_2m ?? null, cloud: cur.cloud_cover ?? null, rain: cur.precipitation ?? null, day: cur.is_day === 1 } });
+  });
+
+  app.get('/api/links/spotify/start', requireUser, (c) => {
+    if (!config.spotify) return c.json({ error: 'unavailable' }, 503);
+    const state = sign(config.secret, `${c.get('user').id}:${now()}`);
+    const q = new URLSearchParams({
+      client_id: config.spotify.clientId,
+      response_type: 'code',
+      redirect_uri: `${config.baseUrl}/api/links/spotify/callback`,
+      scope: 'user-read-recently-played',
+      state,
+    });
+    return c.redirect(`https://accounts.spotify.com/authorize?${q}`);
+  });
+
+  app.get('/api/links/spotify/callback', requireUser, async (c) => {
+    if (!config.spotify) return c.json({ error: 'unavailable' }, 503);
+    const state = verifySigned(config.secret, c.req.query('state') ?? '');
+    const [userId, at] = (state ?? '').split(':');
+    if (!state || userId !== c.get('user').id || now() - Number(at) > 600_000) return c.redirect('/account?link=failed');
+    const code = c.req.query('code');
+    if (!code) return c.redirect('/account?link=declined');
+    const res = await deps.fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${Buffer.from(`${config.spotify.clientId}:${config.spotify.clientSecret}`).toString('base64')}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: `${config.baseUrl}/api/links/spotify/callback` }).toString(),
+    });
+    if (!res.ok) return c.redirect('/account?link=failed');
+    const tok = (await res.json()) as { refresh_token?: string };
+    if (!tok.refresh_token) return c.redirect('/account?link=failed');
+    setLink(c.get('user').id, 'spotify', true, { refresh: tok.refresh_token });
+    return c.redirect('/account?link=spotify');
+  });
+
+  app.delete('/api/links/:service', requireUser, (c) => {
+    const service = c.req.param('service') ?? '';
+    if (!SERVICES.some((s) => s.id === service && !('always' in s))) return c.json({ error: 'unknown_service' }, 404);
+    setLink(c.get('user').id, service, false, null);
+    return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ the mind asks Claude
+
+  /**
+   * The fish's questions to Claude, answered with the owner's own key or, for a
+   * subscriber, the server's. The answer comes back as the JSON the game asked
+   * for. Errors use the codes the game already understands: not_granted switches
+   * asking off, rate_limited rests it, refused turns the fish away.
+   */
+  app.post('/api/mind/sample', requireUser, async (c) => {
+    const u = c.get('user');
+    const mind = mindOf(u);
+    const key = mind === 'own_key' ? unseal(config.secret, u.api_key_sealed!) : mind === 'subscription' ? config.anthropic?.apiKey ?? null : null;
+    if (!key) return c.json({ error: { code: 'not_granted' } }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as { input?: unknown };
+    if (typeof body.input !== 'string' || body.input.length > 20_000) return c.json({ error: { code: 'invalid_request' } }, 400);
+    // A subscriber's fish asks a bounded number of questions a day; an owner's own key is theirs to spend.
+    const day = new Date(now()).toISOString().slice(0, 10);
+    const used = (db.prepare('SELECT calls FROM mind_calls WHERE user_id = ? AND day = ?').get(u.id, day) as { calls: number } | undefined)?.calls ?? 0;
+    if (mind === 'subscription' && used >= (config.anthropic?.dailyCalls ?? 40)) return c.json({ error: { code: 'rate_limited', reason: 'usage_limit' } }, 429);
+    db.prepare('INSERT INTO mind_calls (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1').run(u.id, day);
+    const res = await deps.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: config.anthropic?.model ?? 'claude-haiku-5-5',
+        max_tokens: 1024,
+        system: 'Answer with one JSON object only, no prose and no code fence.',
+        messages: [{ role: 'user', content: body.input }],
+      }),
+    });
+    if (res.status === 429) return c.json({ error: { code: 'rate_limited' } }, 429);
+    if (res.status === 401 || res.status === 403) return c.json({ error: { code: mind === 'own_key' ? 'not_granted' : 'upstream_error' } }, 502);
+    if (!res.ok) return c.json({ error: { code: 'upstream_error' } }, 502);
+    const msg = (await res.json()) as { stop_reason?: string; content?: { type: string; text?: string }[] };
+    if (msg.stop_reason === 'refusal') return c.json({ error: { code: 'refused' } }, 422);
+    const text = (msg.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('').trim();
+    if (!text) return c.json({ error: { code: 'empty_completion' } }, 422);
+    try {
+      return c.json({ result: JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, '')) });
+    } catch {
+      return c.json({ error: { code: 'invalid_json' } }, 422);
+    }
+  });
+
+  // ------------------------------------------------------------ pages
+
+  const page = (c: Context<Env>, name: 'index' | 'tank' | 'account') => {
+    const html = deps.pages.html(name);
+    return html ? c.html(html) : c.text('Not built yet: run npm run build:site.', 503);
+  };
+  app.get('/', (c) => page(c, 'index'));
+  app.get('/tank', (c) => (sessionUser(c) ? page(c, 'tank') : c.redirect('/?signin=1')));
+  app.get('/account', (c) => (sessionUser(c) ? page(c, 'account') : c.redirect('/?signin=1')));
+
+  return app;
+};

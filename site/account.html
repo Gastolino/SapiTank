@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#15101e" />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="./site.css" />
+    <title>SapiTank: your account</title>
+  </head>
+  <body>
+    <header>
+      <a class="mark" href="/">SapiTank</a>
+      <nav><a href="/tank">Your tank</a><a href="#" id="signout">Sign out</a></nav>
+    </header>
+    <main>
+      <h1>Your account</h1>
+      <p class="dim" id="who"></p>
+      <div class="note" id="notice"></div>
+
+      <h2>Your fish's mind</h2>
+      <section class="card">
+        <p id="mind-status"></p>
+        <div class="row">
+          <button id="subscribe" hidden>Subscribe</button>
+          <button id="manage" class="quiet" hidden>Manage the subscription</button>
+        </div>
+        <p class="dim" id="billing-off" hidden>Subscriptions are not open yet. Your own Claude key works in the meantime.</p>
+      </section>
+      <section class="card">
+        <form id="key-form">
+          <label for="key">Use your own Claude key instead. The server keeps it sealed and uses it only for your fish's questions; your account with Anthropic pays for them.</label>
+          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." />
+          <div class="row"><button type="submit">Save the key</button><button type="button" id="key-remove" class="quiet" hidden>Remove the key</button></div>
+        </form>
+      </section>
+
+      <h2>What your fish may know</h2>
+      <p>Each service you link colours the fish's world. The fish never shows what it learned as figures, and you can unlink a service at any time.</p>
+      <ul class="links" id="links"></ul>
+
+      <h2>Start over</h2>
+      <p>Starting over empties the tank: the fish, its history and everything you bought are gone, and a new egg rests on the gravel. Your account, subscription and links stay.</p>
+      <button class="danger" id="reset">Empty the tank</button>
+
+      <h2>Delete the account</h2>
+      <p>Deleting the account deletes your tank, your fish's mind, your links and your sealed key from the server, and cancels your subscription.</p>
+      <button class="danger" id="delete">Delete my account</button>
+    </main>
+    <footer>SapiTank.</footer>
+    <script type="module" src="../src/site/account.ts"></script>
+  </body>
+</html>

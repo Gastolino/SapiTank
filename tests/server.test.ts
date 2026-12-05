@@ -1,0 +1,299 @@
+import { createHmac } from 'node:crypto';
+import { createApp } from '../server/app';
+import type { Config } from '../server/app';
+import { openDb } from '../server/db';
+import type { Db } from '../server/db';
+
+/** A server made from fakes: an in-memory database, a mailer that keeps what it sends, and a fetch that answers by URL. */
+const harness = (over: Partial<Config> = {}) => {
+  const db: Db = openDb(':memory:');
+  const mail: { to: string; text: string }[] = [];
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const replies: Record<string, (init?: RequestInit) => Response> = {};
+  let clock = Date.UTC(2026, 11, 5, 12);
+  const config: Config = { baseUrl: 'https://tank.test', secret: 'test-secret', testers: ['tester@example.com'], ...over };
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    const key = Object.keys(replies).find((k) => url.startsWith(k));
+    return key ? replies[key](init) : new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const app = createApp({
+    db,
+    config,
+    mailer: { send: async (to, _s, text) => void mail.push({ to, text }) },
+    fetch: fakeFetch,
+    pages: { html: (name) => `<html>${name}</html>` },
+    now: () => clock,
+  });
+  let cookie = '';
+  const req = async (path: string, init: { method?: string; body?: unknown; raw?: string; headers?: Record<string, string> } = {}) => {
+    const headers: Record<string, string> = { ...(init.headers ?? {}) };
+    if (cookie) headers.cookie = cookie;
+    if (init.body !== undefined) headers['content-type'] = 'application/json';
+    return app.request(path, { method: init.method ?? 'GET', headers, body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)) });
+  };
+  const signIn = async (email = 'owner@example.com') => {
+    await req('/api/auth/request', { method: 'POST', body: { email } });
+    const link = mail[mail.length - 1].text.match(/https:\/\/tank\.test(\/auth\/verify\?token=\S+)/)![1];
+    const res = await req(link);
+    cookie = (res.headers.get('set-cookie') ?? '').split(';')[0];
+    return res;
+  };
+  return {
+    db,
+    mail,
+    calls,
+    replies,
+    req,
+    signIn,
+    advance: (ms: number) => void (clock += ms),
+    now: () => clock,
+    signOut: () => void (cookie = ''),
+  };
+};
+
+const tankFile = (n = 1) => JSON.stringify({ savedAtReal: n, state: { version: 1, n } });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('signing in by emailed link', () => {
+  it('sends a link that works once and opens a session', async () => {
+    const h = harness();
+    const first = await h.signIn();
+    expect(first.status).toBe(302);
+    expect(first.headers.get('location')).toBe('/tank');
+    expect(first.headers.get('set-cookie')).toMatch(/HttpOnly/i);
+    expect(first.headers.get('set-cookie')).toMatch(/Secure/i);
+    const me = await (await h.req('/api/me')).json();
+    expect(me.email).toBe('owner@example.com');
+    expect(me.mind).toBeNull();
+    const link = h.mail[0].text.match(/https:\/\/tank\.test(\/auth\/verify\?token=\S+)/)![1];
+    const again = await h.req(link);
+    expect(again.headers.get('location')).toBe('/?link=expired');
+  });
+
+  it('refuses an expired link and keeps no usable token in the database', async () => {
+    const h = harness();
+    await h.req('/api/auth/request', { method: 'POST', body: { email: 'owner@example.com' } });
+    const token = decodeURIComponent(h.mail[0].text.match(/token=(\S+)/)![1]);
+    const stored = h.db.prepare('SELECT token_hash FROM login_tokens').all() as { token_hash: string }[];
+    expect(stored.some((r) => r.token_hash.includes(token))).toBe(false);
+    h.advance(16 * 60_000);
+    const res = await h.req(`/auth/verify?token=${encodeURIComponent(token)}`);
+    expect(res.headers.get('location')).toBe('/?link=expired');
+  });
+
+  it('sends at most five links an hour to one address and answers the same either way', async () => {
+    const h = harness();
+    for (let i = 0; i < 7; i++) expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'a@example.com' } })).status).toBe(200);
+    expect(h.mail.length).toBe(5);
+    expect((await h.req('/api/auth/request', { method: 'POST', body: { email: 'not an email' } })).status).toBe(400);
+  });
+
+  it('marks testers from the configuration, and signing out ends the session', async () => {
+    const h = harness();
+    await h.signIn('Tester@Example.com');
+    expect((await (await h.req('/api/me')).json()).tester).toBe(true);
+    await h.req('/api/auth/logout', { method: 'POST' });
+    expect((await h.req('/api/me')).status).toBe(401);
+  });
+
+  it('serves the tank and account pages only to a signed-in owner', async () => {
+    const h = harness();
+    expect((await h.req('/')).status).toBe(200);
+    expect((await h.req('/tank')).headers.get('location')).toBe('/?signin=1');
+    await h.signIn();
+    expect(await (await h.req('/tank')).text()).toBe('<html>tank</html>');
+    expect(await (await h.req('/account')).text()).toBe('<html>account</html>');
+  });
+});
+
+describe('the tank on the server', () => {
+  it('stores a save, counts versions, and refuses one made from an older copy', async () => {
+    const h = harness();
+    await h.signIn();
+    expect(await (await h.req('/api/tank')).json()).toMatchObject({ file: null, version: 0 });
+    expect(await (await h.req('/api/tank', { method: 'PUT', body: { file: tankFile(1), version: 0 } })).json()).toEqual({ version: 1 });
+    const stale = await h.req('/api/tank', { method: 'PUT', body: { file: tankFile(2), version: 0 } });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: 'stale', version: 1 });
+    expect((await h.req('/api/tank', { method: 'PUT', body: { file: tankFile(3), version: 1 } })).status).toBe(200);
+    expect(await (await h.req('/api/tank')).json()).toMatchObject({ file: tankFile(3), version: 2 });
+  });
+
+  it('refuses what is not a save, and a save past the size limit', async () => {
+    const h = harness();
+    await h.signIn();
+    expect((await h.req('/api/tank', { method: 'PUT', body: { file: '{"state":{"version":2}}', version: 0 } })).status).toBe(400);
+    expect((await h.req('/api/tank', { method: 'PUT', body: { file: 'x'.repeat(2_000_001), version: 0 } })).status).toBe(413);
+  });
+
+  it('keeps each owner to their own tank, and starting over empties it', async () => {
+    const h = harness();
+    await h.signIn('a@example.com');
+    await h.req('/api/tank', { method: 'PUT', body: { file: tankFile(1), version: 0 } });
+    await h.signIn('b@example.com');
+    expect((await (await h.req('/api/tank')).json()).file).toBeNull();
+    await h.signIn('a@example.com');
+    await h.req('/api/tank', { method: 'DELETE' });
+    expect(await (await h.req('/api/tank')).json()).toMatchObject({ file: null, version: 0 });
+    h.signOut();
+    expect((await h.req('/api/tank')).status).toBe(401);
+  });
+});
+
+describe('paying for the mind', () => {
+  const stripe = { secretKey: 'sk_test_x', priceId: 'price_1', webhookSecret: 'whsec_x' };
+  const signed = (secret: string, body: string, t: number) => `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
+
+  it('opens a checkout at Stripe for the signed-in owner', async () => {
+    const h = harness({ stripe });
+    h.replies['https://api.stripe.com/v1/checkout/sessions'] = () => json({ url: 'https://checkout.stripe.test/s' });
+    await h.signIn();
+    const r = await (await h.req('/api/billing/checkout', { method: 'POST' })).json();
+    expect(r.url).toBe('https://checkout.stripe.test/s');
+    const form = new URLSearchParams(String(h.calls[0].init!.body));
+    expect(form.get('mode')).toBe('subscription');
+    expect(form.get('line_items[0][price]')).toBe('price_1');
+    expect(form.get('customer_email')).toBe('owner@example.com');
+  });
+
+  it('says billing is unavailable when Stripe is not configured', async () => {
+    const h = harness();
+    await h.signIn();
+    expect((await h.req('/api/billing/checkout', { method: 'POST' })).status).toBe(503);
+  });
+
+  it('believes only signed webhooks, and a live subscription gives the fish a mind', async () => {
+    const h = harness({ stripe });
+    await h.signIn();
+    const id = (h.db.prepare('SELECT id FROM users').get() as { id: string }).id;
+    const t = Math.floor(h.now() / 1000);
+    const done = JSON.stringify({ type: 'checkout.session.completed', data: { object: { client_reference_id: id, customer: 'cus_1' } } });
+    expect((await h.req('/api/billing/webhook', { method: 'POST', raw: done, headers: { 'stripe-signature': signed('wrong', done, t) } })).status).toBe(400);
+    expect((await h.req('/api/billing/webhook', { method: 'POST', raw: done, headers: { 'stripe-signature': signed('whsec_x', done, t - 600) } })).status).toBe(400);
+    expect((await h.req('/api/billing/webhook', { method: 'POST', raw: done, headers: { 'stripe-signature': signed('whsec_x', done, t) } })).status).toBe(200);
+    const sub = JSON.stringify({ type: 'customer.subscription.updated', data: { object: { customer: 'cus_1', status: 'active', current_period_end: t + 30 * 86400 } } });
+    await h.req('/api/billing/webhook', { method: 'POST', raw: sub, headers: { 'stripe-signature': signed('whsec_x', sub, t) } });
+    expect((await (await h.req('/api/me')).json()).mind).toBe('subscription');
+    const gone = JSON.stringify({ type: 'customer.subscription.deleted', data: { object: { customer: 'cus_1', status: 'canceled' } } });
+    await h.req('/api/billing/webhook', { method: 'POST', raw: gone, headers: { 'stripe-signature': signed('whsec_x', gone, t) } });
+    expect((await (await h.req('/api/me')).json()).mind).toBeNull();
+  });
+
+  it('seals the owner’s own key, which then answers for the fish', async () => {
+    const h = harness();
+    await h.signIn();
+    expect((await h.req('/api/key', { method: 'PUT', body: { key: 'not-a-key' } })).status).toBe(400);
+    const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz';
+    expect((await h.req('/api/key', { method: 'PUT', body: { key } })).status).toBe(200);
+    const row = h.db.prepare('SELECT api_key_sealed FROM users').get() as { api_key_sealed: string };
+    expect(row.api_key_sealed).not.toContain('abcdefghij');
+    expect((await (await h.req('/api/me')).json()).mind).toBe('own_key');
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '```json\n{"accept":true}\n```' }] });
+    const r = await (await h.req('/api/mind/sample', { method: 'POST', body: { input: 'A question.' } })).json();
+    expect(r).toEqual({ result: { accept: true } });
+    expect((h.calls[0].init!.headers as Record<string, string>)['x-api-key']).toBe(key);
+  });
+
+  it('deleting the account cancels billing at Stripe and removes every row', async () => {
+    const h = harness({ stripe });
+    h.replies['https://api.stripe.com/v1/customers/cus_9'] = () => json({ deleted: true });
+    await h.signIn();
+    h.db.prepare("UPDATE users SET stripe_customer = 'cus_9'").run();
+    await h.req('/api/tank', { method: 'PUT', body: { file: tankFile(1), version: 0 } });
+    expect((await h.req('/api/me', { method: 'DELETE' })).status).toBe(200);
+    expect(h.calls.some((c) => c.url.endsWith('/customers/cus_9') && c.init?.method === 'DELETE')).toBe(true);
+    for (const table of ['users', 'sessions', 'tanks']) expect((h.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
+  });
+});
+
+describe('the mind asks Claude through the server', () => {
+  const anthropic = { apiKey: 'sk-ant-server', model: 'claude-haiku-5-5', dailyCalls: 2 };
+  const subscribe = (h: ReturnType<typeof harness>) =>
+    h.db.prepare("UPDATE users SET sub_status = 'active', sub_until = ?").run(h.now() + 86_400_000);
+
+  it('says not_granted to an owner with neither a subscription nor a key', async () => {
+    const h = harness({ anthropic });
+    await h.signIn();
+    const res = await h.req('/api/mind/sample', { method: 'POST', body: { input: 'A question.' } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: { code: 'not_granted' } });
+  });
+
+  it('answers a subscriber up to the daily cap, then rests them until the limit resets', async () => {
+    const h = harness({ anthropic });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":1}' }] });
+    await h.signIn();
+    subscribe(h);
+    for (let i = 0; i < 2; i++) expect((await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(200);
+    const third = await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } });
+    expect(third.status).toBe(429);
+    expect(await third.json()).toEqual({ error: { code: 'rate_limited', reason: 'usage_limit' } });
+    expect((h.calls[0].init!.headers as Record<string, string>)['x-api-key']).toBe('sk-ant-server');
+    h.advance(86_400_000);
+    subscribe(h);
+    expect((await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(200);
+  });
+
+  it('passes on a refusal, an empty answer and an answer that is not JSON in the codes the game knows', async () => {
+    const h = harness({ anthropic: { ...anthropic, dailyCalls: 10 } });
+    await h.signIn();
+    subscribe(h);
+    const answer = (msg: unknown) => {
+      h.replies['https://api.anthropic.com/v1/messages'] = () => json(msg);
+    };
+    const code = async () => ((await (await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).json()) as { error: { code: string } }).error.code;
+    answer({ stop_reason: 'refusal', content: [] });
+    expect(await code()).toBe('refused');
+    answer({ stop_reason: 'end_turn', content: [] });
+    expect(await code()).toBe('empty_completion');
+    answer({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'yes, gladly' }] });
+    expect(await code()).toBe('invalid_json');
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({}, 429);
+    expect(await code()).toBe('rate_limited');
+  });
+});
+
+describe('linked services', () => {
+  it('lists the services, with presence always on and the iPhone ones not available on the web', async () => {
+    const h = harness();
+    await h.signIn();
+    const { services } = await (await h.req('/api/links')).json();
+    const by = Object.fromEntries(services.map((s: { id: string }) => [s.id, s]));
+    expect(by.presence.enabled).toBe(true);
+    expect(by.steps.available).toBe(false);
+    expect(by.spotify.available).toBe(false);
+    expect(by.weather.available).toBe(true);
+  });
+
+  it('keeps only a rounded, sealed place for the weather and asks Open-Meteo with it', async () => {
+    const h = harness();
+    h.replies['https://api.open-meteo.com/'] = () => json({ current: { temperature_2m: 11.5, cloud_cover: 80, precipitation: 0.2, is_day: 1 } });
+    await h.signIn();
+    expect((await h.req('/api/links/weather', { method: 'PUT', body: { enabled: true, lat: 51.50735, lon: -0.12776 } })).status).toBe(200);
+    const row = h.db.prepare("SELECT data_sealed FROM links WHERE service = 'weather'").get() as { data_sealed: string };
+    expect(row.data_sealed).not.toContain('51.5');
+    const { weather } = await (await h.req('/api/weather')).json();
+    expect(weather).toEqual({ temperature: 11.5, cloud: 80, rain: 0.2, day: true });
+    expect(h.calls[0].url).toContain('latitude=51.5&longitude=-0.1&');
+    await h.req('/api/links/weather', { method: 'DELETE' });
+    expect((await (await h.req('/api/weather')).json()).weather).toBeNull();
+  });
+
+  it('links Spotify only with a state the server signed for this owner', async () => {
+    const h = harness({ spotify: { clientId: 'cid', clientSecret: 'csecret' } });
+    h.replies['https://accounts.spotify.com/api/token'] = () => json({ refresh_token: 'rt-1', access_token: 'at' });
+    await h.signIn();
+    const start = await h.req('/api/links/spotify/start');
+    const auth = new URL(start.headers.get('location')!);
+    expect(auth.host).toBe('accounts.spotify.com');
+    const state = auth.searchParams.get('state')!;
+    expect((await h.req(`/api/links/spotify/callback?state=${encodeURIComponent(state + 'x')}&code=c`)).headers.get('location')).toBe('/account?link=failed');
+    expect((await h.req(`/api/links/spotify/callback?state=${encodeURIComponent(state)}&code=c`)).headers.get('location')).toBe('/account?link=spotify');
+    const { services } = await (await h.req('/api/links')).json();
+    expect(services.find((s: { id: string }) => s.id === 'spotify').enabled).toBe(true);
+    h.advance(11 * 60_000);
+    expect((await h.req(`/api/links/spotify/callback?state=${encodeURIComponent(state)}&code=c`)).headers.get('location')).toBe('/account?link=failed');
+  });
+});

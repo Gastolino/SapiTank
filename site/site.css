@@ -1,0 +1,43 @@
+/* The site in the tank's own colours: pale ink on deep water, one typeface, square edges. */
+:root {
+  --paper: #15101e;
+  --ink: #dbe9cf;
+  --dim: #8f9a86;
+  font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace;
+  color: var(--ink);
+  background: var(--paper);
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+a { color: var(--ink); }
+header, main, footer { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 20px; }
+header { display: flex; align-items: center; justify-content: space-between; padding-top: 22px; padding-bottom: 22px; }
+header nav { display: flex; gap: 18px; }
+.mark { font-weight: bold; letter-spacing: 4px; text-decoration: none; text-transform: uppercase; }
+main { flex: 1; }
+footer { color: var(--dim); font-size: 13px; padding-top: 40px; padding-bottom: 30px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 26px 0 14px; }
+h2 { font-size: 14px; letter-spacing: 2px; text-transform: uppercase; margin: 38px 0 10px; }
+p { margin: 0 0 12px; }
+.lead { font-size: 17px; }
+.dim { color: var(--dim); }
+.card { border: 3px solid var(--ink); padding: 18px; margin: 18px 0; }
+form { display: flex; flex-direction: column; gap: 12px; }
+label.check { display: flex; gap: 10px; align-items: flex-start; }
+input[type='email'], input[type='password'], input[type='text'] {
+  font: inherit; color: var(--ink); background: var(--paper);
+  border: 2px solid var(--ink); padding: 8px 10px; outline: none; width: 100%;
+}
+button, .button {
+  font: inherit; text-transform: uppercase; letter-spacing: 1px; text-decoration: none; text-align: center;
+  color: var(--paper); background: var(--ink); border: 0; padding: 9px 14px; cursor: pointer; display: inline-block;
+}
+button.quiet { color: var(--ink); background: transparent; border: 2px solid var(--ink); padding: 7px 12px; }
+button.danger { color: var(--ink); background: transparent; border: 2px solid #d98e8e; }
+button:disabled { opacity: 0.45; cursor: default; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.note { border-left: 3px solid var(--ink); padding: 4px 12px; margin: 14px 0; }
+.note:empty { display: none; }
+ul.links { list-style: none; padding: 0; margin: 0; }
+ul.links li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #3a3346; }
+[hidden] { display: none !important; }

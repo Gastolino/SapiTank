@@ -1,0 +1,91 @@
+/**
+ * Starts the SapiTank server: reads its settings from the environment, opens
+ * the database, and serves the API and the built site (npm run build:site).
+ *
+ * Settings, all from the environment:
+ *   PORT              port to listen on (8787)
+ *   BASE_URL          where the site is reached, e.g. https://sapitank.app (http://localhost:8787)
+ *   SERVER_SECRET     long random string; seals owners' secrets and signs states (required in production)
+ *   DATABASE_PATH     the SQLite file (data/sapitank.db)
+ *   SITE_DIR          the built site (dist/site)
+ *   TESTERS           comma-separated emails that see the developer tools
+ *   RESEND_API_KEY, MAIL_FROM          send sign-in links by email; without them, links are printed here
+ *   STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET   the subscription
+ *   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET                    linking Spotify
+ *   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, MIND_DAILY_CALLS        the mind for subscribers
+ */
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { createApp } from './app';
+import type { Config, Mailer } from './app';
+import { openDb } from './db';
+
+const env = process.env;
+const port = Number(env.PORT ?? 8787);
+const baseUrl = (env.BASE_URL ?? `http://localhost:${port}`).replace(/\/$/, '');
+const production = baseUrl.startsWith('https://');
+if (production && !env.SERVER_SECRET) throw new Error('SERVER_SECRET must be set in production.');
+
+const config: Config = {
+  baseUrl,
+  secret: env.SERVER_SECRET ?? 'development-secret-not-for-production',
+  testers: (env.TESTERS ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
+  ...(env.STRIPE_SECRET_KEY && env.STRIPE_PRICE_ID && env.STRIPE_WEBHOOK_SECRET
+    ? { stripe: { secretKey: env.STRIPE_SECRET_KEY, priceId: env.STRIPE_PRICE_ID, webhookSecret: env.STRIPE_WEBHOOK_SECRET } }
+    : {}),
+  ...(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET ? { spotify: { clientId: env.SPOTIFY_CLIENT_ID, clientSecret: env.SPOTIFY_CLIENT_SECRET } } : {}),
+  ...(env.ANTHROPIC_API_KEY
+    ? { anthropic: { apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL ?? 'claude-haiku-5-5', dailyCalls: Number(env.MIND_DAILY_CALLS ?? 40) } }
+    : {}),
+};
+
+const mailer: Mailer = env.RESEND_API_KEY
+  ? {
+      send: async (to, subject, text) => {
+        const res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ from: env.MAIL_FROM ?? 'SapiTank <tank@sapitank.app>', to, subject, text }),
+        });
+        if (!res.ok) console.error(`mail to ${to} failed: ${res.status}`);
+      },
+    }
+  : {
+      send: async (to, _subject, text) => {
+        console.log(`\n[mail to ${to}]\n${text}\n`);
+      },
+    };
+
+const dbPath = env.DATABASE_PATH ?? 'data/sapitank.db';
+mkdirSync(dirname(dbPath), { recursive: true });
+const siteDir = env.SITE_DIR ?? 'dist/site';
+
+const app = createApp({
+  db: openDb(dbPath),
+  config,
+  mailer,
+  fetch,
+  pages: {
+    html: (name) => {
+      try {
+        return readFileSync(join(siteDir, `${name}.html`), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+  },
+});
+app.use('/assets/*', serveStatic({ root: siteDir }));
+app.use('/favicon.svg', serveStatic({ root: siteDir }));
+
+serve({ fetch: app.fetch, port }, () => {
+  console.log(`SapiTank at ${baseUrl}`);
+  if (!config.stripe) console.log('  billing: off (set STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET)');
+  if (!config.anthropic) console.log('  mind for subscribers: off (set ANTHROPIC_API_KEY)');
+  if (!env.RESEND_API_KEY) console.log('  email: printed here (set RESEND_API_KEY to send)');
+});

@@ -12,6 +12,7 @@
   },
   "include": [
     "vite.config.ts",
+    "vite.site.config.ts",
     "scripts/*.ts"
   ]
 }

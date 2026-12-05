@@ -77,7 +77,7 @@ export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'be
 export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'forecast', 'events', 'flags'];
 
 export interface SessionInfo {
-  storage: 'local' | 'memory';
+  storage: 'server' | 'local' | 'memory';
   /** Real seconds the tester watched the tank with no panel or sheet open. */
   watching: { total: number; longest: number; current: number; lastBreak: string | null };
   /** Screen, raster and input, for layout feedback. */
@@ -1165,7 +1165,7 @@ export const buildReport = (input: ReportInput): DevReport => {
   const built = Date.parse(BUILD.time);
   const header = [
     `SAPITANK DEVELOPER REPORT${session?.reportNo ? ` R${session.reportNo}` : ''}`,
-    `BUILD ${input.build}${Number.isFinite(built) ? ` OF ${realStamp(built)}` : ''} | WRITTEN ${realStamp(input.realNow)} | TIME SPEED X${input.speed} | STORAGE ${session?.storage === 'memory' ? 'MEMORY ONLY' : 'LOCAL'}`,
+    `BUILD ${input.build}${Number.isFinite(built) ? ` OF ${realStamp(built)}` : ''} | WRITTEN ${realStamp(input.realNow)} | TIME SPEED X${input.speed} | STORAGE ${session?.storage === 'memory' ? 'MEMORY ONLY' : session?.storage === 'server' ? 'SERVER' : 'LOCAL'}`,
     `${Math.round(input.fps)} FPS${session?.frames ? ` | ${f(session.frames.slowPerMin, 0)} SLOW FRAMES A MINUTE, WORST ${f(session.frames.worstMs, 0)} MS` : ''}${session?.speeds?.length ? ` | SPEEDS ${session.speeds.map((x) => `X${x.speed} ${pct(x.share)}`).join(', ')}` : ''}`,
     ...(session?.device ? [`DEVICE ${session.device}`] : []),
     `TANK ${tankTier(s).name} ${tankTier(s).volume}L | SEED ${s.seed} | TANK CLOCK ${clockAt(s, s.simTime)} | GENERATION ${s.generation}`,

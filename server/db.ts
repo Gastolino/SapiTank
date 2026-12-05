@@ -1,0 +1,77 @@
+/**
+ * The server's store: one SQLite file, through Node's built-in driver, so the
+ * server needs no native modules. Everything an owner has lives here: their
+ * account, their sessions, their tank, their subscription, the services they
+ * linked and, later, the fish's private mind. The mind's tables are never sent
+ * to a browser.
+ */
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  tester INTEGER NOT NULL DEFAULT 0,
+  stripe_customer TEXT UNIQUE,
+  sub_status TEXT,
+  sub_until INTEGER,
+  api_key_sealed TEXT
+);
+CREATE TABLE IF NOT EXISTS login_tokens (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS login_tokens_email ON login_tokens (email, created_at);
+CREATE TABLE IF NOT EXISTS sessions (
+  id_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tanks (
+  user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  file TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS links (
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  data_sealed TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, service)
+);
+CREATE TABLE IF NOT EXISTS mind_calls (
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  calls INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
+`;
+
+export type Db = DatabaseSync;
+
+export const openDb = (path: string): Db => {
+  const db = new DatabaseSync(path);
+  db.exec(SCHEMA);
+  return db;
+};
+
+export interface UserRow {
+  id: string;
+  email: string;
+  created_at: number;
+  tester: number;
+  stripe_customer: string | null;
+  sub_status: string | null;
+  sub_until: number | null;
+  api_key_sealed: string | null;
+}

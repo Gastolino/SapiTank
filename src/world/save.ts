@@ -3,7 +3,9 @@ import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import type { WorldEvent, WorldState } from './types';
 
-const KEY = 'sapitank.world.v1';
+/** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. */
+export const SAVE_KEY = 'sapitank.world.v1';
+const KEY = SAVE_KEY;
 /** The longest absence the catch-up simulates; anything longer counts as this much. */
 const MAX_CATCH_UP_S = 30 * 86400;
 

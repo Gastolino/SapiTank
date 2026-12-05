@@ -8,7 +8,9 @@ import { Raster } from './render/raster';
 import { blitToImageData, cssColor, paletteFor } from './render/palette';
 import type { Palette } from './render/palette';
 import { hungerOf, tankTier } from './world/biology';
-import { loadOrCreate, save, wipe } from './world/save';
+import { SAVE_KEY, loadOrCreate, save, wipe } from './world/save';
+import { ServerStorage } from './site/serverStorage';
+import type { ServerBoot } from './site/serverStorage';
 import type { WorldState } from './world/types';
 import {
   advance,
@@ -73,8 +75,12 @@ import type { MiniGame } from './games/types';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
-/** Local storage, or an in-memory stand-in where the browser refuses it (private modes, sandboxed frames). */
-let storageMode = 'local' as 'local' | 'memory';
+/** On the site, what the server handed the page: the owner's tank and whether they are a tester. */
+const server = (window as unknown as { __SAPITANK_SERVER__?: ServerBoot }).__SAPITANK_SERVER__ ?? null;
+/** The developer tools show in the standalone tank and, on the site, only to testers. */
+const devTools = !server || server.tester;
+/** The tank on the server, local storage, or an in-memory stand-in where the browser refuses it (private modes, sandboxed frames). */
+let storageMode = (server ? 'server' : 'local') as 'server' | 'local' | 'memory';
 /** Whether a write to storage failed in this page, and whether the owner has been told. */
 const saveTrouble = { failed: false, told: false };
 /**
@@ -118,7 +124,32 @@ const openStorage = (): Storage => {
     };
   }
 };
-const storage = openStorage();
+/** What the server said about saving, told once each. */
+const serverSaid = new Set<string>();
+function serverTrouble(why: 'stale' | 'signed_out' | 'unreachable' | 'too_large'): void {
+  if (serverSaid.has(why)) return;
+  serverSaid.add(why);
+  if (why === 'stale') {
+    hud.toast('THIS TANK WAS SAVED FROM ANOTHER WINDOW. LOADING THE NEWER ONE.', 4);
+    setTimeout(() => location.reload(), 2500);
+  } else if (why === 'signed_out') location.href = '/?signin=1';
+  else if (why === 'unreachable') hud.toast('THE TANK CANNOT REACH THE SERVER. IT KEEPS TRYING; KEEP THIS PAGE OPEN.', 8);
+  else hud.toast('THE TANK HAS GROWN TOO LARGE TO SAVE. EXPORT THE REPORT AND TELL US.', 10);
+}
+const storage: Storage = server
+  ? new ServerStorage({
+      boot: server,
+      worldKey: SAVE_KEY,
+      local: openStorage(),
+      fetch: (...a) => fetch(...a),
+      now: () => Date.now(),
+      hidden: () => document.visibilityState === 'hidden',
+      onStale: () => serverTrouble('stale'),
+      onSignedOut: () => serverTrouble('signed_out'),
+      onTrouble: (why) => serverTrouble(why),
+    })
+  : openStorage();
+if (server && storageMode === 'memory') storageMode = 'server';
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -140,7 +171,7 @@ let tankScale = 1;
 let uiScale = 3;
 let safeTop = 0;
 let safeBottom = 0;
-let speed = Number(storage.getItem(SPEED_KEY) || '1') || 1;
+let speed = devTools ? Number(storage.getItem(SPEED_KEY) || '1') || 1 : 1;
 let game: MiniGame | null = null;
 let lastSeq = world.eventSeq;
 let fps = 60;
@@ -171,7 +202,7 @@ const mindParam = new URLSearchParams(location.search).get('mind');
  */
 const mind = new MindLink(
   mindParam === 'none' ? undefined : (window as unknown as { claude?: ClaudeRuntime }).claude,
-  mindParam !== 'none' && (import.meta.env.DEV || mindParam === 'stub') ? stubSample : null,
+  !server && mindParam !== 'none' && (import.meta.env.DEV || mindParam === 'stub') ? stubSample : null,
 );
 /** A rest after Claude said it had been asked too much, kept across reloads so a reload asks nothing meanwhile. */
 const REST_KEY = 'sapitank.mind.rest';
@@ -519,7 +550,7 @@ if (storageMode === 'memory') hud.toast('THIS PAGE CANNOT SAVE: THE TANK RESTART
 if (loaded.unreadable) hud.toast('THE SAVED TANK COULD NOT BE READ, SO A NEW ONE BEGAN. THE OLD SAVE IS KEPT ASIDE.', 10);
 if (loaded.fresh) {
   hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
-  hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
+  if (devTools) hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
 } else if (loaded.awaySeconds > 600) {
   hud.away = { seconds: loaded.awaySeconds, events: [...loaded.awayEvents.map((e) => e.text), ...noticeLines(world)] };
   hud.panel = 'away';
@@ -791,6 +822,10 @@ function handleCommand(c: HudCommand): void {
     case 'dev':
       devAction(c.action);
       return;
+    case 'account':
+      save(storage, world);
+      location.href = '/account';
+      return;
   }
 }
 
@@ -872,7 +907,7 @@ function devAction(action: string): void {
 
 // Keyboard shortcuts for testers on a computer: F flags, R opens the report, E exports, arrows change section.
 window.addEventListener('keydown', (e) => {
-  if (sheet.isOpen || namePromptOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!devTools || sheet.isOpen || namePromptOpen || e.metaKey || e.ctrlKey || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === 'f') flagMoment();
   else if (key === 'r') hud.panel === 'report' ? (hud.panel = 'none') : hud.openReport();
@@ -1036,6 +1071,8 @@ const frame = (now: number): void => {
       report: makeReport,
       flagCount: flags.list.length,
       quickFlag,
+      dev: devTools,
+      account: !!server,
       mind: {
         label: mind.label,
         // Asking shows only where Claude can answer: hidden while the page waits to know, and for good where it cannot.
