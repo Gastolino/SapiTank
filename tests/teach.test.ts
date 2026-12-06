@@ -122,7 +122,7 @@ describe('a game is made of parts', () => {
   });
 
   it('names a described game from the owner’s own words', () => {
-    expect(nameFromWords("Let's play a game where we pass the ball", 'ball')).toBe('WE PASS THE');
+    expect(nameFromWords("Let's play a game where we pass the ball", 'ball')).toBe('PASS THE BALL');
     expect(nameFromWords('teach Nori to ring the bell', 'bell')).toBe('RING THE BELL');
     expect(nameFromWords('soccer', 'ball')).toBe('SOCCER');
     expect(nameFromWords('🐟', 'hoop')).toBe('HOOP GAME');

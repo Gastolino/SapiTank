@@ -47,8 +47,9 @@ describe('a game described in words', () => {
     expect(res.game!.parts).toEqual({ toy: 'ball', role: 'pass', end: 'time30' });
     expect(res.game!.source).toBe('words');
     expect(res.game!.name).toBe(nameFromWords(words, 'ball'));
-    expect(res.game!.name).toBe('WE PASS THE');
+    expect(res.game!.name).toBe('PASS THE BALL');
     expect(s.taught).toHaveLength(1);
+    expect(texts(s)).toContain('NORI WANTS TO LEARN THE GAME PASS THE BALL.');
     // Nothing the mind wrote reaches the screen or the save.
     expect(texts(s)).not.toContain('SECRET');
     expect(texts(s)).not.toContain('CLAUDE NAMED');

@@ -138,10 +138,13 @@ export const cleanGameName = (raw: unknown): string | null => {
 const LEAD =
   /^(?:(?:please|pls|ok|okay|so|lets|let's|let us|can we|could we|we could|i want to|i'd like to|i would like to|i wanna|how about|what about)\s+)*(?:(?:teach|show)\s+(?:it|him|her|them|my fish|the fish|[a-z]+)\s+(?:to\s+|how\s+to\s+)?)?(?:(?:play|do)\s+)?(?:a\s+game\s+(?:of|called|named|where|in\s+which|that)?\s*|a\s+game\s*)?/;
 
+/** Who does it, in front of what is done: "we pass the ball" is PASS THE BALL. */
+const SUBJECT = /^(?:we|i|you|it|they|he|she)\s+(?:will\s+|can\s+|could\s+|should\s+)?/;
+
 /**
  * A name for a game the owner described, made by code from the owner's own words, never from
- * the mind: the description without the words in front that only ask, cut to NAME_MAX at a space.
- * "Let's play a game where we pass the ball" names WE PASS THE.
+ * the mind: the description without the words in front that only ask, or say who does it, cut to
+ * NAME_MAX at a space. "Let's play a game where we pass the ball" names PASS THE BALL.
  */
 export const nameFromWords = (words: string, toy: ToyKind): string => {
   const plain = words
@@ -150,7 +153,7 @@ export const nameFromWords = (words: string, toy: ToyKind): string => {
     .replace(/[^a-z0-9' ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const rest = plain.replace(LEAD, '').trim();
+  const rest = plain.replace(LEAD, '').replace(SUBJECT, '').trim();
   return cleanGameName(rest) ?? cleanGameName(plain) ?? `${TOY_WORDS[toy].title.split(' ')[0]} GAME`;
 };
 
@@ -482,7 +485,7 @@ export const makeTaughtGame = (s: WorldState, rawParts: unknown, rawName: unknow
   const game: TaughtGame = { id: newId(s), name, parts, skill: 0, lessons: 0, lastPractised: s.simTime, created: s.simTime, source, told: 0 };
   s.taught.push(game);
   logCare(s, 'teach', undefined, `MADE ${name} (${partsKey(parts).toUpperCase()} ${parts.end.toUpperCase()}${source === 'words' ? ', FROM WORDS' : ''})`);
-  emit(s, 'info', `YOU MADE A GAME: ${name}. TEACH IT TO ${fishName(s)} IN SHORT LESSONS.`);
+  emit(s, 'info', source === 'words' ? `${fishName(s)} WANTS TO LEARN THE GAME ${name}.` : `YOU MADE A GAME: ${name}. TEACH IT TO ${fishName(s)} IN SHORT LESSONS.`);
   return { ok: true, game };
 };
 
