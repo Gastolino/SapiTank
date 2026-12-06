@@ -7,6 +7,7 @@
  */
 import type { WishKind } from '../world/types';
 import type { SampleFn } from './link';
+import { isBottlePrompt, stubBottle } from './bottleStub';
 
 interface Entry {
   words: RegExp;
@@ -91,7 +92,8 @@ export const stubSample: SampleFn = {
         reject({ code: 'cancelled', message: 'aborted' });
         return;
       }
-      const timer = setTimeout(() => resolve(stubJudge(String(input))), 700);
+      // A question about the message bottle gets the bottle's stand-in; anything else is a wish.
+      const timer = setTimeout(() => resolve(isBottlePrompt(String(input)) ? stubBottle(String(input)) : stubJudge(String(input))), 700);
       signal?.addEventListener(
         'abort',
         () => {

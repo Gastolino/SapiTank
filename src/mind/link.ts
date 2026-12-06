@@ -101,6 +101,15 @@ export class MindLink {
    * for the world to clean and decide on, or why there is none.
    */
   async ask(a: WishAsk, nowMs: number): Promise<MindReply> {
+    return this.askPrompt(buildWishPrompt(a), nowMs, { gcTime: KEEP_MS });
+  }
+
+  /**
+   * Asks Claude a question already written, through the same gate, rest and single line as a
+   * wish. Without `cache` the answer is not kept, so a question that quotes the owner's words
+   * (the message bottle's) leaves nothing of them behind once it is answered.
+   */
+  async askPrompt(prompt: string, nowMs: number, cache: { gcTime: number } | false = false): Promise<MindReply> {
     const epoch = this.epoch;
     await this.ready;
     if (epoch !== this.epoch) return { kind: 'cancelled' };
@@ -110,7 +119,7 @@ export class MindLink {
     const ctl = new AbortController();
     this.ctl = ctl;
     try {
-      const raw = await this.sample.json(buildWishPrompt(a), { modelTier: 'default', signal: ctl.signal, cache: { gcTime: KEEP_MS } });
+      const raw = await this.sample.json(prompt, { modelTier: 'default', signal: ctl.signal, cache });
       return { kind: 'judged', raw };
     } catch (err) {
       const e = (err ?? {}) as { code?: unknown; reason?: unknown };
