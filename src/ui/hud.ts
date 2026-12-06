@@ -3,6 +3,7 @@
  * immediate-mode: each frame it draws itself and records where its buttons
  * are, and a press is matched against the buttons of the last frame.
  */
+import type { LevelWord } from '../audio/settings';
 import { clamp01 } from '../util/math';
 import { CHAR_H, drawIcon, drawText, drawTextScaled, iconSize, textWidth, wrap } from '../render/font';
 import { INK, PAPER } from '../render/raster';
@@ -113,8 +114,8 @@ export interface HudContext {
   dev: boolean;
   /** Whether the ME button to the owner's account page shows: on the site only. */
   account: boolean;
-  /** Whether sound is on, for the KIT panel's SOUND row; the row shows only where the page gives it. */
-  sound?: boolean;
+  /** The overall sound level, for the KIT panel's SOUND row; the row shows only where the page gives it. */
+  sound?: LevelWord;
   /**
    * Who answers wishes; whether asking shows at all in this view (`live`: only
    * where Claude can answer, so elsewhere the "?" pages hold only what the fish
@@ -986,7 +987,8 @@ export class Hud {
     const w = s.water;
     const tier = tankTier(s);
     const h = hourOfDay(s);
-    const sound: Row[] = c.sound === undefined ? [] : [{ text: 'SOUND', value: c.sound ? 'ON' : 'OFF', onClick: () => this.onCommand({ kind: 'sound' }) }];
+    // One row: OFF, LOW, MEDIUM, HIGH, and a tap moves to the next. The ME page sets each kind of sound on its own.
+    const sound: Row[] = c.sound === undefined ? [] : [{ text: 'SOUND', value: c.sound, onClick: () => this.onCommand({ kind: 'sound' }) }];
     return [
       { text: 'AMMONIA', value: `${fmtNum(w.ammonia)} ${level(w.ammonia, 0.15, 0.25)}`, bar: clamp01(w.ammonia / 1) },
       { text: 'NITRITE', value: `${fmtNum(w.nitrite)} ${level(w.nitrite, 0.3, 0.5)}`, bar: clamp01(w.nitrite / 1.5) },

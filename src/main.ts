@@ -881,7 +881,7 @@ function handleCommand(c: HudCommand): void {
       location.href = '/account';
       return;
     case 'sound':
-      sound.setEnabled(!sound.enabled);
+      sound.cycleLevel();
       return;
   }
 }
@@ -1147,7 +1147,7 @@ const frame = (now: number): void => {
       quickFlag,
       dev: devTools,
       account: !!server,
-      sound: sound.enabled,
+      sound: sound.level,
       mind: {
         label: mind.label,
         // Asking shows only where Claude can answer: hidden while the page waits to know, and for good where it cannot.

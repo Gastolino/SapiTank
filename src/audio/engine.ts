@@ -14,7 +14,9 @@
  *   dry bus ─ gentle shelves ─────────────────────────┼─ compressor ─ limiter ─ out
  *   (raw: unmuffled, only for measuring) ─────────────┘
  */
-import type { Beds, Bus, CueName } from './director';
+import { CUE_GROUP, SOUND_GROUPS } from './director';
+import type { Beds, Bus, CueName, SoundGroup } from './director';
+import type { SoundMix } from './settings';
 import { seeded, synthCue } from './synth';
 import type { SynthKit } from './synth';
 
@@ -134,6 +136,9 @@ const toBuffer = (ctx: BaseAudioContext, chans: Float32Array[]): AudioBuffer => 
 };
 
 /** A continuous source for something in the tank, such as a radio: whatever is connected to `input` sounds at the thing's place in the water. */
+/** The engine's own output level, under the owner's overall level. */
+const OUT_GAIN = 0.85;
+
 export interface Channel {
   input: GainNode;
   place(fx: number, z: number): void;
@@ -153,6 +158,8 @@ export class AudioEngine implements SynthKit {
   readonly crackle: AudioBuffer;
   readonly drift: AudioBuffer;
   private readonly inputs: Record<Bus | 'raw', GainNode>;
+  /** Each group's level, one stage per bus, in front of the bus: the owner's levels from the ME page and KIT. */
+  private readonly groups: Record<SoundGroup, Record<Bus, GainNode>>;
   readonly out: GainNode;
   private beds: { water: GainNode; shimmer: GainNode; pump: GainNode; swoosh: GainNode; swooshBand: BiquadFilterNode; swooshPan: StereoPannerNode | null; swooshFront: GainNode; swooshBack: GainNode } | null = null;
   private bedSources: AudioScheduledSourceNode[] = [];
@@ -190,7 +197,7 @@ export class AudioEngine implements SynthKit {
     limit.attack.value = 0.001;
     limit.release.value = 0.1;
     this.out = ctx.createGain();
-    this.out.gain.value = 0.85;
+    this.out.gain.value = OUT_GAIN;
     comp.connect(limit).connect(this.out).connect(ctx.destination);
 
     // The underwater bus.
@@ -237,6 +244,26 @@ export class AudioEngine implements SynthKit {
     const raw = ctx.createGain();
     raw.connect(comp);
     this.inputs = { front, back, dry, raw };
+    const stage = (to: AudioNode) => {
+      const g = ctx.createGain();
+      g.connect(to);
+      return g;
+    };
+    this.groups = Object.fromEntries(SOUND_GROUPS.map((g) => [g, { front: stage(front), back: stage(back), dry: stage(dry) }])) as Record<
+      SoundGroup,
+      Record<Bus, GainNode>
+    >;
+  }
+
+  /** Where a group's sound enters a bus: through the group's level. 'raw' skips both, only to measure. */
+  private groupIn(group: SoundGroup, bus: Bus | 'raw'): GainNode {
+    return bus === 'raw' ? this.inputs.raw : this.groups[group][bus];
+  }
+
+  /** Sets the owner's levels: the whole tank, and each group; changes ease in over a moment so nothing clicks. */
+  setMix(mix: SoundMix, t = this.ctx.currentTime): void {
+    this.out.gain.setTargetAtTime(OUT_GAIN * mix.master, t, 0.05);
+    for (const g of SOUND_GROUPS) for (const b of ['front', 'back', 'dry'] as const) this.groups[g][b].gain.setTargetAtTime(mix[g], t, 0.05);
   }
 
   /** The input of a bus. 'raw' skips the muffling, and is used only to measure what the muffling does. */
@@ -257,7 +284,8 @@ export class AudioEngine implements SynthKit {
   /** Plays one cue at time `t` on the audio clock, through its bus at its place. */
   play(name: CueName, bus: Bus | 'raw', fx: number, gain: number, params: Record<string, number>, t: number): Voice {
     const ctx = this.ctx;
-    const pan = this.panner(fx, this.inputs[bus]);
+    const into = this.groupIn(CUE_GROUP[name], bus);
+    const pan = this.panner(fx, into);
     const vg = ctx.createGain();
     vg.gain.value = 1;
     vg.connect(pan);
@@ -269,7 +297,7 @@ export class AudioEngine implements SynthKit {
       done.connect(vg);
       done.onended = () => {
         vg.disconnect();
-        if (pan !== this.inputs[bus]) pan.disconnect();
+        if (pan !== into) pan.disconnect();
       };
       done.start(t);
       done.stop(end + 0.1);
@@ -315,7 +343,7 @@ export class AudioEngine implements SynthKit {
     wl.type = 'lowpass';
     wl.frequency.value = 380;
     wl.Q.value = 0.3;
-    wl.connect(water).connect(this.panner(0.5, this.inputs.back));
+    wl.connect(water).connect(this.panner(0.5, this.groups.water.back));
     loop(this.pink, wl, 0);
     const shimmer = ctx.createGain();
     shimmer.gain.value = 0;
@@ -323,13 +351,13 @@ export class AudioEngine implements SynthKit {
     sb.type = 'bandpass';
     sb.frequency.value = 1000;
     sb.Q.value = 0.6;
-    sb.connect(shimmer).connect(this.panner(0.45, this.inputs.front));
+    sb.connect(shimmer).connect(this.panner(0.45, this.groups.water.front));
     loop(this.pink, sb, 1.7);
 
     // The air pump's little motor, outside the tank by the air stone: a low buzz with harmonics that wanders a little, and the rattle of its diaphragm.
     const pump = ctx.createGain();
     pump.gain.value = 0;
-    const pumpOut = this.panner(0.85, this.inputs.dry);
+    const pumpOut = this.panner(0.85, this.groups.water.dry);
     pump.connect(pumpOut);
     const motor = ctx.createGain();
     motor.gain.value = 0.7;
@@ -381,8 +409,8 @@ export class AudioEngine implements SynthKit {
     const sf = ctx.createGain();
     const sbk = ctx.createGain();
     sbk.gain.value = 0;
-    sf.connect(this.inputs.front);
-    sbk.connect(this.inputs.back);
+    sf.connect(this.groups.fish.front);
+    sbk.connect(this.groups.fish.back);
     band.connect(swoosh);
     if (swooshPan) {
       swoosh.connect(swooshPan);
@@ -404,7 +432,7 @@ export class AudioEngine implements SynthKit {
     ease(b.water.gain, 0.035 * beds.water, 0.8);
     ease(b.shimmer.gain, 0.006 * beds.water, 0.8);
     ease(b.pump.gain, 0.009 * beds.pump, 0.5);
-    ease(b.swoosh.gain, 0.5 * beds.swoosh.gain, 0.06);
+    ease(b.swoosh.gain, 0.18 * beds.swoosh.gain, 0.06);
     ease(b.swooshBand.frequency, beds.swoosh.freq, 0.2);
     ease(b.swooshBand.Q, beds.swoosh.q, 0.2);
     if (b.swooshPan) ease(b.swooshPan.pan, Math.max(-1, Math.min(1, (beds.swoosh.fx * 2 - 1) * 0.8)), 0.1);
@@ -419,8 +447,8 @@ export class AudioEngine implements SynthKit {
     const pan = (ctx as BaseAudioContext & { createStereoPanner?: () => StereoPannerNode }).createStereoPanner?.() ?? null;
     const front = ctx.createGain();
     const back = ctx.createGain();
-    front.connect(this.inputs.front);
-    back.connect(this.inputs.back);
+    front.connect(this.groups.things.front);
+    back.connect(this.groups.things.back);
     const mid = pan ?? input;
     if (pan) input.connect(pan);
     mid.connect(front);

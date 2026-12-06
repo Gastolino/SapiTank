@@ -76,6 +76,38 @@ export const CUE_INFO: Record<CueName, { dur: number; priority: number }> = {
   burble: { dur: 1.4, priority: 2 },
 };
 
+/**
+ * The groups the owner can set the level of, each on its own: the fish's own
+ * sounds, the bubbles, the water and the pump, the things in the tank, games,
+ * and knocks on the glass.
+ */
+export type SoundGroup = 'fish' | 'bubbles' | 'water' | 'things' | 'games' | 'glass';
+export const SOUND_GROUPS: readonly SoundGroup[] = ['fish', 'bubbles', 'water', 'things', 'games', 'glass'];
+
+/** Which group each sound belongs to, for its level. */
+export const CUE_GROUP: Record<CueName, SoundGroup> = {
+  bubble: 'bubbles',
+  surface: 'bubbles',
+  burble: 'bubbles',
+  knock: 'glass',
+  thump: 'glass',
+  flake: 'fish',
+  bite: 'fish',
+  whoosh: 'fish',
+  'splash-out': 'fish',
+  'splash-in': 'fish',
+  pour: 'water',
+  gurgle: 'water',
+  pop: 'games',
+  golden: 'games',
+  jingle: 'games',
+  bell: 'things',
+  chime: 'things',
+  'music-box': 'things',
+  clock: 'things',
+  creak: 'things',
+};
+
 /** The most voices that sound at once, beds aside. */
 export const VOICE_CAP = 24;
 
@@ -232,12 +264,14 @@ export interface Beds {
 export const swooshOf = (f: FishObs | null): Beds['swoosh'] => {
   const quiet = { gain: 0, freq: 900, q: 0.9, fx: f?.fx ?? 0.5, back: 0 };
   if (!f || f.still || f.airborne || f.z > 1.05) return quiet;
-  const pace = Math.max(0, f.speed / Math.max(1, f.cruise) - 0.12) / 1.6;
+  // Below about half its cruising speed the fish is silent; at cruising speed it is a faint hush, and the swoosh is full at twice that.
+  const pace = Math.max(0, f.speed / Math.max(1, f.cruise) - 0.6) / 1.4;
   const beat = 0.6 + 0.4 * Math.abs(Math.sin(f.tailPhase)) * Math.min(1, f.tailAmp / 0.5);
   // A bigger fish moves more water: louder, lower and fuller. A fry is tiny.
   const size = Math.min(1, Math.max(0, f.length / 70));
-  const gain = Math.min(1, Math.pow(Math.min(1, pace), 1.2) * beat * (0.25 + 0.75 * size));
-  const freq = Math.max(300, Math.min(2600, 2600 * Math.pow(12 / Math.max(6, f.length), 0.75)));
+  // Cruising is barely heard; the swoosh grows as the fish hurries, so a dash stands out against calm swimming.
+  const gain = Math.min(1, Math.pow(Math.min(1, pace), 2) * beat * (0.25 + 0.75 * size));
+  const freq = Math.max(260, Math.min(1500, 1500 * Math.pow(12 / Math.max(6, f.length), 0.75)));
   return { gain, freq, q: 1.6 - 0.9 * size, fx: f.fx, back: Math.min(1, Math.max(0, f.z)) };
 };
 
@@ -288,10 +322,11 @@ export class Director {
       if (c) out.push(c);
     };
     const t = o.t;
-    // Bubbles from the air stone: about half are voiced, within the rate limit. Smaller bubbles sound higher.
-    for (const b of o.bubbles) if (this.rand() < 0.55) add(this.cue('bubble', t, b.fx, busOf(b.z), 0.45 + 0.2 * this.rand(), { size: b.r / 2 + this.rand() * 0.3 }));
+    // Bubbles from the air stone: about a third are voiced, softly, within the rate limit, so the stream is a fizz
+    // under the water rather than a run of plinks. Smaller bubbles sound higher.
+    for (const b of o.bubbles) if (this.rand() < 0.35) add(this.cue('bubble', t, b.fx, busOf(b.z), 0.16 + 0.08 * this.rand(), { size: b.r / 2 + this.rand() * 0.3 }));
     // A bubble leaving at the surface makes the subtlest release, and only some do.
-    for (const b of o.surfaced) if (b.r > 0 && this.rand() < 0.35) add(this.cue('surface', t, b.fx, busOf(b.z), 0.5, { size: b.r / 2 }));
+    for (const b of o.surfaced) if (b.r > 0 && this.rand() < 0.35) add(this.cue('surface', t, b.fx, busOf(b.z), 0.3, { size: b.r / 2 }));
     for (const k of o.knocks) {
       const g = knockGain(k.fx);
       add(this.cue('knock', t, k.fx, 'dry', g, { height: k.fy }));
@@ -305,9 +340,9 @@ export class Director {
     if (f) {
       const size = Math.min(1, f.length / 70);
       const dashing = f.dashing && !f.still;
-      if (dashing && !this.wasDashing) add(this.cue('whoosh', t, f.fx, busOf(f.z), 0.45 + 0.55 * size, { size }));
+      if (dashing && !this.wasDashing) add(this.cue('whoosh', t, f.fx, busOf(f.z), 0.22 + 0.3 * size, { size }));
       this.wasDashing = dashing;
-      if (f.airborne !== this.wasAirborne) add(this.cue(f.airborne ? 'splash-out' : 'splash-in', t, f.fx, 'front', f.airborne ? 0.6 : 1, { size }));
+      if (f.airborne !== this.wasAirborne) add(this.cue(f.airborne ? 'splash-out' : 'splash-in', t, f.fx, 'front', f.airborne ? 0.4 : 0.65, { size }));
       this.wasAirborne = f.airborne;
     } else {
       this.wasDashing = false;

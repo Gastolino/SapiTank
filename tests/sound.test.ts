@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { Director, RateLimiter, VoicePool, VOICE_CAP, knockGain, swooshOf } from '../src/audio/director';
 import type { FishObs, Observation, ThingObs } from '../src/audio/director';
 import { PRESET_PARAMS, SOUND_PRESETS, keywordSound, presetParams, validSound } from '../src/audio/presets';
-import { SOUND_KEY, readSoundSetting, writeSoundSetting } from '../src/audio/settings';
+import { DEFAULT_MIX, LEVEL_STEPS, SOUND_KEY, SOUND_MIX_KEY, levelWord, parseMix, readMix, readSoundSetting, writeMix, writeSoundSetting } from '../src/audio/settings';
+import { CUE_GROUP, CUE_INFO, SOUND_GROUPS } from '../src/audio/director';
 import { musicBoxTune } from '../src/audio/synth';
 import { Hud } from '../src/ui/hud';
 import { SoundSystem } from '../src/audio/sound';
@@ -270,17 +271,56 @@ describe('the SOUND setting', () => {
     expect(() => writeSoundSetting(broken, false)).not.toThrow();
   });
 
-  it('shows in the KIT panel as one SOUND row that toggles', () => {
+  it('shows in the KIT panel as one SOUND row with the overall level', () => {
     const sent: string[] = [];
     const hud = new Hud((c) => sent.push(c.kind));
     const rows = (hud as unknown as { kitRows: (s: unknown, c: unknown) => { text: string; value?: string; onClick?: () => void }[] }).kitRows;
     const world = { water: { ammonia: 0, nitrite: 0, nitrate: 0, algae: 0, detritus: 0, temperature: 25 }, tankTier: 0, plants: [], simTime: 0, tzOffsetMin: 0 };
-    const on = rows.call(hud, world, { sound: true }).filter((r) => r.text === 'SOUND');
+    const on = rows.call(hud, world, { sound: 'MEDIUM' }).filter((r) => r.text === 'SOUND');
     expect(on).toHaveLength(1);
-    expect(on[0].value).toBe('ON');
+    expect(on[0].value).toBe('MEDIUM');
     on[0].onClick!();
     expect(sent).toEqual(['sound']);
-    expect(rows.call(hud, world, { sound: false }).find((r) => r.text === 'SOUND')!.value).toBe('OFF');
+    expect(rows.call(hud, world, { sound: 'OFF' }).find((r) => r.text === 'SOUND')!.value).toBe('OFF');
     expect(rows.call(hud, world, {}).some((r) => r.text === 'SOUND')).toBe(false);
+  });
+});
+
+describe('the levels', () => {
+  const mem = () => {
+    const m = new Map<string, string>();
+    return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  };
+
+  it('puts every sound in one of the groups the owner can set', () => {
+    for (const name of Object.keys(CUE_INFO)) expect(SOUND_GROUPS).toContain(CUE_GROUP[name as keyof typeof CUE_GROUP]);
+  });
+
+  it('keeps the levels on the device, each within 0 to 1, with the default for anything missing or broken', () => {
+    const s = mem();
+    expect(readMix(s)).toEqual(DEFAULT_MIX);
+    writeMix(s, { ...DEFAULT_MIX, bubbles: 0.25, fish: 0 });
+    expect(JSON.parse(s.m.get(SOUND_MIX_KEY)!)).toMatchObject({ bubbles: 0.25, fish: 0 });
+    expect(readMix(s)).toMatchObject({ bubbles: 0.25, fish: 0, master: DEFAULT_MIX.master });
+    expect(parseMix('{"master": 4, "bubbles": -1, "fish": "loud"}')).toMatchObject({ master: 1, bubbles: 0, fish: 1 });
+    expect(parseMix('not json')).toEqual(DEFAULT_MIX);
+    expect(parseMix('[1,2]')).toEqual(DEFAULT_MIX);
+    expect(readMix(null)).toEqual(DEFAULT_MIX);
+  });
+
+  it('names the overall level with the nearest step, and OFF when sound is off', () => {
+    expect(levelWord(false, 1)).toBe('OFF');
+    expect(levelWord(true, 0)).toBe('OFF');
+    for (const st of LEVEL_STEPS) expect(levelWord(true, st.master)).toBe(st.word);
+    expect(levelWord(true, 0.55)).toBe('MEDIUM');
+    expect(levelWord(true, 0.9)).toBe('HIGH');
+    expect(levelWord(true, DEFAULT_MIX.master)).toBe('MEDIUM');
+  });
+
+  it('keeps a cruising fish far quieter than a hurrying one', () => {
+    const cruising = swooshOf(fish({ speed: 15, cruise: 15 })).gain;
+    const hurrying = swooshOf(fish({ speed: 40, cruise: 15 })).gain;
+    expect(cruising).toBeGreaterThan(0);
+    expect(cruising).toBeLessThan(hurrying / 8);
   });
 });

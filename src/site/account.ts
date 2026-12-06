@@ -1,6 +1,8 @@
 /** The account page ("ME" in the tank): the fish's mind, the owner's Claude key, linked services and safety. */
 import { $, ApiError, api, notice } from './api';
 import { makePasskey, passkeyTrouble, showCodes, usePasskey } from './passkeyClient';
+import { deviceStore, readMix, readSoundSetting, writeMix, writeSoundSetting } from '../audio/settings';
+import type { SoundMix } from '../audio/settings';
 
 interface Me {
   email: string;
@@ -327,6 +329,72 @@ $('signout').addEventListener('click', async () => {
   location.href = '/';
 });
 
+/**
+ * Sound, kept on this device: on or off, the whole tank, and each kind of
+ * sound on its own. The tank reads these when it opens, and a tank open in
+ * another tab follows a change at once.
+ */
+const SOUND_LEVELS: { key: keyof SoundMix; label: string }[] = [
+  { key: 'master', label: 'All sound' },
+  { key: 'fish', label: 'Your fish swimming' },
+  { key: 'bubbles', label: 'Bubbles' },
+  { key: 'water', label: 'Water and the pump' },
+  { key: 'things', label: 'Things in the tank' },
+  { key: 'games', label: 'Games' },
+  { key: 'glass', label: 'Taps on the glass' },
+];
+
+function showSound(): void {
+  const store = deviceStore();
+  let on = readSoundSetting(store);
+  let mix = readMix(store);
+  const onV = $('sound-on-v');
+  const sliders: HTMLInputElement[] = [];
+  const showOn = () => {
+    onV.textContent = on ? 'On' : 'Off';
+    for (const r of sliders) r.disabled = !on;
+  };
+  $('sound-on').addEventListener('click', () => {
+    on = !on;
+    writeSoundSetting(store, on);
+    showOn();
+  });
+  $('sound-levels').replaceChildren(
+    ...SOUND_LEVELS.map(({ key, label }) => {
+      const id = `level-${key}`;
+      const row = document.createElement('div');
+      row.className = 'level';
+      const l = document.createElement('label');
+      l.htmlFor = id;
+      const name = document.createElement('span');
+      name.textContent = label;
+      const v = document.createElement('span');
+      v.className = 'v';
+      l.append(name, v);
+      const r = document.createElement('input');
+      r.type = 'range';
+      r.id = id;
+      r.min = '0';
+      r.max = '100';
+      r.step = '5';
+      r.value = String(Math.round(mix[key] * 100));
+      const show = () => (v.textContent = `${r.value}%`);
+      r.addEventListener('input', () => {
+        show();
+        mix = { ...mix, [key]: Number(r.value) / 100 };
+        writeMix(store, mix);
+      });
+      show();
+      sliders.push(r);
+      row.append(l, r);
+      return row;
+    }),
+  );
+  if (!store) $('sound-levels').insertAdjacentHTML('beforebegin', '<p class="dim">This browser keeps nothing, so these levels last only until the page closes.</p>');
+  showOn();
+}
+
+showSound();
 void showMe();
 void showLinks();
 void showPasskeys();

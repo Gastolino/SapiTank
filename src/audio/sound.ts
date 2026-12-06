@@ -14,7 +14,8 @@ import { CUE_INFO, Director, VoicePool } from './director';
 import type { Beds, Bus, Cue, CueName, Observation } from './director';
 import { AudioEngine } from './engine';
 import type { Channel, Voice } from './engine';
-import { deviceStore, readSoundSetting, writeSoundSetting } from './settings';
+import { LEVEL_STEPS, SOUND_KEY, SOUND_MIX_KEY, deviceStore, levelWord, readMix, readSoundSetting, writeMix, writeSoundSetting } from './settings';
+import type { LevelWord, SoundMix } from './settings';
 
 export interface PlayOptions {
   /** A column of the tank, in tank pixels. */
@@ -38,6 +39,7 @@ export class SoundSystem {
   private eng: AudioEngine | null = null;
   private store = deviceStore();
   private on = readSoundSetting(this.store);
+  private mixNow: SoundMix = readMix(this.store);
   private visible = true;
   readonly director: Director;
   readonly pool = new VoicePool();
@@ -54,6 +56,36 @@ export class SoundSystem {
   /** Whether the owner has sound on (it starts at the first tap or click). */
   get enabled(): boolean {
     return this.on;
+  }
+
+  /** The owner's levels: the whole tank and each group. */
+  get mix(): SoundMix {
+    return { ...this.mixNow };
+  }
+
+  /** The KIT row's word for the overall level: OFF, LOW, MEDIUM or HIGH. */
+  get level(): LevelWord {
+    return levelWord(this.on, this.mixNow.master);
+  }
+
+  /** Sets some of the levels, remembers them on this device, and applies them at once. */
+  setMix(change: Partial<SoundMix>): void {
+    this.mixNow = { ...this.mixNow, ...change };
+    writeMix(this.store, this.mixNow);
+    this.eng?.setMix(this.mixNow);
+  }
+
+  /** The KIT row's tap: OFF, then LOW, MEDIUM and HIGH, then OFF again. */
+  cycleLevel(): void {
+    const w = this.level;
+    if (w === 'OFF') {
+      this.setMix({ master: LEVEL_STEPS[0].master });
+      this.setEnabled(true);
+      return;
+    }
+    const i = LEVEL_STEPS.findIndex((s) => s.word === w);
+    if (i === LEVEL_STEPS.length - 1) this.setEnabled(false);
+    else this.setMix({ master: LEVEL_STEPS[i + 1].master });
   }
 
   /** Whether sound is heard now: on, started, and the page in view. */
@@ -73,6 +105,13 @@ export class SoundSystem {
     const unlock = () => this.unlock();
     for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown', 'click'])
       win.addEventListener(type, unlock, { capture: true, passive: true });
+    // The ME page sets the levels on this device too; a tank open in another tab follows them.
+    win.addEventListener('storage', (e) => {
+      if (e.key === SOUND_MIX_KEY) {
+        this.mixNow = readMix(this.store);
+        this.eng?.setMix(this.mixNow);
+      } else if (e.key === SOUND_KEY && readSoundSetting(this.store) !== this.on) this.setEnabled(!this.on);
+    });
     this.visible = doc.visibilityState !== 'hidden';
     doc.addEventListener('visibilitychange', () => {
       this.visible = doc.visibilityState !== 'hidden';
@@ -95,6 +134,7 @@ export class SoundSystem {
       try {
         this.ctx = new C({ latencyHint: 'interactive' });
         this.eng = new AudioEngine(this.ctx);
+        this.eng.setMix(this.mixNow);
         this.eng.startBeds();
         this.ctx.onstatechange = () => this.changed();
       } catch {
