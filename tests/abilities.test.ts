@@ -16,6 +16,10 @@ import {
   recordRide,
   retracted,
   vacuumGravel,
+  LEAPS_PER_DAY,
+  LEAP_COOLDOWN_H,
+  leapReady,
+  recordLeap,
 } from '../src/world/world';
 import { ABILITY_HALF_LIFE_DAYS, STAMINA_PER_DAY, effectiveAbilities } from '../src/world/abilities';
 import { recordWish } from '../src/world/wishes';
@@ -307,5 +311,81 @@ describe('mounds of gravel', () => {
     const old = migrate(JSON.parse(JSON.stringify(FIX.juvenile)) as WorldState);
     expect(old.mounds).toEqual([]);
     expect(old.fish!.habits.specks).toBe(0);
+  });
+});
+
+describe('the leap', () => {
+  /** An adult by day, fed, bold and playful, practised as given. */
+  const leaper = (practice: number, hour = 10) => {
+    const s = createWorld(12, Date.UTC(2026, 0, 1, hour), 0);
+    s.egg!.progress = 1;
+    advance(s, 60, { ownerPresent: true });
+    const fish = s.fish!;
+    fish.name = 'Nori';
+    fish.growth = 22;
+    fish.stage = 'adult';
+    fish.stomach = 10;
+    fish.stress = 0;
+    fish.acuteStress = 0;
+    fish.abilities = { speed: practice, stamina: practice, agility: practice };
+    Object.assign(fish.traits, { boldness: 0.8, playfulness: 0.8 });
+    return s;
+  };
+
+  it('is open only to a bold, playful fish whose speed and agility games have trained high, by day', () => {
+    expect(leapReady(leaper(0))).toBe(false);
+    expect(leapReady(leaper(0.3))).toBe(false);
+    expect(leapReady(leaper(0.9))).toBe(true);
+    expect(leapReady(leaper(0.9, 23))).toBe(false);
+    const shy = leaper(0.9);
+    shy.fish!.traits.boldness = 0.3;
+    expect(leapReady(shy)).toBe(false);
+    const staid = leaper(0.9);
+    staid.fish!.traits.playfulness = 0.3;
+    expect(leapReady(staid)).toBe(false);
+    // A juvenile has too little control, however practised.
+    const young = leaper(1);
+    young.fish!.stage = 'juvenile';
+    expect(leapReady(young)).toBe(false);
+    // Practice from games is what opens it.
+    const trained = leaper(0);
+    for (let day = 0; day < 6; day++) {
+      for (let g = 0; g < 3; g++) recordGame(trained, 40, 6);
+      trained.fish!.stomach = 10;
+      advance(trained, 86_400, { ownerPresent: false });
+      trained.fish!.stomach = 10;
+      trained.fish!.stress = 0;
+    }
+    expect(leapReady(trained)).toBe(true);
+  });
+
+  it('stays rare: hours apart and a few a day at most; the first is told to the owner, and all are counted', () => {
+    const s = leaper(0.9);
+    recordLeap(s);
+    expect(s.fish!.habits.leaps).toBe(1);
+    expect(s.events.at(-1)!.text).toBe('NORI LEAPT OUT OF THE WATER.');
+    expect(leapReady(s)).toBe(false);
+    const keepFit = () => {
+      s.fish!.stomach = 10;
+      s.fish!.stress = 0;
+    };
+    advance(s, (LEAP_COOLDOWN_H - 0.5) * 3600, { ownerPresent: true });
+    keepFit();
+    expect(leapReady(s)).toBe(false);
+    advance(s, 3600, { ownerPresent: true });
+    keepFit();
+    expect(leapReady(s)).toBe(true);
+    const seq = s.eventSeq;
+    for (let i = 1; i < LEAPS_PER_DAY; i++) {
+      recordLeap(s);
+      advance(s, LEAP_COOLDOWN_H * 3600 + 60, { ownerPresent: true });
+      keepFit();
+    }
+    // Only the first leap is news.
+    expect(s.events.filter((e) => e.seq > seq && e.text.includes('LEAPT'))).toHaveLength(0);
+    expect(s.fish!.habits.leaps).toBe(LEAPS_PER_DAY);
+    expect(leapReady(s)).toBe(false);
+    const back = migrate(JSON.parse(JSON.stringify(s)) as WorldState);
+    expect(back.fish!.habits.leaps).toBe(LEAPS_PER_DAY);
   });
 });

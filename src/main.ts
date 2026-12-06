@@ -1088,6 +1088,8 @@ const frame = (now: number): void => {
   scene.drawFrontLayer(tankRaster, world, geom);
   if (!atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawForeground(tankRaster, world, geom);
+  // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
+  if (creature.aboveWater(geom)) creature.drawAboveWater(tankRaster, world, geom, pointAt);
   if (game) game.draw(tankRaster, geom);
 
   const murk = clamp01(dirtOf(world) * 1.4 - 0.2);

@@ -42,7 +42,7 @@ import {
 import type { NutritionParts } from './biology';
 import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
-import { fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
+import { effectiveAbilities, fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import type {
   Layer,
   Mound,
@@ -308,7 +308,7 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   habits: noHabits(),
 });
 
-export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0, specks: 0 });
+export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0, specks: 0, leaps: 0 });
 
 // ---------------------------------------------------------------- derived values
 
@@ -663,6 +663,7 @@ const rollLedger = (s: WorldState, h: number): void => {
     L.gamesToday = 0;
     L.startlesToday = 0;
     L.staminaToday = 0;
+    L.leapsToday = 0;
   }
 };
 
@@ -1681,6 +1682,43 @@ export const recordGame = (s: WorldState, score: number, fishScore = 0): number 
   logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
+};
+
+/** What a fish must be able to do, at least, to leap out of the water: reachable only with practice from games. */
+export const LEAP_SPEED = 0.7;
+export const LEAP_AGILITY = 0.65;
+/** Only a bold and playful fish leaps. */
+export const LEAP_TEMPER = 0.5;
+/** A leap stays rare: a few a day at most, and hours apart. */
+export const LEAPS_PER_DAY = 3;
+export const LEAP_COOLDOWN_H = 2;
+
+/**
+ * Whether the fish could leap out of the water now: a bold, playful fish whose practised speed and
+ * agility are high (an unpractised fish has barely half what it needs), by day, no more than a few
+ * times a day and hours apart. The fish itself decides when, and seldom does.
+ */
+export const leapReady = (s: WorldState): boolean => {
+  const fish = s.fish;
+  if (!fish?.alive || !isLightOn(s)) return false;
+  if (fish.traits.boldness < LEAP_TEMPER || fish.traits.playfulness < LEAP_TEMPER) return false;
+  if ((s.ledger.leapsToday ?? 0) >= LEAPS_PER_DAY) return false;
+  if (fish.habits.lastLeapAt !== undefined && s.simTime - fish.habits.lastLeapAt < LEAP_COOLDOWN_H * 3_600_000) return false;
+  const eff = effectiveAbilities(fish, s.ledger);
+  return eff.speed >= LEAP_SPEED && eff.agility >= LEAP_AGILITY;
+};
+
+/** The fish leapt out of the water. The first time is something the owner hears about. */
+export const recordLeap = (s: WorldState): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  fish.habits.leaps += 1;
+  fish.habits.lastLeapAt = s.simTime;
+  s.ledger.leapsToday = (s.ledger.leapsToday ?? 0) + 1;
+  if (fish.habits.leaps === 1) {
+    emit(s, 'info', `${label(fish)} LEAPT OUT OF THE WATER.`);
+    turningPoint(s, 'leap', `${label(fish)} LEAPT OUT OF THE WATER.`);
+  }
 };
 
 /** The most mounds the fish keeps at once, and what one speck of gravel adds to a mound. */

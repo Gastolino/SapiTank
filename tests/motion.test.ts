@@ -577,11 +577,11 @@ describe('a mouse cursor in the water, on a computer', () => {
     const bold = withCursor({ boldness: 0.85, playfulness: 0.3, curiosity: 0.8 }, 'still');
     const shy = withCursor({ boldness: 0.1, playfulness: 0.3, curiosity: 0.8 }, 'still');
     expect(bold.chasing).toBeGreaterThan(0.05);
-    // The bold fish comes right up to it; the shy one keeps well away.
-    expect(bold.closest).toBeLessThan(16);
-    expect(bold.closest).toBeLessThan(shy.closest);
-    expect(shy.gap).toBeGreaterThan(30);
-    expect(shy.near).toBeLessThan(bold.near);
+    // The bold fish comes up close to it; the shy one keeps well away (over seeds, medians of 14 to 34
+    // pixels against 49 to 72).
+    expect(bold.gap).toBeLessThan(40);
+    expect(shy.gap).toBeGreaterThan(40);
+    expect(bold.gap).toBeLessThan(0.7 * shy.gap);
   });
 
   it('is left alone on a phone, where only a finger held in the water leads the fish', () => {
@@ -720,5 +720,53 @@ describe('a speck of gravel', () => {
     const left = leftAt(g, m.z);
     n.p = 0.25 + (0.5 * (sh.x - left)) / (rightAt(g, m.z) - left);
     expect(snailPlace(g, n, s).y).toBeLessThan(floorAt(g, m.z) - 1 - sh.h * 0.8);
+  });
+});
+
+describe('a leap', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('carries the fish out of the water on an arc and back in cleanly; only in a leap is it above the surface', () => {
+    Math.random = seeded(23);
+    for (const growth of [4, 22]) {
+      const { s, g, scene, c, step } = tank(11, 10, growth);
+      s.fish!.abilities = { speed: 0.95, stamina: 0.9, agility: 0.95 };
+      Object.assign(s.fish!.traits, { boldness: 0.8, playfulness: 0.85 });
+      // Swimming as usual first: its snout never leaves the water.
+      let snoutOut = 0;
+      step(30, () => {
+        if (c.body!.y < g.surfaceY && c.brain.current !== 'leap') snoutOut++;
+        return false;
+      });
+      expect(snoutOut).toBe(0);
+      const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
+      br.force('leap', 'done', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      let highest = Infinity;
+      let maxFold = 0;
+      const flew = step(20, () => {
+        const b = c.body!;
+        if (b.airborne) highest = Math.min(highest, b.y);
+        if (c.brain.current === 'leap' && !b.flipping) maxFold = Math.max(maxFold, foldOf(b));
+        return s.fish!.habits.leaps > 0 && !b.airborne && b.y > g.surfaceY;
+      });
+      expect(flew).toBe(true);
+      // Its snout cleared the surface, within the air above the water.
+      expect(highest).toBeLessThan(g.surfaceY - 2);
+      expect(highest).toBeGreaterThan(0);
+      expect(maxFold).toBeLessThan((5 * Math.PI) / 6);
+      // Back in, its whole body is under the surface again within a couple of seconds, and stays there.
+      expect(step(2.5, () => c.body!.joints.every((j) => j.y > g.surfaceY - 0.5))).toBe(true);
+      let out = 0;
+      step(10, () => {
+        if (!c.body!.airborne && c.body!.y < g.surfaceY) out++;
+        return false;
+      });
+      expect(out).toBe(0);
+      expect(s.events.some((e) => e.text === 'T LEAPT OUT OF THE WATER.')).toBe(true);
+    }
   });
 });

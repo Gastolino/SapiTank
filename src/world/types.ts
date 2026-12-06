@@ -73,6 +73,9 @@ export interface Habits {
   rides: number;
   /** Specks of gravel it carried to a mound. */
   specks: number;
+  /** Times it leapt out of the water, and when it last did, by the tank clock. */
+  leaps: number;
+  lastLeapAt?: number;
 }
 
 export interface FishState {
@@ -285,6 +288,8 @@ export interface Ledger {
   startlesToday?: number;
   /** Stamina the fish's own bursts added today, which is capped. */
   staminaToday?: number;
+  /** Times the fish leapt out of the water today; a leap stays rare. */
+  leapsToday?: number;
   /** When something was last added to the tank: a plant, a rock or a wished thing. */
   lastDecorAt?: number;
   /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */

@@ -38,6 +38,7 @@ export type BehaviourId =
   | 'snail'
   | 'ride'
   | 'carry'
+  | 'leap'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -59,6 +60,7 @@ const CHOOSABLE: BehaviourId[] = [
   'chase',
   'snail',
   'ride',
+  'leap',
 ];
 
 export interface PelletView {
@@ -129,6 +131,8 @@ export interface Senses {
   rides: number;
   /** The mounds of gravel the fish has built: where each is, the floor row it rises from, its layer and size. */
   mounds: { x: number; y: number; z: number; size: number }[];
+  /** Whether the fish could leap out of the water now; the world keeps a leap rare (see leapReady). */
+  leapReady: boolean;
 }
 
 export interface BrainOutputs {
@@ -146,6 +150,8 @@ export interface BrainOutputs {
   rides: number;
   /** Specks of gravel the fish dropped this frame, where across the tank and in which layer. */
   drops: { x: number; z: number }[];
+  /** Leaps out of the water the fish began this frame. */
+  leaps: number;
 }
 
 /** Hints from the mind layer (Claude). Neutral until the mind exists. */
@@ -157,6 +163,9 @@ export interface MindHints {
 }
 
 const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+
+/** How far a leap carries across for each pixel it rises: under forty degrees from level. */
+const LEAP_SLANT = 1.25;
 
 /** Rides after which a fish has learned to love the bubble stream; more rides make it no keener. */
 export const RIDES_LEARNED = 12;
@@ -213,6 +222,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   snail: 'A CURIOUS FISH WATCHES A SNAIL FROM CLOSE BY; A BOLD, PLAYFUL ONE NUDGES IT, AND THE SNAIL PULLS INTO ITS SHELL.',
   ride: 'A PLAYFUL FISH NOW AND THEN LETS THE STREAM OF BUBBLES CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY.',
   carry: 'A CURIOUS OR GREEDY FISH FORAGING NOW AND THEN PICKS UP A SPECK OF GRAVEL AND CARRIES IT TO ITS FAVOURITE SPOT.',
+  leap: 'RARELY, BY DAY, A BOLD, PLAYFUL FISH WHOSE SPEED AND AGILITY GAMES HAVE TRAINED HIGH. A FEW TIMES A DAY AT MOST.',
 };
 
 export class Brain {
@@ -315,6 +325,8 @@ export class Brain {
   /** A speck of gravel held in its mouth, drawn as a dot at its snout, and the layer it is taking it to. */
   carrying = false;
   private carryZ = 0;
+  /** A leap: which way it goes, how high its snout rises above the surface and how long it is in the air, and when the run for it must be done. */
+  private leapPlan = { dir: 1, height: 0, aloft: 0, runBy: 0 };
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -457,7 +469,7 @@ export class Brain {
       // A burst of energy lasts seconds and is not cut short by a passing urge; only food or fear stops it.
       // Nor is a snail it has begun to watch: food, fear or you coming draw it away.
       const pressing = best?.id === 'eat' || best?.id === 'hide' || (this.current === 'snail' && best?.id === 'greet');
-      const keep = (this.current === 'dash' || (this.current === 'snail' && this.sub >= 1)) && !pressing;
+      const keep = (this.current === 'dash' || this.current === 'leap' || (this.current === 'snail' && this.sub >= 1)) && !pressing;
       if (best && !keep && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
     }
     if (this.answer) this.showAnswer(body, s);
@@ -543,6 +555,13 @@ export class Brain {
         return (0.04 + 0.08 * t.curiosity) * (1 - night);
       case 'chase':
         return this.cursorDrive(body, s).score;
+      case 'leap': {
+        // Only a fish the world finds ready leaps, and even then seldom: a bold, playful fish full of energy,
+        // and one already in the upper water, where the surface tempts it.
+        if (!s.leapReady) return 0;
+        const high = clamp01(1 - (body.y - s.surfaceY - 30) / 60);
+        return 0.45 * t.playfulness * t.boldness * high * (1 - this.fatigue) * (1 - night) * ill * (1 - this.fear);
+      }
       case 'ride': {
         // A playful fish learns to let the bubbles carry it up: the more it has ridden, the more it likes to, up to a point.
         const learned = Math.min(1, s.rides / RIDES_LEARNED);
@@ -971,6 +990,18 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'leap': {
+        // The arc: as high as the air above the water allows, long enough in the air to read (longer
+        // for a higher leap), and launched at under forty degrees, so that a long body, which follows
+        // its head over the arc, bends by no more than a right angle from tail to snout.
+        const height = clamp(s.surfaceY - 2 - 0.5 * W, 3, 6 + 0.4 * body.length);
+        const aloft = clamp(0.5 + 0.025 * height, 0.55, 1);
+        // It has time to get to where it starts its run at its own pace, if it is deep.
+        this.leapPlan = { dir: 0, height, aloft, runBy: now + 8 + (2 * Math.max(0, body.y - s.surfaceY)) / Math.max(4, body.cruise) };
+        this.depthGoal = 0;
+        this.until = now + 16;
+        break;
+      }
       case 'carry': {
         // To its favourite mound, the biggest it has built; with none yet, to a spot by a plant or a
         // rock in the layer it forages in, or failing that by the glass.
@@ -1478,6 +1509,90 @@ export class Brain {
         this.lookAt = { x: best.x, y: best.y };
         if (bestD < W + best.r + 2) out.pops.push(best.id);
         return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
+      }
+      case 'leap': {
+        const plan = this.leapPlan;
+        const ab = s.abilities;
+        // The run slants up from where the fish is, through the surface, the flight carries it on, and
+        // it needs room to dive back in and swim on: that much open water ahead of it.
+        const depth = Math.max(0, body.y - s.surfaceY);
+        // From where its snout leaves the water, just under the surface, up to the top of the arc.
+        const rise = (from: number) => Math.max(2, from - (s.surfaceY - plan.height));
+        // Across the water, a leap carries about five times as far as its snout rises (a launch at under forty degrees).
+        const under = b.top + 1 - s.surfaceY;
+        const room = (d: number) => (d > 0 ? b.right - body.x : body.x - b.left);
+        // The highest it can leap the way d from depth dep, with room to run, fly and dive back in. A fish
+        // long for its tank, as an adult in a narrow tank on a phone, seldom finds the room.
+        const highest = (d: number, dep: number) => (room(d) - dep * LEAP_SLANT - 0.5 * body.length) / (4 * LEAP_SLANT) - under;
+        if (this.sub === 0) {
+          if (now > plan.runBy) {
+            this.until = 0;
+            return cmd(body.x, body.y, 0);
+          }
+          // It starts its run from a little way under the surface, facing open water. A fish deep down
+          // first rises there on a slant across what room it has; then it settles which way it will leap and keeps to it.
+          const start = Math.min(30, 0.35 * (s.gravelY - s.surfaceY));
+          const startY = s.surfaceY + start;
+          const f = body.facing;
+          if (depth > start + 8 && !plan.dir) {
+            // A fish cannot climb straight up: it rises at about forty-five degrees, across the tank and back.
+            const ahead = room(f) > 24 ? f : -f;
+            const leg = Math.max(24, Math.min(room(ahead) - 6, depth - start));
+            return { ...cmd(body.x + ahead * leg, Math.max(startY, body.y - leg), cruise * 0.8, 10, 0.1, true, 0.05), stop: true, depth: 0 };
+          }
+          const climb = depth > start + 8 ? 8 + 0.42 * (depth - start) : 0;
+          if (!plan.dir || highest(plan.dir, start) + climb / (4 * LEAP_SLANT) < 0) {
+            plan.dir = highest(f, start) >= 3 ? f : highest(-f, start) >= 3 ? -f : 0;
+            if (!plan.dir) {
+              // No room either way from here: off along the depth it is at to the nearer glass, to turn into the open water.
+              const toward = room(1) < room(-1) ? 1 : -1;
+              return { ...cmd(toward > 0 ? b.right - 8 : b.left + 8, body.y, cruise * 0.9, 10, 0.1, true, 0.05), free: true, depth: 0 };
+            }
+          }
+          const dir = plan.dir;
+          if (f === dir && depth > 10 && depth <= start + 8 && body.z < 0.15 && !body.flipping) {
+            this.sub = 1;
+            this.subUntil = now + 4;
+            plan.height = Math.min(plan.height, Math.max(3, highest(dir, depth)));
+          } else if (f === dir) {
+            // Up or down to where it starts, on a slant no steeper than it can swim.
+            return { ...cmd(body.x + dir * Math.max(8, climb), startY, cruise * 0.8, 10, 0.1, true, 0.05), free: true, depth: 0 };
+          } else {
+            // Round to face the open water.
+            return { ...cmd(clamp(body.x + dir * 30, b.left + 4, b.right - 4), body.y, cruise * 0.8, 10, 0.1, true, 0.05), free: true, depth: 0 };
+          }
+        }
+        if (this.sub === 1) {
+          // The run: a hard burst up at the surface, slanting the way it will fly; at the surface it leaps.
+          const rising = Math.sin(body.heading) < -0.45;
+          if (body.y <= b.top + 2 && rising && body.z < 0.2 && !body.flipping) {
+            // Up to the top of its arc in half its time aloft, and on across at under forty degrees.
+            const half = plan.aloft / 2;
+            const vy = (2 * rise(body.y)) / half;
+            if (body.leap(plan.dir * vy * LEAP_SLANT * rnd(0.95, 1.05), -vy, vy / half, s.surfaceY)) {
+              out.leaps += 1;
+              this.sub = 2;
+            }
+          } else if (now > this.subUntil || (body.y <= b.top + 2 && !rising) || body.flipping) {
+            // It came at the surface too flat, or never got there: no leap this time.
+            this.until = 0;
+          }
+          // Always aiming beyond the surface along its slant, so the mark never falls behind it.
+          const mark = { x: body.x + plan.dir * (depth + 40) * LEAP_SLANT, y: s.surfaceY - 40 };
+          return { ...cmd(mark.x, mark.y, cruise * (2 + 1.5 * ab.speed), 3, 0.6, true, 0), free: true, breach: true, accel: ab.accel, turn: 1 + 0.6 * ab.agility, depth: 0 };
+        }
+        if (this.sub === 2) {
+          // In the air, the body flies its arc; back in the water, it swims on down and away.
+          if (!body.airborne) {
+            this.sub = 3;
+            this.subUntil = now + 1.5;
+            this.target = { x: clamp(body.x + plan.dir * (30 + 0.5 * body.length), b.left + 6, b.right - 6), y: Math.min(s.surfaceY + 30 + 0.3 * body.length, s.gravelY - W - 6) };
+          }
+          return { ...cmd(body.x + plan.dir * 20, s.surfaceY, cruise, 6, 0.3, true, 0), free: true, depth: 0 };
+        }
+        // Back in, it carries its way on down and away, so its tail follows it under.
+        if (now > this.subUntil) this.until = 0;
+        return { ...cmd(this.target.x, this.target.y, cruise * 1.6, 8, 0.5, true, 0.05), free: true, depth: 0 };
       }
       case 'carry': {
         // It takes the speck in its mouth to its spot and drops it there, on the mound.

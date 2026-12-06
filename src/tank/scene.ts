@@ -342,6 +342,14 @@ interface Fragment {
   flip: number;
 }
 
+/** A droplet thrown up by a splash, falling back to the water. */
+interface Droplet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
 interface TapRing {
   x: number;
   y: number;
@@ -356,6 +364,9 @@ export class TankScene {
   glints: Glint[] = [];
   fragments: Fragment[] = [];
   taps: TapRing[] = [];
+  droplets: Droplet[] = [];
+  /** The row of the front surface line, kept from the last update, where droplets fall back in. */
+  private surfaceRow = 0;
   private gravel = new Raster(1, 1);
   private gravelKey = '';
   private bubbleTimer = 0;
@@ -436,6 +447,30 @@ export class TankScene {
     this.fragments = this.fragments.filter((f) => f.age < 6);
     for (const t of this.taps) t.age += dt;
     this.taps = this.taps.filter((t) => t.age < 0.35);
+    this.surfaceRow = g.surfaceY;
+    for (const d of this.droplets) {
+      d.vy += 120 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+    }
+    this.droplets = this.droplets.filter((d) => !(d.vy > 0 && d.y >= g.surfaceY) && d.x > 0 && d.x < g.w);
+  }
+
+  /**
+   * A fish breaking the surface, as it leaps out or falls back in: ripples spread along the front
+   * line from where it broke it, and a few droplets fly up into the air and fall back. `strength`
+   * runs from a breach (0.5) to the full splash of a fish falling back in (1).
+   */
+  splash(x: number, strength = 1): void {
+    this.ripple(x, 0);
+    this.ripple(x - 3, 0.1);
+    if (strength >= 1) this.ripple(x + 3, 0.1);
+    const n = Math.round(2 + 4 * strength);
+    for (let i = 0; i < n && this.droplets.length < 24; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.8;
+      const v = (18 + Math.random() * 22) * (0.6 + 0.4 * strength);
+      this.droplets.push({ x: x + (Math.random() - 0.5) * 4, y: this.surfaceRow - 1, vx: Math.cos(a) * v, vy: Math.sin(a) * v });
+    }
   }
 
   /** A ripple from x across the surface, at the front line unless a depth is given. */
@@ -845,6 +880,7 @@ export class TankScene {
     for (const p of s.plants) if (p.front) this.drawPlant(r, g, p);
     for (const m of this.motes) if (r.get(m.x, m.y) === PAPER) r.set(m.x, m.y, INK);
     this.drawSurface(r, s, g);
+    for (const d of this.droplets) r.set(d.x, d.y, INK);
     this.drawAlgae(r, s, g);
     for (const t of this.taps) r.circle(t.x, t.y, 1 + t.age * 14, INK);
   }

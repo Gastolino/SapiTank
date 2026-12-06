@@ -17,8 +17,10 @@ import {
   effectiveStress,
   hourOfDay,
   nightness,
+  leapReady,
   nudgeSnail,
   recordBurst,
+  recordLeap,
   recordRide,
   reportFishPosition,
   retracted,
@@ -90,6 +92,8 @@ export class Creature {
   time = 0;
   /** The fish is drawn here first, then shaded for its depth and cut to a hole it is inside. */
   private scratch = new Raster(1, 1);
+  /** The fish drawn again for the part of it above the water, in a leap. */
+  private airScratch = new Raster(1, 1);
   /** The points of interest the fish last sensed, with the holes it can enter. */
   private lastPois: Poi[] = [];
   /** When the eyes of a fish hidden in a hole next glint, and until when. */
@@ -152,7 +156,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0, drops: [] };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0, drops: [], leaps: 0 };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -187,6 +191,16 @@ export class Creature {
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
     for (const id of out.nudges) if (nudgeSnail(s, id)) this.telemetry.event('nudged');
+    for (let i = 0; i < out.leaps; i++) {
+      recordLeap(s);
+      scene.splash(body.x, 0.5);
+      this.telemetry.event('leapt');
+    }
+    // Back through the surface from a leap: a splash where it fell in.
+    if (body.splash !== null) {
+      scene.splash(body.splash, 1);
+      body.splash = null;
+    }
     for (const d of out.drops) {
       dropSpeck(s, fromXAt(g, d.x, d.z), d.z);
       this.telemetry.event('built');
@@ -298,6 +312,7 @@ export class Creature {
         const sh = moundShape(g, m);
         return { x: sh.x, y: sh.base, z: m.z, size: m.size };
       }),
+      leapReady: leapReady(s),
     };
   }
 
@@ -332,6 +347,27 @@ export class Creature {
     this.lookScale = [1, 0.91, BACK_SCALE][this.depthLook] * (1 - Math.min(0.45, inside * 1.3));
     body.snoutTurn = this.turnsAtSnout;
     body.drawScale = this.lookScale;
+  }
+
+  /**
+   * Whether any of the fish is above the water's surface in a leap, in the air or with its tail still
+   * out as it falls back in. A fish swimming at the surface stays under it, as it always has.
+   */
+  aboveWater(g: TankGeom): boolean {
+    const body = this.body;
+    return !!body && (body.airborne || (this.brain.current === 'leap' && body.joints.some((j) => j.y < g.surfaceY + 2)));
+  }
+
+  /**
+   * Draws again the part of the fish that is above the water, over the air the foreground paints
+   * above the surface, so a leaping fish shows against it. The surface line stays in front of it
+   * where the fish crosses it.
+   */
+  drawAboveWater(r: Raster, s: WorldState, g: TankGeom, pointer: Pt | null): void {
+    if (this.airScratch.w !== r.w || this.airScratch.h !== r.h) this.airScratch.resize(r.w, r.h);
+    this.airScratch.clear(CLEAR);
+    this.draw(this.airScratch, s, pointer);
+    r.drawHazed(this.airScratch, 0, (_x, y) => y < g.surfaceY);
   }
 
   /** The box the drawn fish covers, roughly, padded for fins. */

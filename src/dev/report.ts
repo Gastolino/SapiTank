@@ -41,7 +41,18 @@ import {
   STAMINA_PER_DAY,
   effectiveAbilities,
 } from '../world/abilities';
-import { CURIOSITY_STALE_DAYS, MAX_MOUNDS, MOUND_PER_DAY, SPECK } from '../world/world';
+import {
+  CURIOSITY_STALE_DAYS,
+  LEAPS_PER_DAY,
+  LEAP_AGILITY,
+  LEAP_COOLDOWN_H,
+  LEAP_SPEED,
+  LEAP_TEMPER,
+  MAX_MOUNDS,
+  MOUND_PER_DAY,
+  SPECK,
+  leapReady,
+} from '../world/world';
 import { anticipationOf } from '../creature/creature';
 import { BEHAVIOUR_GATES, RIDES_LEARNED } from '../creature/brain';
 import type { Brain } from '../creature/brain';
@@ -913,6 +924,7 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
   if (e.nudged) lines.push({ label: 'SNAILS NUDGED', value: String(e.nudged) });
   if (e.rode) lines.push({ label: 'RODE THE BUBBLES', value: String(e.rode) });
   if (e.built) lines.push({ label: 'SPECKS CARRIED', value: String(e.built) });
+  if (e.leapt) lines.push({ label: 'LEAPT OUT OF THE WATER', value: String(e.leapt) });
   return lines;
 };
 
@@ -1051,6 +1063,21 @@ const abilitiesSection = (s: WorldState): RSection => {
     label: '  SPECKS CARRIED',
     value: String(hb.specks),
     note: `A CURIOUS OR GREEDY FISH FORAGING PICKS UP A SPECK OF GRAVEL NOW AND THEN AND DROPS IT ON ITS FAVOURITE MOUND (${f(SPECK)} A SPECK, UP TO ${MAX_MOUNDS} MOUNDS; WHILE NOBODY WATCHES IT ADDS UP TO ${f(MOUND_PER_DAY)} A DAY). VACUUMING LEVELS THEM. MOUNDS NOW: ${mounds || 'NONE'}.`,
+  });
+  const t = fish.traits;
+  const lacks = [
+    eff.speed < LEAP_SPEED ? `SPEED ${f(eff.speed)} OF ${f(LEAP_SPEED)}` : null,
+    eff.agility < LEAP_AGILITY ? `AGILITY ${f(eff.agility)} OF ${f(LEAP_AGILITY)}` : null,
+    t.boldness < LEAP_TEMPER ? 'NOT BOLD ENOUGH' : null,
+    t.playfulness < LEAP_TEMPER ? 'NOT PLAYFUL ENOUGH' : null,
+    (s.ledger.leapsToday ?? 0) >= LEAPS_PER_DAY ? `${LEAPS_PER_DAY} LEAPS TODAY ALREADY` : null,
+    hb.lastLeapAt !== undefined && s.simTime - hb.lastLeapAt < LEAP_COOLDOWN_H * 3_600_000 ? `LEAPT ${span(s.simTime - hb.lastLeapAt)} AGO` : null,
+  ].filter((x): x is string => !!x);
+  const ready = leapReady(s);
+  lines.push({
+    label: '  LEAPS',
+    value: `${hb.leaps}${ready ? ' (READY)' : ''}`,
+    note: `A BOLD, PLAYFUL FISH WHOSE SPEED AND AGILITY GAMES HAVE TRAINED HIGH NOW AND THEN LEAPS OUT OF THE WATER BY DAY, ${LEAP_COOLDOWN_H} HOURS APART AT LEAST AND ${LEAPS_PER_DAY} A DAY AT MOST. ${ready ? 'IT COULD LEAP NOW.' : lacks.length ? `NOT YET: ${lacks.join(', ')}.` : 'NOT BY NIGHT.'}`,
   });
   lines.push({
     label: '  SNAILS NUDGED',
