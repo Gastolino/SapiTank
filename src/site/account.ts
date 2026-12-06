@@ -4,7 +4,7 @@ import { makePasskey, passkeyTrouble, showCodes, usePasskey } from './passkeyCli
 
 interface Me {
   email: string;
-  mind: 'subscription' | 'own_key' | null;
+  mind: 'subscription' | 'own_key' | 'tester' | null;
   subscription: { status: string | null; until: number | null; available: boolean };
   key: { hint: string | null; checkedAt: number | null; ok: boolean | null } | null;
   freshUntil: number;
@@ -76,6 +76,8 @@ async function showMe(): Promise<void> {
       ? 'Your fish has a mind. It asks with your own Claude key.'
       : me.mind === 'subscription'
         ? `Your fish has a mind through your subscription${sub.until ? `, paid until ${when(sub.until)}` : ''}.`
+        : me.mind === 'tester'
+          ? 'Your fish has a mind. As a tester it asks with the site\'s own key; you need no key of your own.'
         : 'No mind yet. Your fish lives and grows all the same; its wishes stay closed.';
   $('subscribe').hidden = !sub.available || me.mind === 'subscription';
   $('manage').hidden = !sub.available || !sub.status;

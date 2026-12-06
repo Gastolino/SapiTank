@@ -165,8 +165,20 @@ export const createApp = (deps: Deps): Hono<Env> => {
     await next();
   });
   /** Whether the owner's fish has a mind: a live subscription, or their own key. */
-  const mindOf = (u: UserRow): 'subscription' | 'own_key' | null =>
-    u.api_key_sealed ? 'own_key' : (u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now() ? 'subscription' : null;
+  /** Testers are the accounts in the TESTERS setting, read on every request, or marked so when they were made. */
+  const isTester = (u: UserRow): boolean => !!u.tester || config.testers.includes(u.email);
+  /**
+   * Where the owner's fish gets its mind: their own key first; else the site's
+   * key, for a live subscription or for a tester, who needs no subscription.
+   */
+  const mindOf = (u: UserRow): 'subscription' | 'own_key' | 'tester' | null =>
+    u.api_key_sealed
+      ? 'own_key'
+      : (u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now()
+        ? 'subscription'
+        : config.anthropic && isTester(u)
+          ? 'tester'
+          : null;
 
   // ------------------------------------------------------------ signing in
 
@@ -257,7 +269,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
     }
     return c.json({
       email: u.email,
-      tester: !!u.tester,
+      tester: isTester(u),
       mind: mindOf(u),
       subscription: { status: u.sub_status, until: u.sub_until, available: !!config.stripe },
       ownKey: !!u.api_key_sealed,
@@ -290,7 +302,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
   app.get('/api/tank', requireUser, (c) => {
     const u = c.get('user');
     const row = db.prepare('SELECT file, version FROM tanks WHERE user_id = ?').get(u.id) as { file: string; version: number } | undefined;
-    return c.json({ file: row?.file ?? null, version: row?.version ?? 0, tester: !!u.tester, mind: mindOf(u) });
+    return c.json({ file: row?.file ?? null, version: row?.version ?? 0, tester: isTester(u), mind: mindOf(u) });
   });
 
   /** Stores a tank the browser saved, if it was saved from the version the server holds. */
@@ -511,14 +523,14 @@ export const createApp = (deps: Deps): Hono<Env> => {
 
   /**
    * The fish's questions to Claude, answered with the owner's own key or, for a
-   * subscriber, the server's. The answer comes back as the JSON the game asked
+   * subscriber or a tester, the server's. The answer comes back as the JSON the game asked
    * for. Errors use the codes the game already understands: not_granted switches
    * asking off, rate_limited rests it, refused turns the fish away.
    */
   app.post('/api/mind/sample', requireUser, async (c) => {
     const u = c.get('user');
     const mind = mindOf(u);
-    const key = mind === 'own_key' ? unseal(config.secret, u.api_key_sealed!) : mind === 'subscription' ? config.anthropic?.apiKey ?? null : null;
+    const key = mind === 'own_key' ? unseal(config.secret, u.api_key_sealed!) : mind ? (config.anthropic?.apiKey ?? null) : null;
     if (!key) return c.json({ error: { code: 'not_granted' } }, 403);
     const body = (await c.req.json().catch(() => ({}))) as { input?: unknown };
     if (typeof body.input !== 'string' || body.input.length > 20_000) return c.json({ error: { code: 'invalid_request' } }, 400);

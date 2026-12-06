@@ -15,7 +15,7 @@ export interface ServerBoot {
   version: number;
   tester: boolean;
   /** Whether the owner's fish can ask Claude: through their subscription, their own key, or not at all. */
-  mind: 'subscription' | 'own_key' | null;
+  mind: 'subscription' | 'own_key' | 'tester' | null;
 }
 
 export interface ServerStorageDeps {

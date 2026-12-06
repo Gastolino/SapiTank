@@ -347,6 +347,22 @@ describe('the mind asks Claude through the server', () => {
     expect((await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(200);
   });
 
+  it('lets a tester’s fish ask with the site’s key, without a subscription or a key of their own', async () => {
+    const h = harness({ anthropic, testers: [] });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":1}' }] });
+    await h.signIn('late@example.com');
+    expect((await (await h.req('/api/me')).json()).mind).toBeNull();
+    // Listed as a tester after the account was made: the setting counts from the next request.
+    const h2 = harness({ anthropic, testers: ['late@example.com'] });
+    h2.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":1}' }] });
+    await h2.signIn('late@example.com');
+    h2.db.prepare('UPDATE users SET tester = 0').run();
+    const me = await (await h2.req('/api/me')).json();
+    expect(me).toMatchObject({ mind: 'tester', tester: true });
+    expect((await h2.req('/api/mind/sample', { method: 'POST', body: { input: 'Q' } })).status).toBe(200);
+    expect((h2.calls.find((c) => c.url.endsWith('/v1/messages'))!.init!.headers as Record<string, string>)['x-api-key']).toBe('sk-ant-server');
+  });
+
   it('passes on a refusal, an empty answer and an answer that is not JSON in the codes the game knows', async () => {
     const h = harness({ anthropic: { ...anthropic, dailyCalls: 10 } });
     await h.signIn();
