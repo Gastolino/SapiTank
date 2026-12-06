@@ -600,10 +600,87 @@ export class Hud {
     }
   }
 
+  /**
+   * The scoreboard during a game: a dark box where the toolbar sits, so the
+   * score reads clearly over the gravel. A ring of marquee lights runs round
+   * its border, and in the last five seconds the lights flash together.
+   */
   private drawGameBar(r: Raster, g: MiniGame, c: HudContext): void {
-    const text = `TIME ${Math.ceil(g.timeLeft)}   YOU ${g.score}   FISH ${g.fishScore}`;
-    const y = r.h - c.safeBottom - 12;
-    this.label(r, text, Math.floor((r.w - textWidth(text)) / 2), y);
+    const left = Math.ceil(g.timeLeft);
+    // Each part keeps room for its widest likely number, so the box keeps its size as the scores climb.
+    const parts = [
+      { label: 'TIME', value: left, digits: 2 },
+      { label: 'YOU', value: g.score, digits: Math.max(2, String(g.score).length) },
+      { label: 'FISH', value: g.fishScore, digits: Math.max(2, String(g.fishScore).length) },
+    ];
+    const slots = parts.map((p) => textWidth(`${p.label} ${'0'.repeat(p.digits)}`));
+    const GAP = 11;
+    const PAD = 8;
+    const inner = slots.reduce((a, b) => a + b, 0) + GAP * (parts.length - 1);
+    const w = Math.min(r.w - 4, inner + PAD * 2);
+    const h = 22;
+    const x0 = Math.floor((r.w - w) / 2);
+    const y0 = r.h - c.safeBottom - h - 3;
+
+    // A dark margin keeps the frame apart from the gravel round it.
+    r.fillRect(x0 - 1, y0 - 1, w + 2, h + 2, PAPER);
+    // The frame, with its corners cut so it reads as a rounded box.
+    r.rect(x0, y0, w, h, INK);
+    for (const [cx, cy, dx, dy] of [
+      [x0, y0, 1, 1],
+      [x0 + w - 1, y0, -1, 1],
+      [x0, y0 + h - 1, 1, -1],
+      [x0 + w - 1, y0 + h - 1, -1, -1],
+    ]) {
+      r.seti(cx, cy, PAPER);
+      r.seti(cx + dx, cy + dy, INK);
+    }
+    this.drawMarquee(r, x0 + 2, y0 + 2, w - 4, h - 4, left <= 5 && left > 0);
+
+    const ty = y0 + Math.floor((h - 5) / 2);
+    let x = x0 + Math.floor((w - inner) / 2);
+    parts.forEach((p, i) => {
+      const text = `${p.label} ${p.value}`;
+      drawText(r, text, x + Math.floor((slots[i] - textWidth(text)) / 2), ty, INK);
+      x += slots[i];
+      if (i < parts.length - 1) {
+        // A dotted divider between the parts of the score.
+        const dx = x + Math.floor(GAP / 2);
+        for (let yy = ty - 1; yy <= ty + 5; yy += 2) r.seti(dx, yy, INK);
+        x += GAP;
+      }
+    });
+  }
+
+  /** Bulbs every other pixel round a rectangle, two lit in three, chasing clockwise, or all flashing at once when `hurry`, with a bubble in each corner. */
+  private drawMarquee(r: Raster, x: number, y: number, w: number, h: number, hurry: boolean): void {
+    const ring: [number, number][] = [];
+    for (let i = 0; i < w - 1; i += 2) ring.push([x + i, y]);
+    for (let j = 0; j < h - 1; j += 2) ring.push([x + w - 1, y + j]);
+    for (let i = w - 1; i > 0; i -= 2) ring.push([x + i, y + h - 1]);
+    for (let j = h - 1; j > 0; j -= 2) ring.push([x, y + j]);
+    const step = Math.floor(this.time * 8);
+    const flashOn = Math.floor(this.time * 4) % 2 === 0;
+    ring.forEach(([px, py], k) => {
+      const lit = hurry ? flashOn : (((k - step) % 3) + 3) % 3 !== 0;
+      if (lit) r.seti(px, py, INK);
+    });
+    // A small bubble sits in each corner of the ring.
+    for (const [cx, cy] of [
+      [x + 1, y + 1],
+      [x + w - 2, y + 1],
+      [x + 1, y + h - 2],
+      [x + w - 2, y + h - 2],
+    ]) {
+      r.fillRect(cx - 1, cy - 1, 3, 3, PAPER);
+      for (const [dx, dy] of [
+        [0, -1],
+        [-1, 0],
+        [1, 0],
+        [0, 1],
+      ])
+        r.seti(cx + dx, cy + dy, INK);
+    }
   }
 
   private button(
