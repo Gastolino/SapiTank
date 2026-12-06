@@ -5,6 +5,7 @@ import { PRESET_PARAMS, SOUND_PRESETS, keywordSound, presetParams, validSound } 
 import { SOUND_KEY, readSoundSetting, writeSoundSetting } from '../src/audio/settings';
 import { musicBoxTune } from '../src/audio/synth';
 import { Hud } from '../src/ui/hud';
+import { SoundSystem } from '../src/audio/sound';
 
 /** A steady generator, so the director's sampling is the same on every run. */
 const steady = (seq: number[]) => {
@@ -61,6 +62,29 @@ describe('the voice pool', () => {
     pool.admit(0, 0.5, 1);
     expect(pool.admit(0.2, 0.5, 0).ok).toBe(false);
     expect(pool.admit(0.6, 0.5, 0)).toMatchObject({ ok: true, steal: null });
+  });
+});
+
+describe('the sound API for games', () => {
+  it('plays only known names, and nothing while sound has not started', () => {
+    const sys = new SoundSystem(() => 0.5);
+    expect(sys.enabled).toBe(true);
+    expect(sys.live).toBe(false);
+    expect(sys.play('bell', { x: 40, z: 1, strength: 1 })).toBe(false);
+    expect(sys.play('trumpet')).toBe(false);
+    expect(sys.channel(0.5, 0)).toBeNull();
+  });
+
+  it("limits a game's sounds on their own, more generously than a thing's", () => {
+    const d = new Director(() => 0.5);
+    let game = 0;
+    let thing = 0;
+    for (let i = 0; i < 20; i++) {
+      if (d.cue('bell', i * 0.1, 0.5, 'front', 1, {}, 0, 'api:bell')) game++;
+      if (d.cue('bell', i * 0.1, 0.5, 'front', 1, {}, 0, 'bell:9')) thing++;
+    }
+    expect(game).toBeGreaterThan(10);
+    expect(thing).toBeLessThanOrEqual(3);
   });
 });
 

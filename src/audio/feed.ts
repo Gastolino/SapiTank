@@ -20,7 +20,7 @@ import { sound } from './sound';
 import type { SoundSystem } from './sound';
 
 /** The cave lets out a little trapped air now and then. */
-const CAVE_SOUND: WishSound = { preset: 'burble', params: presetParams('burble', { size: 4, often: 3 }) };
+const CAVE_SOUND: WishSound = { preset: 'burble', params: presetParams('burble', { size: 4, often: 2 }) };
 
 export interface FeedInput {
   world: WorldState;

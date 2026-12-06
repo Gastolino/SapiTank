@@ -812,9 +812,9 @@ function tankTap(x: number, y: number): void {
     hud.toast(best ? trimPlant(world, best.id) ?? 'TRIMMED.' : 'THERE IS NO PLANT THERE.');
     return;
   }
-  // A thing that sounds answers a tap as well as the glass does.
   // A smart thing, such as a radio, opens its sheet instead of knocking.
   if (smart.tapAt(world, x, y)) return;
+  // A thing that sounds answers a tap as well as the glass does.
   const hit = thingAt(x, y);
   if (hit?.kind === 'decor') soundFeed.tapThing(hit.id);
   scene.tap(x, y);

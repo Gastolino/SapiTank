@@ -2,7 +2,7 @@
 
 SapiTank is a working title for a pet fish that lives in a 1-bit pixel tank, grows from an egg into a behemoth, and forms habits around its owner. The design record in [docs/DESIGN.md](docs/DESIGN.md) sets out the whole idea and every decision made so far.
 
-This repository holds the first prototype, which is step 1 of the build order: the fish's body and its world, running in the browser. Claude takes part in one place so far, the "?" pages, where it judges and draws what the owner offers the fish. Everything you see is drawn by code; the project loads no image files.
+This repository holds the first prototype, which is step 1 of the build order: the fish's body and its world, running in the browser. Claude takes part in one place so far, the "?" pages, where it judges and draws what the owner offers the fish. Everything you see is drawn by code, and everything you hear is made by code; the project loads no image or audio files. Only a smart thing the owner tunes (a radio, a TV, a picture frame) fetches something from outside, and only what the owner gives it.
 
 ## Running it
 
@@ -52,7 +52,7 @@ npm run dev:server
 - **Clean.** Change 30 per cent of the water, vacuum the gravel, wipe algae off the glass, or trim overgrown plants. Vacuuming also levels any mounds of gravel your fish has built.
 - **Play.** Bubble Tap: pop rising bubbles before they reach the surface. Your fish plays too, and a playful fish steals bubbles from you. A game your fish wished for replays Bubble Tap with the wished thing in place of the bubbles. While a game runs, the score sits in a dark box in the gravel where the toolbar was, ringed by marquee lights that chase round it and flash together in the last five seconds. Games are practice: a fish that plays often grows quicker and nimbler, and one that stops playing slowly loses its edge again (see below).
 - **Shop.** Spend pearls, which you earn only through care and play, on plants, rocks, snails, medicine and bigger tanks. TAKE SOMETHING OUT lifts a rock, the cave, a wished thing or a plant out of the tank; it waits in the shop, up to twelve things, to be placed again for free, and a plant comes back as it was. When the shop is full, a plain rock you take out is thrown away and a plant goes to compost, while the cave and wished things, of which there is one each, always fit, so a full shop never stops you rearranging. Tap the front gravel to place something at the front, or the floor behind it to place it at the back. The cave, and a wished home with an opening, always stand at the back, where the fish can go in, and a wished thing hangs on the back glass at the height you tap. A wished thing is bought once: one waiting in the shop is placed again from its page for free. Taking cover out of the tank costs the fish a little comfort.
-- **Kit.** Read the water test: ammonia, nitrite, nitrate, algae and debris.
+- **Kit.** Read the water test: ammonia, nitrite, nitrate, algae and debris. Its last row, SOUND, turns sound on and off.
 - **"?".** FEED, SHOP and PLAY each end with a page of question marks, and the "?" tab beside KIT holds anything else. Until your fish's mind wakes (a juvenile whose mind has reached MARKS), the question marks are faint and say what opens them. Then tap one to offer the fish something in your own words: a hot dog, a pirate skull to live in, a television.
   - Claude thinks the offer through as your fish, from its temperament, how it seems, what it has, what it took today and what it has been wanting, and decides whether it takes it; it also draws the thing in the tank's two colours. Its thought is never shown or kept. The game still refuses anything unsafe, and a no stands for a day, so offering a big hot dog, a hotdog or a frankfurter after it turned down a hot dog gets the same answer. Claude also gives a plain word for what the thing is, which the page only compares and never shows. A no covers only the same thing: after a no to a dog, a hot dog is asked about afresh, and so is a bath bomb after Claude declined a bomb.
   - The fish does not talk, so it answers with its body. A yes comes to the glass, looks at you with both eyes and bobs, and the thing appears on its page; a no turns away and swims to the back; an offer it could not make sense of gets a puzzled sideways look. A frightened or sleeping fish answers when it is ready, and one in its hole, or going into it, only glints its eyes.
@@ -63,6 +63,33 @@ npm run dev:server
 - **Tap the glass.** A shy or unbonded fish startles and flees to the back; a bonded fish comes to look. Repeated tapping stresses it.
 - **Hold and drag in the water.** A bonded, bold fish follows your finger.
 - **On a computer, rest the mouse in the water.** No click is needed. A bold fish comes up to a still cursor near it and looks at it; a playful one chases a cursor that moves, in short dashes; a shy one backs away and watches it from a distance. It tires of the game after a while and comes back to it later. Over the buttons and panels the cursor is yours, not the fish's. On a phone the fish follows only a finger held and dragged through the water.
+
+## Sound
+
+The tank sounds, quietly, from the first tap or click (browsers allow sound only after one). Every sound is made in code with the Web Audio API, from oscillators, noise and filters; there are no recordings.
+
+- **The water:** a bed of moving water, barely audible, that swells slowly at random. A water change pours, and the gravel vacuum gurgles.
+- **The air pump:** the hum of its small motor outside the tank, and the stream of small bubbles at the air stone, in step with the bubbles drawn there. A bubble leaving at the surface makes the softest release, hardly a pop.
+- **The fish:** a swoosh that follows its speed and tail beat, lower and fuller for a big fish and tiny for a fry, and silent while it rests or sleeps; a whoosh when it dashes; a splash as it leaps out of the water and as it falls back in; small bites when it eats.
+- **You:** a tap on the water knocks on the glass, louder near the sides than in the middle; flakes tick as they land on the surface.
+- **Bubble Tap:** pops, a brighter chime for a golden bubble, and a short jingle at the end. The ordinary buttons make no sound.
+- **Things in the tank:** the cave lets out a burble of trapped air now and then; rocks and plants are silent. A wished thing has a sound from a fixed list (a bell, wind chimes, a music box with a tune made in code, a ticking clock, creaking wood, escaping air, or none), which Claude chooses when it judges the offer and code checks; it sounds when the fish touches it, when you tap it, when the current stirs it, or now and then by itself.
+
+Everything from inside the tank passes through one underwater filter, built once when sound starts: muffled, with a short echo, and with things at the back quieter and darker than things at the front. The knock on the glass and the pump's motor are outside the tank and are heard plainly. Sound stops while the page is hidden. The SOUND row in KIT is remembered on this device, not in the tank's save, so the same tank can be heard on a phone and kept quiet on a computer.
+
+## Smart things: a radio, a TV and a picture frame
+
+Some wished things take something from your world. Claude decides which kind a wished thing is, from a short list; a radio, a TV or a picture you offered before this existed gets its kind from its name. Tap one in the tank to tune it; tap it again to switch it off or on, or to retune it.
+
+- **A radio.** Until it has a station it plays static with drifting whistles: that is how it asks, since the fish never talks. Type a station's link, or words to search the free radio-browser.info directory, which lists only stations that tune. A station tunes only if its link is https and it lets the page route its sound, because a station plays through the tank's underwater filter at the radio's place, never plainly. Tank FM, music composed in the tank as it plays, always works. Minutes the radio plays while you watch count toward the fish's music, at half for now, until Claude judges the fish's taste.
+- **A TV.** Give it one to four links to YouTube videos. It does not play them: it shows still frames of them, in the tank's two colours, changing every few seconds with a flicker, so it costs almost no data. With nothing to show, it shows snow.
+- **A picture frame** (or a poster or a painting). Give it one https link to a jpg, png, gif or webp picture, which it shows in the tank's two colours. Empty, it shows a blank canvas.
+
+Where a picture's host lets the page read it, the picture is dithered into the tank's own pixels; where it does not, the page shows it behind the tank through a hole, filtered to the same two colours. Either way the fish swims in front of it.
+
+**Privacy.** Nothing passes through a server of ours. Searching for a station sends only the words you type to radio-browser.info. A station streams straight from the station's own server, a TV's stills come from YouTube's image host (i.ytimg.com), and a picture comes from wherever it is kept; each of these sees your address while it plays or loads, as any website you visit does. The links you give are kept in the tank's save. When sound is off, or the page is hidden, the radio stops its stream so nothing keeps downloading.
+
+In the published page on claude.ai the network is closed, so nothing can be tuned there: the sheet says the radio cannot reach stations here (Tank FM still plays), and that the TV or the frame cannot reach their pictures. The site sets no Content-Security-Policy today; if one is added, `cspNeeds()` in `src/smart/registry.ts` lists what these things need and nothing broader.
 
 ## Every fish is its own
 
@@ -127,7 +154,9 @@ On a computer, F flags a moment, R opens the report, E exports it, and the arrow
 | `src/ui` | The controls, panels and messages, and the sheet for notes and copying. |
 | `src/dev` | The developer report, flags, the build stamp and the thirty-day forecast. |
 | `src/mind` | Asking Claude about what the owner offers: the question, the link to the artifact's `sample` capability, and a stand-in for development. The decision itself lives in `src/world/wishes.ts`. |
-| `tests` | Checks that growth timing matches the design record, that neglect does harm, that the world is deterministic, that the report reads the tank correctly, that the fish does not circle, that the wish path keeps the owner's rules, and that saves from the previous build load and live on as before (`tests/fixtures`). |
+| `src/audio` | Sound made in code: the audio graph with its underwater bus (`engine.ts`), the sounds themselves (`synth.ts`), which events make which sound with rate limits and a voice cap (`director.ts`, free of Web Audio and tested), the vocabulary of presets for wished things (`presets.ts`), and what reads the tank each frame (`feed.ts`). Games play their own sounds with `sound.play(name, { x, z, strength })` from `sound.ts`. |
+| `src/smart` | Smart wished things, one adapter each (`radio.ts`, `screen.ts`, `frame.ts`), listed in `registry.ts`; the picture pipeline the TV and the frame share (`picture.ts`); and the host that runs them in the tank and opens their TUNE sheet (`host.ts`). |
+| `tests` | Checks that growth timing matches the design record, that neglect does harm, that the world is deterministic, that the report reads the tank correctly, that the fish does not circle, that the wish path keeps the owner's rules, that saves from the previous build load and live on as before (`tests/fixtures`), which events make which sound within the rate limits and voice cap, and that smart things parse only safe links and composite in the tank. |
 | `scripts` | Calibration runs that print how the world behaves over weeks of simulated care. |
 
 The tests confirm the numbers in the design record: the egg hatches in five minutes; a fish that is fed and kept in clean water is an adult in about three and a half days and a behemoth after about 200, and one with full enrichment is an adult in about two days and a behemoth after about 110. Growth slows exponentially with size.

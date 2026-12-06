@@ -110,6 +110,8 @@ growth = nutrition × health × (1 + enrichment)
 | Time outdoors | 0.10 | 40 minutes | Code, from location or daylight |
 | Music the fish likes | 0.10 | 48 minutes | Claude judges taste, code counts minutes |
 
+Music reaches the fish today through a smart radio in the tank (see "Smart things" below): code counts the minutes it plays while the page is in view. Until Claude judges the fish's taste, each minute counts at a neutral half (`MUSIC_TASTE_UNJUDGED` in `src/world/smart.ts`), as if the fish neither loved nor minded what played. Judging taste is left for later.
+
 Claude reads the owner's messages when the mind wakes and sorts them into kind words, jokes, lessons, ordinary talk and unkind words. It scores each for sincerity and novelty against what the owner has said before, so that a pasted compliment repeated ten times counts once. The fish's own taste also matters: a fish that does not find a joke funny gains little from it. Unkind words add stress, and stress lowers health.
 
 ### Stage thresholds
@@ -189,6 +191,114 @@ The fish's habits are counted too: rides up the bubble stream, specks of gravel 
 - **Mounds.** A curious or greedy fish foraging may pick up a speck of gravel instead of food, carry it (a dot at its snout) to its favourite spot (its biggest mound, or beside a plant or rock) and drop it there. The world keeps up to three mounds, each a place, a layer and a size; a speck adds 0.02 of a full mound, and while nobody watches a building fish adds up to 0.06 a day of daylight to its favourite, so mounds grow over days. Snails climb them and the gravel vacuum levels them.
 - **The leap.** Only a fish whose effective speed is at least 0.7 and agility at least 0.65 (out of reach without practice from games, and of a juvenile's control however practised), bold and playful (both at least 0.5), by day, may leap; at most three times a day and two hours apart, and the fish chooses to only now and then, from the upper water. It settles which way has open water, climbs to a little under the surface, bursts up and leaves the water through the front surface line on an arc as high as the air above the water allows, launched at under forty degrees. The first leap is told to the owner ("NORI LEAPT OUT OF THE WATER.") and every leap is counted.
 
+## Sound
+
+On 6 December 2026 the owner asked for sound made entirely in code: no samples and no audio files. Every sound is synthesised with the Web Audio API from oscillators, noise buffers made once in code and reused, filters and envelopes, with simple modal synthesis for struck things.
+
+### The audio graph
+
+The graph is built once, when sound starts at the owner's first tap or click (browsers allow sound only after a gesture, and iOS Safari only inside the touch handler). Nothing about the muffling is rebuilt per sound.
+
+```
+front layer ──────────────────────────┐
+back layer ── low-pass 470 Hz ── x0.55 ┤
+                                       └─ underwater low-pass 720 Hz, Q 1.1 ─┬─ x0.8 ─────────────────┐
+                                                                             └─ reverb, 0.7 s ─ x0.32 ┤
+dry bus ── high shelf -6 dB at 5 kHz ── low shelf -4 dB at 90 Hz ────────────────────────────────────┼─ compressor ─ limiter ─ out
+```
+
+- **The underwater bus.** Every sound from inside the tank passes through it: a low-pass filter with mild resonance, and a short convolution reverb whose impulse response (decaying noise that darkens as it fades, under a second) is generated once in code and cached. Two sub-buses feed it: the front layer, and the back layer, quieter and darker. Each sound is panned by where it is across the tank.
+- **The dry bus.** Sounds from outside the tank, the owner's knock on the glass and the pump's motor, have only a gentle tone shaping. A knock also sends a quiet thump into the underwater bus.
+- **The end of the chain.** A gentle compressor, then a limiter, so nothing is harsh and nothing clips.
+- **Bounds.** At most 24 voices sound at once; when the pool is full a new voice takes the place of the least important, oldest first, or is refused. Frequent events are rate-limited by token buckets, per kind of sound and per thing in the tank, and the air stone's bubbles are sampled, never voiced one for one. Everything is scheduled on the audio clock.
+- **Lifecycle.** The context is suspended while the page is hidden and resumed when it is visible again. The KIT panel's SOUND row turns sound on and off; it is on by default and kept in the device's local storage, not in the world save.
+
+Which events make which sound, how loud, the rate limits, the voice pool, and the choice and checking of presets are code with no Web Audio in it (`src/audio/director.ts` and `presets.ts`), so they are tested; the synthesis sits behind a thin layer (`engine.ts` and `synth.ts`). A feed (`feed.ts`) reads the world, the scene and the fish once a frame and only reads, so the fish moves and behaves as it did without sound. Games play their own sounds with `sound.play(name, { x, z, strength })`.
+
+### The sounds
+
+| Sound | Made from | Heard |
+| --- | --- | --- |
+| Water | Pink noise, low-passed, with slow random swells, and a faint brighter shimmer | Back layer, barely audible |
+| Water change; gravel vacuum | A wash of noise with a wandering colour; low noise through a resonance that jumps about; each with bubbles | Front layer |
+| The air pump's motor | Two detuned saw waves and a sub-octave square at mains hum, low-passed, wandering slowly in speed and level, with the rattle of its diaphragm | Dry bus, quiet, on the pump's side |
+| The air stone's stream | About one bubble for every two the scene lets go, within the rate limit | The layer where each rises |
+| A bubble | A short sine whose pitch rises as it decays; a smaller bubble is higher | |
+| A bubble leaving the surface | A breath of band-passed noise and the faintest high blip, for about a third of them: barely a release | |
+| Swoosh | Band-passed noise whose loudness follows the fish's speed and tail beat; lower, fuller and louder for a bigger fish; silent while it rests, sleeps or hides | Between the layers by its depth |
+| Dash; leap | A swept whoosh; a falling burst of noise leaving the water, and a bigger one with a low plunge and bubbles falling back in | |
+| Knock on the glass | A short thud, a crisp click and a few inharmonic partials of glass, louder near the sides than in the middle, and a soft thump in the water | Dry bus and front layer |
+| Flakes; bites | Tiny band-passed ticks, staggered; a short falling "tuk" | Front layer |
+| Bubble Tap | A quick upward blip; a small struck chord for a golden bubble; a rising jingle and chord at the end | Pops in the water; the jingle on the dry bus |
+
+### Presets for things in the tank
+
+A wished thing carries a sound from a fixed vocabulary, each preset with a few whole-number parameters within ranges, so the question to Claude carries no decimals:
+
+| Preset | Numbers | Sound |
+| --- | --- | --- |
+| `bell` | pitch 200 to 1400 Hz, ring 1 to 10, bright 0 to 10 | Struck modal partials of a bell (0.5, 1, 1.18, 1.51, 2, 2.51 and 3.01 times the pitch), the higher dying first |
+| `chime` | pitch 400 to 1600 Hz, tubes 3 to 6, ring 1 to 10 | A few tubes struck in turn, each with the partials of a free bar (1, 2.76 and 5.40) |
+| `music-box` | pitch 300 to 900 Hz, tempo 60 to 150, tune 0 to 999, notes 6 to 16 | A tune composed in code from its number, a walk on a pentatonic scale that ends at home, played on tines |
+| `clock` | rate 30 to 120 a minute, pitch 800 to 3000 Hz | Tick and tock, steadily, with a low body that carries through the water |
+| `creak` | pitch 120 to 600 Hz, length 1 to 10, rough 0 to 10 | A stick-slip buzz at an uneven low rate through two wood resonances |
+| `burble` | size 1 to 10, often 1 to 10 | Trapped air escaping: big, low bubbles in uneven succession, and a soft release |
+| `none` | | Silent |
+
+A thing sounds when the fish touches or nudges it, when the owner taps it, when the bubble stream's current stirs it (chimes in its column), or now and then by itself: a clock always ticks; chimes, a music box, creaking wood and trapped air sound at intervals of their own; a bell never rings by itself. Shop decorations have fixed sounds: the cave lets out a burble of trapped air now and then, and rocks and plants are silent.
+
+Claude chooses a preset and its numbers in an optional `sound` field of the wish judgement, from the list the prompt gives. Code keeps only a preset from the list, holds each number to its range and drops unknown numbers; anything else, or nothing, becomes a default code reads from the thing's name by keywords (a bell rings, a clock ticks, a treasure chest burbles, a ship creaks; food is silent). The stand-in maps the same keywords. Wished things saved before sound existed get a preset from their names when they load, with no new question to Claude. Every privacy rule of the question stands: no numbers about the fish, no name, the offer as a JSON string that cannot command the fish, and the thought discarded.
+
+### Rules
+
+- Everything gentle: the water bed is barely audible, nothing is harsh, and a limiter ends the chain.
+- At night the pump goes on, and a sleeping fish makes no swoosh.
+- Ordinary HUD buttons make no sound.
+
+## Smart things
+
+On 6 December 2026 the owner asked for wished things that take something from the owner's world, the radio first, with code flexible enough to add more, case by case. A smart thing is a wished thing with a smart kind from a registry (`src/smart/registry.ts`). Each kind is one self-contained adapter (`src/smart/types.ts`) that says:
+
+- how the thing behaves before it has a source, which is how it asks, since the fish never talks;
+- how it parses what the owner typed into a typed source (code parses each link into typed fields; no link passes through as typed);
+- how it checks that a source works;
+- how it starts and stops (sound, drawing, or both), and how it pauses while the page is hidden or sound is off;
+- its TUNE sheet's title, placeholder and optional search, and any sources made in code that always work;
+- what it keeps on the item in the world save, which it reads back through the same checks;
+- what it needs from a site's Content-Security-Policy, and nothing broader;
+- what it does in claude.ai's published page, where the network is closed.
+
+Claude chooses the kind in an optional `smart` field of the wish judgement, only from the registry's ids or `none`, and only for a decoration or a thing; code checks it, and otherwise reads a kind from the name (radio; TV, television, screen, monitor, cinema, projector; picture, photo, painting, poster, frame, portrait). Wished things saved before smart things existed get a kind from their names on load. A kind this build does not know is kept in the save for a later build and stays inert. Adding a kind means writing one adapter, listing it in the registry, and adding its id and its words to `src/smart/ids.ts`, which is the list Claude may choose from.
+
+Tapping a smart thing, outside the arrange and placing modes, opens its sheet instead of knocking on the glass; tapping a tuned one offers to switch it off or on, or to retune it.
+
+### The radio
+
+Untuned, the radio plays code-made static with crackle and drifting tuning whistles. A station is offered or accepted only if it tunes: its link is https, and it loads in an `<audio crossOrigin="anonymous">`, so that a MediaElementAudioSourceNode can route it through the underwater bus at the radio's place. A station that does not tune leaves the radio on static, and the sheet says the station would not tune. No station is ever played unmuffled, and none is relayed through a server of ours: the owner decided there will never be such a relay. Search queries the free radio-browser.info directory straight from the browser. The page reads the directory's own list of API servers (`all.api.radio-browser.info/json/servers`, the way its documentation describes for clients that cannot look up DNS), keeps only hosts under `api.radio-browser.info`, asks one of them for stations by the owner's words, keeps https streams in codecs an `<audio>` plays that the directory last found working, and checks each before offering it. The save keeps the station's link and name. When sound is off or the page is hidden, the stream stops, so nothing keeps downloading. Tank FM, music composed in code as it plays, is offered beside the stations and works anywhere, including the published page, where no station can be reached. Minutes played while the page is in view count toward the music channel at half, until taste is judged.
+
+### The TV
+
+The TV shows still frames of one to four YouTube videos, never the videos themselves. Code reads each link (watch?v=, youtu.be/, shorts/, embed/, live/) to a video id of eleven letters, digits, dashes or underscores; a link with a `v=` inside a playlist uses that video, and a playlist alone is refused with a request for a link to one video. The TV asks only for `https://i.ytimg.com/vi/<id>/1.jpg`, `2.jpg` and `3.jpg`, small frames from different points of the video, and falls back to `hqdefault.jpg`, which every video has. It cycles through all its stills every seven seconds with a short code-drawn channel-change flicker, looping. Each image is fetched once and kept for the session, so the TV costs almost no data. Before it is tuned, or when no still loads, it shows code-drawn snow and hisses faintly through the water. On 6 December 2026 the owner replaced a first design, which would have embedded the muted video behind the tank, with this one.
+
+### The picture frame
+
+A frame, a poster or a painting shows one picture from an https link to a jpg, png, gif or webp. Empty, it shows a blank canvas.
+
+### The picture pipeline
+
+The TV and the frame share one pipeline (`src/smart/picture.ts`). The image is loaded with `crossOrigin = "anonymous"`. Where its pixels can be read, it is downscaled to the screen's size in tank pixels, cropped to cover it, and ordered-dithered into the tank's own raster with the same depth shading as other things at the back, so the fish passes in front of it as it does everything else. The dithered result is cached and made again only when the image, the size, its place on the dither grid or the tank's light changes. Where the pixels cannot be read, because the host does not allow it, the image is drawn into a small canvas the size of the screen in tank pixels, shown behind the tank's canvas and scaled up without smoothing so its pixels line up with the tank's, through an SVG filter that dithers it with the tank's own 4 by 4 pattern into the palette's two colours, which change at night and with murky water. (A canvas rather than an `<img>`: an image scaled by CSS is resampled from the full picture, so its pixels would not line up with the tank's.) The tank leaves those pixels transparent but for a light dithered haze, as if seen through the water, so the fish, bubbles and plants in front still cover it; while the HUD covers the whole screen, the picture behind is hidden. The screen of a drawn thing is the largest region its outline encloses, or that changes between its two frames; the prompt asks Claude to draw a screen or a picture as an empty rectangle inside the outline.
+
+### Network, privacy and the site
+
+Nothing passes through a server of ours. The radio's search sends only the words the owner types to radio-browser.info; a station streams from its own server; a TV's stills come from i.ytimg.com; a picture comes from its host. Each sees the viewer's address, as any site does. The site sets no Content-Security-Policy today. If one is added, it needs only what the kinds declare (`cspNeeds()`): `connect-src` for the directory's API hosts, `media-src https:` for stations, and `img-src https:` for pictures, since images cannot run code; no frames. In claude.ai's published page the network is closed: tuning fails, and the sheet says the radio, the TV or the frame cannot reach its source there, while Tank FM still plays.
+
+### Candidate kinds, not built
+
+- A window that shows the weather where the owner lives, from the linked weather, as light and rain in the tank's colours.
+- A clock that keeps the owner's own time.
+- A music player that plays the linked Spotify account, its sound passing through the water like the radio's.
+- A notice board that shows the shape of the owner's day from a linked calendar, without words.
+
 ## Architecture
 
 The creature has three layers, which run at very different speeds.
@@ -230,6 +340,6 @@ Testers judge step 1 with the developer report in the DEV panel. It shows what t
 - The price of the subscription and the terms for linked API keys.
 - The growth numbers above are a first calibration. They need testing against how often owners visit in practice.
 - When a browser refuses the page its storage, as sandboxed frames do, the prototype keeps the tank in memory. Each visit then starts a new tank, the report says STORAGE MEMORY ONLY, and testers must export before they close the page. The server in step 2 removes this limit.
-- Wishes: FEED, SHOP and PLAY end with a page of question marks and a "?" tab holds anything else. The owner offers the fish something in words once its mind reaches MARKS. Claude, through the artifact's `sample` capability (or the site's server), thinks the offer through as this fish and decides whether it takes it, judges what the thing is, and draws a 1-bit sprite. The fish's thought comes back in a field of its own and is discarded unread, so nothing Claude writes is shown or kept as words. Code holds the hard rules: an unsafe thing is refused whatever the mind decided, a thing already on the "?" pages is answered as had, full pages take nothing new, and a no is kept for a day, so rewording an offer does not ask again. Code also names the thing from the owner's words and prices it, and the fish answers with its body. The question carries only public words about the fish (its stage, temperament, how it seems, what it took today and what it has been wanting), never a number or its name, and the offer travels as a JSON string that the mind is told cannot make the fish take or refuse anything. A no is kept by what the thing is: Claude returns a plain word for what the thing is, in English, which code only compares, and without one code compares names with their articles, the numbers that count a plural, a leading ONE, the plural ending of the last word and spaces set aside, and counts a no to a HOT DOG against a BIG HOT DOG of the same kind. A name shown to the owner uses only the owner's words, or their singular. Before a question, a no answers only the same thing by its whole name, so a no to a DOG, or a declined BOMB, leaves a HOT DOG or a BATH BOMB to be asked about. Offers the pixel font cannot spell, such as another script or an emoji, are compared by their own normalised text. The DEV save file shows stand-ins for these compared words. This keeps layers 1, 2 and 3 of the privacy design: quoted data, a structured answer, and code that validates it. Until 5 December 2026 code decided with a weighted roll from the fish's private numbers; the owner chose thought instead, so the fish's answer now comes from the mind considering it. The fish also starts to want things by itself, rolled by code from what it has lacked, and shows it with its behaviour and a mark; the want ends when the owner meets the lack. Where Claude cannot answer, as the capability contract asks, asking is hidden rather than shown switched off, and it stays hidden while the page waits to learn which. This is the first slice of the mind layer. Bottles carrying its answers and a place to share links with it are still to come.
+- Wishes: FEED, SHOP and PLAY end with a page of question marks and a "?" tab holds anything else. The owner offers the fish something in words once its mind reaches MARKS. Claude, through the artifact's `sample` capability (or the site's server), thinks the offer through as this fish and decides whether it takes it, judges what the thing is, and draws a 1-bit sprite. The fish's thought comes back in a field of its own and is discarded unread, so nothing Claude writes is shown or kept as words. Code holds the hard rules: an unsafe thing is refused whatever the mind decided, a thing already on the "?" pages is answered as had, full pages take nothing new, and a no is kept for a day, so rewording an offer does not ask again. Code also names the thing from the owner's words and prices it, and the fish answers with its body. The question carries only public words about the fish (its stage, temperament, how it seems, what it took today and what it has been wanting), never a number or its name, and the offer travels as a JSON string that the mind is told cannot make the fish take or refuse anything. A no is kept by what the thing is: Claude returns a plain word for what the thing is, in English, which code only compares, and without one code compares names with their articles, the numbers that count a plural, a leading ONE, the plural ending of the last word and spaces set aside, and counts a no to a HOT DOG against a BIG HOT DOG of the same kind. A name shown to the owner uses only the owner's words, or their singular. Before a question, a no answers only the same thing by its whole name, so a no to a DOG, or a declined BOMB, leaves a HOT DOG or a BATH BOMB to be asked about. Offers the pixel font cannot spell, such as another script or an emoji, are compared by their own normalised text. The DEV save file shows stand-ins for these compared words. This keeps layers 1, 2 and 3 of the privacy design: quoted data, a structured answer, and code that validates it. The judgement may also carry a sound preset and a smart kind, each chosen from a list the prompt gives and checked by code (see "Sound" and "Smart things"). Until 5 December 2026 code decided with a weighted roll from the fish's private numbers; the owner chose thought instead, so the fish's answer now comes from the mind considering it. The fish also starts to want things by itself, rolled by code from what it has lacked, and shows it with its behaviour and a mark; the want ends when the owner meets the lack. Where Claude cannot answer, as the capability contract asks, asking is hidden rather than shown switched off, and it stays hidden while the page waits to learn which. This is the first slice of the mind layer. Bottles carrying its answers and a place to share links with it are still to come.
 - In claude.ai's frame the page cannot keep its storage, so a tank there never lives long enough for its mind to reach MARKS; testers reach the "?" pages through DEV. Keeping the tank in the artifact's own storage would fix this, and needs its own decision about who can read that store.
 - Mini-games: Bubble Tap is the first. Owners will later teach the fish games of their own, which needs the mind layer.

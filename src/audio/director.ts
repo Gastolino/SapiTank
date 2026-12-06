@@ -163,6 +163,8 @@ export const RATE_LIMITS: Record<string, { rate: number; burst: number }> = {
   clock: { rate: 4, burst: 2 },
   creak: { rate: 0.3, burst: 1 },
   burble: { rate: 0.25, burst: 1 },
+  // Sounds a game plays through sound.play(), each name on its own.
+  api: { rate: 12, burst: 6 },
 };
 
 /** The fish as the sound needs it: where it is, how fast it swims and beats its tail, and whether it is still. */

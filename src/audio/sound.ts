@@ -140,7 +140,8 @@ export class SoundSystem {
     const n = name as CueName;
     const fx = o.fx ?? (o.x !== undefined ? (o.x - this.span.left) / (this.span.right - this.span.left) : 0.5);
     const bus: Bus = o.dry ? 'dry' : (o.z ?? 0) > 0.5 ? 'back' : 'front';
-    const c = this.director.cue(n, this.clock(), fx, bus, o.strength ?? 0.8, o.params ?? {});
+    // Games' sounds have a limit of their own, so a game can ring a bell as fast as it needs to, within the voice cap.
+    const c = this.director.cue(n, this.clock(), fx, bus, o.strength ?? 0.8, o.params ?? {}, 0, `api:${n}`);
     return c ? this.playCue(c) : false;
   }
 

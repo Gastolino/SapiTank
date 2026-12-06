@@ -147,8 +147,10 @@ class ScreenRuntime implements SmartRuntime<ScreenSource> {
       this.state = 'off';
       return;
     }
-    const { urls } = this.stills();
-    if (!this.source || !urls.length) {
+    const { urls, loading } = this.stills();
+    // Snow while the stills load; the cycle starts at the first still once they all have.
+    if (loading) this.since = f.t;
+    if (!this.source || !urls.length || loading) {
       this.show.none();
       drawSnow(r, rect, Math.floor(f.t * 15));
       this.state = 'snow';
