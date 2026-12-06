@@ -12,6 +12,8 @@
  */
 import type { WishKind } from '../world/types';
 import { SPRITE_MAX } from '../world/wishes';
+import { presetLines } from '../audio/presets';
+import { SMART_IDS, SMART_WORDS } from '../smart/ids';
 import type { FishFacts } from '../world/wishes';
 
 export interface WishAsk {
@@ -80,8 +82,13 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     `- sprite: rows of equal length using only "#" (a lit pixel) and "." (empty). Food at most ${size('food')}, a game ${size('game')}, a decor ${size('decor')}, a thing ${size('thing')}. Use at least 6 "#". Draw a recognisable outline or silhouette and nothing else: no letters, digits or words.`,
     '- For a decor the fish could swim into, such as a home, mark one opening as a solid rectangle of "o" cells at least 3 wide and 3 tall, with "#" above it and on both sides.',
     '- frame2, only for a thing that moves, such as a screen: a second sprite of exactly the same size.',
+    '- sound: how the thing sounds in the water, as {"preset": ...} with any of its numbers as whole numbers in their ranges. Choose only one of these presets; food, and most things, are "none":',
+    ...presetLines(),
+    '- smart: only for a decor or a thing that takes something from the owner\'s world. Choose only one of these, or "none":',
+    ...SMART_IDS.map((id) => `  "${id}": ${SMART_WORDS[id]}`),
+    '  For a "screen" or a "frame", draw the screen or the picture as an empty rectangle of "." inside the outline.',
     '',
     'Answer with JSON only, for example:',
-    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "sprite": [".###.", "#####", ".###."]}',
+    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "sprite": [".###.", "#####", ".###."], "sound": {"preset": "none"}, "smart": "none"}',
   ].join('\n');
 };

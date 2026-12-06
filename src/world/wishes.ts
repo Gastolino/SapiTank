@@ -8,6 +8,10 @@
  * the same fish gives the same answer.
  */
 import { clamp } from '../util/math';
+import { keywordSound, validSound } from '../audio/presets';
+import type { WishSound } from '../audio/presets';
+import { keywordSmart, validSmart } from '../smart/ids';
+import type { SmartId, SmartState } from '../smart/ids';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
 import { decorLimit, effectiveStress, emit, logCare, meetNew, newId, settleWant, wishesOpen } from './world';
@@ -57,6 +61,10 @@ export interface Judgement {
   based?: boolean;
   sprite: string[];
   frame2?: string[];
+  /** How it sounds, where the mind chose a preset from the list; otherwise code picks one from its name. */
+  sound?: WishSound;
+  /** The smart kind the mind chose from the registry, or null for none; otherwise code picks one from its name. */
+  smart?: SmartId | null;
 }
 
 export type Judged = { ok: true; j: Judgement } | { ok: false; why: 'unclear' | 'unsafe' };
@@ -388,10 +396,38 @@ export const judge = (raw: unknown, offer: string): Judged => {
   const fellBack = offerName(offer) === null && name === (home ? 'HOME' : FALLBACK[kind]);
   const own = foreign(offer) ? rawKey(offer) : core(fellBack ? offerWords(offer).join(' ') : name);
   const ident = (based ? core(base!, 'base') : own) || rawKey(offer) || core(name);
+  // The sound and the smart kind are kept only as code checks them: a preset or a kind from the lists.
+  const sound = validSound(o.sound);
+  const smart = validSmart(o.smart, kind);
   return {
     ok: true,
-    j: { kind, take, name, ident, ...(based ? { based: true } : {}), sprite: frames.sprite, ...(frames.frame2 ? { frame2: frames.frame2 } : {}) },
+    j: {
+      kind,
+      take,
+      name,
+      ident,
+      ...(based ? { based: true } : {}),
+      sprite: frames.sprite,
+      ...(frames.frame2 ? { frame2: frames.frame2 } : {}),
+      ...(sound ? { sound } : {}),
+      ...(smart !== undefined ? { smart } : {}),
+    },
   };
+};
+
+/**
+ * A wished thing's sound and smart kind: what the mind chose where code accepted it, and otherwise
+ * what code reads from its name and what it is. A radio makes its own sound, so it takes no preset.
+ * Things saved before these existed get them the same way, with no new question to Claude.
+ */
+export const soundAndSmart = (
+  w: { name: string; ident?: string; kind: WishKind },
+  chosen: { sound?: WishSound; smart?: SmartId | null } = {},
+): { sound: WishSound; smart: SmartState | null } => {
+  const words = `${w.name} ${w.ident ?? ''}`;
+  const kind = chosen.smart !== undefined ? chosen.smart : keywordSmart(words, w.kind);
+  const sound = kind === 'radio' ? { preset: 'none' as const } : (chosen.sound ?? keywordSound(words, w.kind));
+  return { sound, smart: kind ? { kind } : null };
 };
 
 /** Pearls for a wished decoration or thing, by how much is drawn; food and games are free. */
@@ -531,6 +567,7 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     t: s.simTime,
     source,
     ...(wanted ? { wanted: true } : {}),
+    ...soundAndSmart({ name: j.name, ident: k, kind: j.kind }, j),
   };
   s.wishes.push(item);
   if (wanted) s.want = null;

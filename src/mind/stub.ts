@@ -7,6 +7,8 @@
  */
 import type { WishKind } from '../world/types';
 import type { SampleFn } from './link';
+import { keywordSound } from '../audio/presets';
+import { keywordSmart } from '../smart/ids';
 
 interface Entry {
   words: RegExp;
@@ -41,14 +43,29 @@ const LIBRARY: Entry[] = [
   { words: /\bballoons?\b/, kind: 'game', name: 'BALLOON', sprite: ['.###.', '#####', '#####', '.###.', '..#..', '..#..'] },
   { words: /\bballs?\b/, kind: 'game', name: 'BALL', sprite: ['.###.', '##.##', '#.#.#', '##.##', '.###.'] },
   {
-    words: /\b(?:tv|tvs|television|televisions|telly|screens?|cartoons?)\b/,
+    words: /\b(?:tv|tvs|television|televisions|telly|screens?|cartoons?|monitors?|cinemas?|projectors?)\b/,
     kind: 'thing',
     name: 'TELEVISION',
     sprite: ['.##########.', '#..........#', '#.#.#.#.#..#', '#..#.#.#.#.#', '#.#.#.#.#..#', '#..........#', '.##########.', '....#..#....', '...######...'],
     frame2: ['.##########.', '#..........#', '#.########.#', '#..........#', '#.########.#', '#..........#', '.##########.', '....#..#....', '...######...'],
   },
   { words: /\bclocks?\b|\bwatch\b/, kind: 'thing', name: 'CLOCK', sprite: ['..####..', '.#....#.', '#...#..#', '#...##.#', '#......#', '.#....#.', '..####..'] },
-  { words: /\bsigns?\b|\bposters?\b|\bpictures?\b/, kind: 'thing', name: 'SIGN', sprite: ['##########', '#.##.#.#.#', '#........#', '##########', '....##....', '....##....'] },
+  { words: /\bsigns?\b/, kind: 'thing', name: 'SIGN', sprite: ['##########', '#.##.#.#.#', '#........#', '##########', '....##....', '....##....'] },
+  {
+    words: /\bpictures?\b|\bphotos?\b|\bphotographs?\b|\bpaintings?\b|\bposters?\b|\bframes?\b|\bportraits?\b/,
+    kind: 'thing',
+    name: 'PICTURE FRAME',
+    sprite: ['.##########.', '############', '##........##', '##........##', '##........##', '##........##', '##........##', '############', '.##########.'],
+  },
+  {
+    words: /\bradios?\b|\bwireless\b|\bboom ?box(?:es)?\b/,
+    kind: 'thing',
+    name: 'RADIO',
+    sprite: ['.........#..', '........#...', '.##########.', '#..........#', '#.###..#.#.#', '#.###......#', '#.###.####.#', '#..........#', '.##########.'],
+  },
+  { words: /\bmusic ?box(?:es)?\b/, kind: 'decor', name: 'MUSIC BOX', sprite: ['.#########.', '#.........#', '###########', '#..#...#..#', '#.........#', '###########'] },
+  { words: /\b(?:wind ?)?chimes?\b/, kind: 'thing', name: 'WIND CHIME', sprite: ['..#####..', '....#....', '.#.#.#.#.', '.#.#.#.#.', '.#.#.#.#.', '.#...#...'] },
+  { words: /\bbells?\b|\bgongs?\b/, kind: 'decor', name: 'BELL', sprite: ['....##....', '...####...', '..######..', '..######..', '..######..', '.########.', '##########', '....##....'] },
 ];
 
 const LIKES: Record<WishKind, RegExp> = { food: /\bgreedy\b/, game: /\bplayful\b/, decor: /\bshy\b/, thing: /\bcurious\b/ };
@@ -79,6 +96,9 @@ export const stubJudge = (prompt: string): unknown => {
     base: found.name,
     sprite: [...found.sprite],
     ...(found.frame2 ? { frame2: [...found.frame2] } : {}),
+    // The stand-in gives each thing the sound and the smart kind its name suggests, as Claude would choose.
+    sound: keywordSound(found.name, found.kind),
+    smart: keywordSmart(found.name, found.kind) ?? 'none',
   };
 };
 

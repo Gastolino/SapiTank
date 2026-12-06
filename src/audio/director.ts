@@ -8,7 +8,7 @@
  * the least important when it is full.
  */
 import type { SoundPreset, WishSound } from './presets';
-import { presetParams } from './presets';
+import { PRESET_PARAMS, presetParams } from './presets';
 
 export type CueName =
   | 'bubble'
@@ -329,7 +329,8 @@ export class Director {
     const seen = new Set<number>();
     for (const th of o.things) {
       const preset = th.sound.preset;
-      if (preset === 'none') continue;
+      // A preset from a later build, kept in the save, is silent here.
+      if (preset === 'none' || !(preset in PRESET_PARAMS)) continue;
       seen.add(th.id);
       const params = { ...presetParams(preset, th.sound.params) };
       let st = this.things.get(th.id);

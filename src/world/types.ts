@@ -1,6 +1,7 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
 import type { WishSound } from '../audio/presets';
+import type { SmartState } from '../smart/ids';
 import type { Genome } from './genome';
 
 /** Personality traits, each in [0, 1]. */
@@ -233,6 +234,12 @@ export interface WishItem {
   wanted?: boolean;
   /** How it sounds in the water: a preset from a fixed list, chosen by the mind and checked by code, or given by code from its name. */
   sound?: WishSound;
+  /**
+   * A smart thing takes something from the owner's world, as a radio takes a station: its kind, and
+   * the source the owner gave it. Null where it was judged not smart; things saved before smart things
+   * existed have none until a load gives them one from their name.
+   */
+  smart?: SmartState | null;
 }
 
 /** A wish the owner made and how the fish answered it. */

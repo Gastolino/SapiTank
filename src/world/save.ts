@@ -3,8 +3,10 @@ import { SCHEMA, advance, createWorld, freshDay, freshSeed, noHabits, wishHasHol
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import { noAbilities } from './abilities';
-import type { WorldEvent, WorldState } from './types';
+import type { WishItem, WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
+import { soundAndSmart } from './wishes';
+import { validSound } from '../audio/presets';
 
 /** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. The sandbox keeps its own. */
 export const SAVE_KEY = SANDBOX ? 'sapitank.sandbox.v1' : 'sapitank.world.v1';
@@ -66,6 +68,7 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
+  for (const w of s.wishes) settleSound(w);
   // A tank from before mounds has none; a mound that is not whole is dropped.
   s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
   for (const m of s.mounds) {
@@ -115,6 +118,22 @@ export const migrate = (state: WorldState): WorldState => {
   L.day ??= freshDay(state);
   L.day.pearls ??= 0;
   return state;
+};
+
+/**
+ * A wished thing saved before things had sounds and smart kinds gets them from its name, with no new
+ * question to Claude. What a save holds is read again: a known preset is held to its ranges, and a
+ * preset or a smart kind this build does not know is kept as it is for a later build, and left silent here.
+ */
+const settleSound = (w: WishItem): void => {
+  const given = soundAndSmart(w);
+  const raw = w.sound as unknown;
+  const known = validSound(raw);
+  if (known) w.sound = known;
+  else if (!raw || typeof raw !== 'object' || typeof (raw as { preset?: unknown }).preset !== 'string') w.sound = given.sound;
+  const smart = w.smart as unknown;
+  if (smart === undefined) w.smart = given.smart;
+  else if (smart !== null && (typeof smart !== 'object' || typeof (smart as { kind?: unknown }).kind !== 'string')) w.smart = null;
 };
 
 export const loadOrCreate = (storage: Storage, nowMs = Date.now(), make: (nowMs: number) => WorldState = (t) => createWorld(freshSeed(), t, tzOffset())): LoadResult => {
