@@ -43,7 +43,7 @@ import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
 import { effectiveAbilities } from '../world/abilities';
 import { bottleOf, outboxReady } from '../world/bottle';
-import { bottleShape } from '../tank/bottle';
+import { bottleBox, bottleShape } from '../tank/bottle';
 import type { BottleSense } from './bottleVisit';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
@@ -443,10 +443,19 @@ export class Creature {
    * Whether the fish overlaps anything standing in the front layer, so the
    * page does not swap it in front of or behind that thing in plain view.
    */
+  /** Whether the fish, as drawn, overlaps the message bottle. */
+  overlapsBottle(s: WorldState, g: TankGeom): boolean {
+    const box = this.viewBox();
+    if (!box) return false;
+    const b = bottleBox(g, bottleOf(s));
+    return box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0;
+  }
+
   overlapsFront(s: WorldState, g: TankGeom, scene: TankScene): boolean {
     const box = this.viewBox();
     if (!box) return false;
     const hit = (x0: number, x1: number, y0: number, y1: number) => box.x0 < x1 && box.x1 > x0 && box.y0 < y1 && box.y1 > y0;
+    if (this.overlapsBottle(s, g)) return true;
     for (const d of s.decor) {
       if (d.z > 0.5) continue;
       if (d.kind === 'wish') {

@@ -79,6 +79,36 @@ const FULL = [
   '...........#.#................',
 ];
 
+/**
+ * The bottle stands a little back from the front glass: a fish swimming deeper than this, low by
+ * the bottle, passes behind it; one nearer the glass passes in front.
+ */
+export const BOTTLE_Z = 0.2;
+
+/**
+ * The glass of a drawing: every cell inside the bottle's outline that light passes through, found
+ * from the neck down, so neither a shell's inside nor what the rolled paper encloses counts as glass.
+ */
+const glassOf = (rows: string[]): Set<string> => {
+  const inside = new Set<string>();
+  // The scallop leans against the bottle's foot; the glass stops at its top, so its ribs stay shell.
+  const scallopTop = rows.findIndex((row, y) => y > 12 && row.indexOf('#####', 9) >= 0);
+  const open = (x: number, y: number) => y < scallopTop && 'ohq'.includes(rows[y]?.[x] ?? '#');
+  // The neck's inside, just under the cork.
+  const start = rows.findIndex((row, y) => y > 3 && row.includes('#o'));
+  const todo = [{ x: rows[start].indexOf('#o') + 1, y: start }];
+  while (todo.length) {
+    const c = todo.pop()!;
+    const k = `${c.x},${c.y}`;
+    if (inside.has(k) || !open(c.x, c.y)) continue;
+    inside.add(k);
+    todo.push({ x: c.x + 1, y: c.y }, { x: c.x - 1, y: c.y }, { x: c.x, y: c.y + 1 }, { x: c.x, y: c.y - 1 });
+  }
+  return inside;
+};
+const GLASS_EMPTY = glassOf(EMPTY);
+const GLASS_FULL = glassOf(FULL);
+
 export const BOTTLE_W = EMPTY[0].length;
 export const BOTTLE_H = EMPTY.length;
 /** How many of its bottom rows sit in the gravel. */
@@ -154,6 +184,39 @@ export const drawBottle = (r: Raster, g: TankGeom, b: Pick<Bottle, 'fx' | 'messa
       // The cork is light with a grain of dark pores.
       else if (c === 'c') r.seti(px, py, (px * 2 + py) % 5 === 0 ? PAPER : INK);
       // A little sand settled in the glass, and the starfish's speckle.
+      else if (c === 'q') r.seti(px, py, dither(px, py, 2) ? INK : PAPER);
+      else if (c === ':') r.seti(px, py, dither(px, py, 8) ? INK : PAPER);
+    }
+};
+
+/** The box the bottle's drawing covers, in tank pixels. */
+export const bottleBox = (g: TankGeom, b: Pick<Bottle, 'fx'>): { x0: number; x1: number; y0: number; y1: number } => {
+  const sh = bottleShape(g, b);
+  return { x0: sh.x0, x1: sh.x0 + BOTTLE_W, y0: sh.y0, y1: sh.y0 + BOTTLE_H };
+};
+
+/**
+ * Draws the bottle again over a fish swimming behind it. The cork, the paper, the glint and the
+ * shells hide the fish; through the glass it shows, dimmed, as through dark water.
+ */
+export const drawBottleOver = (r: Raster, g: TankGeom, b: Pick<Bottle, 'fx' | 'message'>): void => {
+  const sh = bottleShape(g, b);
+  const rows = b.message ? FULL : EMPTY;
+  const at = (i: number) => (sh.dir > 0 ? i : BOTTLE_W - 1 - i);
+  for (let y = 0; y < BOTTLE_H; y++)
+    for (let i = 0; i < BOTTLE_W; i++) {
+      const c = rows[y][i];
+      const px = sh.x0 + at(i);
+      const py = sh.y0 + y;
+      const glass = (b.message ? GLASS_FULL : GLASS_EMPTY).has(`${i},${y}`);
+      if (glass && c === 'o') {
+        // Dark glass: half of it darkens what lies behind, so the fish shows through, dimmed.
+        if (dither(px, py, 8)) r.seti(px, py, PAPER);
+        continue;
+      }
+      if (c === '#' || c === 'h') r.seti(px, py, INK);
+      else if (c === 'o') r.seti(px, py, PAPER);
+      else if (c === 'c') r.seti(px, py, (px * 2 + py) % 5 === 0 ? PAPER : INK);
       else if (c === 'q') r.seti(px, py, dither(px, py, 2) ? INK : PAPER);
       else if (c === ':') r.seti(px, py, dither(px, py, 8) ? INK : PAPER);
     }

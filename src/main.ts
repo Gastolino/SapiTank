@@ -102,7 +102,7 @@ import type { Lesson } from './world/teach';
 import type { GameParts } from './world/types';
 import { BottleTalk } from './mind/bottleTalk';
 import { BottleSheet } from './ui/bottleSheet';
-import { bottleHit } from './tank/bottle';
+import { BOTTLE_Z, bottleHit, drawBottleOver } from './tank/bottle';
 import { bottleOf, maskBottle, moveBottle } from './world/bottle';
 import { bottleHooks } from './dev/bottleDebug';
 
@@ -265,6 +265,8 @@ let pendingAsk: { world: WorldState; bornAt: number; words: string; page: WishKi
 let pendingTeach: { world: WorldState; bornAt: number; words: string } | null = null;
 /** Whether the fish is drawn behind the front layer, changed only where it overlaps nothing there. */
 let drawAtBack = false;
+/** Whether the fish is drawn behind the message bottle, for it swims deeper than the bottle stands. */
+let behindBottle = false;
 /** How long the tester has watched the tank with nothing open over it, in real seconds. */
 const watching = { total: 0, longest: 0, current: 0, lastBreak: null as string | null };
 /** Real seconds spent at each time speed this session, and frame pacing over the last minute. */
@@ -1442,6 +1444,11 @@ const frame = (now: number): void => {
   // What lies behind a fish in the front layer, such as the far side of a hoop; in front of one at the back.
   if (game?.drawBack) game.drawBack(tankRaster, geom);
   if (!atBack) creature.draw(tankRaster, world, pointAt);
+  // A fish deeper than the bottle passes behind it, showing through its glass. It changes side only
+  // clear of the bottle, so it never jumps in front of it or behind it in plain view.
+  const wantBehindBottle = creature.depth > BOTTLE_Z;
+  if (wantBehindBottle !== behindBottle && !creature.overlapsBottle(world, geom)) behindBottle = wantBehindBottle;
+  if (!atBack && behindBottle) drawBottleOver(tankRaster, geom, bottleOf(world));
   scene.drawForeground(tankRaster, world, geom);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
   if (creature.aboveWater(geom)) creature.drawAboveWater(tankRaster, world, geom, pointAt);
