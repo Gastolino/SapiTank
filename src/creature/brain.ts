@@ -34,6 +34,7 @@ export type BehaviourId =
   | 'play'
   | 'ask'
   | 'dash'
+  | 'chase'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -52,6 +53,7 @@ const CHOOSABLE: BehaviourId[] = [
   'surface',
   'ask',
   'dash',
+  'chase',
 ];
 
 export interface PelletView {
@@ -81,6 +83,8 @@ export interface PointerView {
   down: boolean;
   dragging: boolean;
   idleFor: number;
+  /** A mouse cursor resting in the water by itself, not pressed and not over the HUD: on a computer the fish may come to it. */
+  hover: boolean;
 }
 
 export interface Senses {
@@ -184,6 +188,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   surface: 'NOW AND THEN BY DAY; CURIOUS FISH DO IT MORE.',
   ask: 'ONCE ITS MIND HAS WOKEN, WHEN IT WANTS SOMETHING BY ITSELF: THE ? BUTTON GETS A DOT.',
   dash: 'A LIVELY, PLAYFUL FISH NOW AND THEN, MOST OFTEN AFTER A MEAL OR WHEN YOU ARRIVE.',
+  chase: 'ON A COMPUTER, REST THE MOUSE IN THE WATER: A BOLD FISH COMES TO LOOK, A PLAYFUL ONE CHASES IT MOVING, A SHY ONE KEEPS AWAY. IT TIRES OF IT.',
 };
 
 export class Brain {
@@ -268,6 +273,19 @@ export class Brain {
   private dashLegs = 0;
   private dashing = false;
   private dashReadyAt = 0;
+  /**
+   * The cursor on a computer: how tired of it the fish has grown (it rises while the fish plays
+   * with it and fades over minutes), how fast it has been moving, and how the fish takes it this
+   * time: coming to look, chasing, or keeping away.
+   */
+  cursorTired = 0;
+  private cursorSpeed = 0;
+  private cursorAt: Pt | null = null;
+  private chaseMode: 'inspect' | 'chase' | 'wary' = 'inspect';
+  private chaseBursts = 0;
+  private chaseOffSince = 0;
+  /** Bursts finished between frames, as a chase ends, waiting to be reported with the next frame's outputs. */
+  private spent: number[] = [];
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -389,6 +407,7 @@ export class Brain {
       this.arrived = false;
       this.arrivedAt = now;
     }
+    if (this.spent.length) out.bursts.push(...this.spent.splice(0));
     this.updateDrives(dt, body, s);
     this.gulp = Math.max(0, this.gulp - dt);
     if (this.lastZ < 0.5 !== body.z < 0.5) this.lastCrossAt = now;
@@ -432,6 +451,12 @@ export class Brain {
     // Fear fades, fastest out of sight in a hole.
     this.fear *= Math.exp(-dt / (restingInside ? 2.5 : this.current === 'hide' ? 4 : 8));
     this.denUse = restingInside ? Math.min(1, this.denUse + dt / 90) : this.denUse * Math.exp(-dt / 240);
+    // Playing with the cursor wears its interest down within a minute; away from it, it comes back over minutes.
+    this.cursorTired = this.current === 'chase' ? Math.min(1, this.cursorTired + dt * 0.025) : this.cursorTired * Math.exp(-dt / 150);
+    const p = s.pointer?.hover ? s.pointer : null;
+    if (p && this.cursorAt && dt > 0) this.cursorSpeed += (dist(p.x, p.y, this.cursorAt.x, this.cursorAt.y) / dt - this.cursorSpeed) * (1 - Math.exp(-dt * 4));
+    else this.cursorSpeed = 0;
+    this.cursorAt = p ? { x: p.x, y: p.y } : null;
     const decay = Math.exp(-dt / 150);
     for (const k of Object.keys(this.habituation) as BehaviourId[]) this.habituation[k]! *= decay;
     this.habituation[this.current] = Math.min(1, (this.habituation[this.current] ?? 0) + dt * 0.02);
@@ -444,7 +469,7 @@ export class Brain {
     return this.novelty[p.key];
   }
 
-  private score(id: BehaviourId, _body: FishBody, s: Senses): number {
+  private score(id: BehaviourId, body: FishBody, s: Senses): number {
     const t = s.traits;
     const night = s.night;
     const ill = s.health < 0.5 ? s.health * 2 : 1;
@@ -484,6 +509,8 @@ export class Brain {
         return this.sulkPending ? 0.9 * (1.1 - s.bond) : s.bond < 0.12 ? 0.12 : 0;
       case 'surface':
         return (0.04 + 0.08 * t.curiosity) * (1 - night);
+      case 'chase':
+        return this.cursorDrive(body, s).score;
       case 'dash': {
         // A lively, playful fish sometimes has a burst of energy: now and then, and most of all
         // after a meal or when you come. It needs breath between bursts, more if it has little stamina.
@@ -743,6 +770,9 @@ export class Brain {
       }
     } else if (this.den) this.den = null;
     if (this.dashing) this.leaveDash(s);
+    // A chase of the cursor with a few dashes in it was a burst of its own making, too.
+    if (this.current === 'chase' && this.chaseBursts >= 2) this.spent.push(0.5);
+    this.chaseBursts = 0;
     if (id !== this.current) {
       this.history.push({ id, t: now });
       if (this.history.length > 60) this.history.shift();
@@ -896,6 +926,18 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'chase': {
+        this.chaseMode = this.cursorDrive(body, s).mode;
+        this.chaseBursts = 0;
+        this.chaseOffSince = 0;
+        this.sub = 0;
+        this.subUntil = now;
+        // A tired fish gives it less time.
+        this.until = now + rnd(5, 12) * (1 - 0.5 * this.cursorTired);
+        // The cursor is on the glass: it comes to the front for it, or a shy one draws back from it.
+        this.depthGoal = this.chaseMode === 'wary' ? this.within(body, 0.55, 0.9) : this.within(body, 0, 0.2);
+        break;
+      }
       case 'dash': {
         // Stamina sets how long the burst lasts and how many dashes it strings together.
         const st = s.abilities.stamina;
@@ -940,12 +982,17 @@ export class Brain {
     const span = b.right - b.left;
     const W = maxHalfWidth(body.length, s.stage);
     const room = (dir: number) => (dir > 0 ? b.right - 6 - body.x : body.x - (b.left + 6));
-    let dir: number = body.facing;
-    const reverse = !first && Math.random() < 0.45 + 0.35 * ab.agility;
-    if (reverse || room(dir) < Math.max(0.25 * span, body.length)) dir = -dir;
-    // Each dash covers what a second or so at its burst speed carries it.
+    // Each dash covers what a second or so at its burst speed carries it, and never less than most of
+    // its body length, so it never turns back and forth on the spot.
     const fast = 1.6 * body.cruise * (1.3 + 1.1 * ab.speed);
-    const run = clamp(fast * rnd(0.8, 1.3), Math.min(16, 0.15 * span), Math.max(16, Math.min(0.6 * span, room(dir))));
+    const least = Math.max(Math.min(16, 0.15 * span), 0.8 * body.length);
+    let dir: number = body.facing;
+    let reverse = !first && Math.random() < 0.45 + 0.35 * ab.agility && room(-dir) >= least;
+    if (!reverse && room(dir) < Math.max(0.25 * span, body.length) && room(-dir) >= least) reverse = true;
+    if (reverse) dir = -dir;
+    // A fish too big for the room left either way ends its burst with this dash.
+    if (room(dir) < least) this.count = Math.min(this.count, 1);
+    const run = clamp(fast * rnd(0.8, 1.3), Math.min(least, room(dir)), Math.max(least, Math.min(0.6 * span, room(dir))));
     const slant = reverse ? rnd(-0.25, 0.25) : (Math.random() < 0.5 ? -1 : 1) * rnd(0.2, 0.35 + 0.5 * ab.agility);
     const floor = s.gravelY + (s.backFloorY - s.gravelY) * clamp01(this.depthGoal);
     let y = body.y + slant * run;
@@ -954,6 +1001,27 @@ export class Brain {
     this.target = { x: clamp(body.x + dir * run, b.left + 6, b.right - 6), y: clamp(y, b.top + 6, Math.max(b.top + 6, floor - W - 4)) };
     // A dash that cannot reach its mark in good time is ended there, turn and all.
     this.subUntil = s.time + 0.8 + run / Math.max(4, 0.6 * fast);
+  }
+
+  /**
+   * How the fish takes a mouse cursor resting in the water, and how much it wants to: a bold fish
+   * comes to look at a still cursor near it, a playful one chases a cursor that moves, a shy one
+   * keeps away from one that comes near. Each fades as the fish tires of the cursor.
+   */
+  private cursorDrive(body: FishBody, s: Senses): { mode: 'inspect' | 'chase' | 'wary'; score: number } {
+    const p = s.pointer;
+    if (!p?.hover || this.fear > 0.3) return { mode: 'inspect', score: 0 };
+    const t = s.traits;
+    const near = clamp01(1 - dist(body.x, body.y, p.x, p.y) / (70 + body.length));
+    const moving = p.idleFor < 0.5 && this.cursorSpeed > 6;
+    const options = [
+      { mode: 'inspect' as const, v: moving ? 0 : near * t.boldness * (0.4 + 0.6 * t.curiosity) },
+      { mode: 'chase' as const, v: moving ? (0.4 + 0.6 * near) * t.playfulness * (0.5 + 0.5 * t.boldness) : 0 },
+      { mode: 'wary' as const, v: near * clamp01((0.45 - t.boldness) / 0.3) },
+    ];
+    const best = options.reduce((a, b) => (b.v > a.v ? b : a));
+    const ill = s.health < 0.5 ? s.health * 2 : 1;
+    return { mode: best.mode, score: best.v * 0.9 * (1 - this.cursorTired) * (1 - 0.7 * s.night) * ill };
   }
 
   /** A burst of energy is over: the fish is a little tired and needs a while before the next, more if it has little stamina. */
@@ -1301,6 +1369,49 @@ export class Brain {
         this.lookAt = { x: best.x, y: best.y };
         if (bestD < W + best.r + 2) out.pops.push(best.id);
         return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
+      }
+      case 'chase': {
+        const p = s.pointer?.hover ? s.pointer : null;
+        // The cursor went: over the HUD, out of the water, or pressed. The game is over.
+        if (!p) {
+          this.until = 0;
+          return cmd(body.x, body.y, 0);
+        }
+        this.lookAt = { x: p.x, y: p.y };
+        const d = dist(body.x, body.y, p.x, p.y);
+        const ab = s.abilities;
+        if (this.chaseMode === 'chase') {
+          // A cursor that stops is no longer a game; after a moment the fish goes back to its own business.
+          if (this.cursorSpeed < 3 && p.idleFor > 1) this.chaseOffSince ||= now;
+          else this.chaseOffSince = 0;
+          if (this.chaseOffSince && now - this.chaseOffSince > 1.5) this.until = now;
+          // It chases in short bursts: a dash at it, a breath, another dash.
+          if (now >= this.subUntil) {
+            this.sub = this.sub === 1 ? 0 : 1;
+            this.subUntil = now + (this.sub === 1 ? rnd(0.5, 0.9) + 0.6 * ab.stamina : rnd(0.5, 1.3) * (1.3 - ab.stamina));
+            if (this.sub === 1) this.chaseBursts += 1;
+          }
+          const fast = this.sub === 1;
+          const speed = fast ? cruise * (1.3 + 1.1 * ab.speed) : cruise * 0.45;
+          return { ...cmd(p.x, p.y, speed, 6 + W, fast ? 0.5 + 0.3 * ab.agility : 0.1, true, 0), free: true, near: 4 + W, accel: ab.accel, turn: 1 + 0.6 * ab.agility };
+        }
+        if (this.chaseMode === 'wary') {
+          // It keeps its distance: if the cursor comes near it backs off, away from it, then waits there watching it.
+          const keep = 40 + body.length * 0.6;
+          if (d >= keep) return { ...cmd(body.x, body.y, 0, 6, 0, true, 0.05), near: hold };
+          const ux = (body.x - p.x) / (d || 1);
+          const uy = (body.y - p.y) / (d || 1);
+          const floor = s.gravelY + (s.backFloorY - s.gravelY) * clamp01(this.depthGoal);
+          const tx = clamp(p.x + ux * (keep + 10), b.left + 6, b.right - 6);
+          const ty = clamp(p.y + uy * (keep + 10), b.top + 4, floor - W - 3);
+          return { ...cmd(tx, ty, cruise * 0.9, 10, 0.2, true, 0.05), stop: true, near: hold };
+        }
+        // A bold fish comes up to a still cursor and looks at it, its snout just short of it.
+        if (p.idleFor < 0.5 && this.cursorSpeed > 12) this.until = Math.min(this.until, now + 1);
+        const side = body.x < p.x ? -1 : 1;
+        const spot = { x: clamp(p.x + side * (3 + W), b.left + 2, b.right - 2), y: p.y };
+        if (dist(body.x, body.y, spot.x, spot.y) > hold) return { ...cmd(spot.x, spot.y, cruise * 0.8, 14, 0.05, true, 0.1), stop: true, near: hold };
+        return { ...cmd(p.x, p.y, cruise * 0.15, 30, 0, true, 0.05), stop: true, near: hold };
       }
       case 'dash': {
         const ab = s.abilities;

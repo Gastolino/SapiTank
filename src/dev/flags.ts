@@ -81,6 +81,7 @@ export const describeBehaviour = (id: string): string =>
       startle: 'fleeing a fright',
       play: 'playing a game',
       dash: 'dashing about in a burst of energy',
+      chase: 'playing with your cursor',
       dead: 'dead',
       none: 'still',
       egg: 'still an egg',

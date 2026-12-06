@@ -514,3 +514,76 @@ describe('bursts of energy', () => {
       }
   });
 });
+
+describe('a mouse cursor in the water, on a computer', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  /** Runs a fish of a temperament for some minutes with a cursor resting in the water, moving or still; on a phone no finger is down. */
+  const withCursor = (traits: Partial<Record<'boldness' | 'playfulness' | 'curiosity', number>>, how: 'moving' | 'still' | 'touch', minutes = 2) => {
+    const { s, g, scene, c } = tank(23, 10, 22);
+    Object.assign(s.fish!.traits, traits);
+    let chasing = 0;
+    let frames = 0;
+    let near = 0;
+    const gaps: number[] = [];
+    const folds: number[] = [];
+    let inPlace = 0;
+    let was = false;
+    let from: { x: number; y: number } | null = null;
+    for (let f = 0; f < minutes * 3600; f++) {
+      const t = f / 60;
+      const p = how === 'moving' ? { x: 128 + 70 * Math.sin(t * 1.3), y: 75 + 30 * Math.sin(t * 0.9), idleFor: 0 } : { x: 110, y: 80, idleFor: t };
+      const pv = how === 'touch' ? null : { ...p, down: false, dragging: false, hover: true };
+      c.sync(s, g, scene);
+      c.update(1 / 60, s, g, scene, pv, null, 1);
+      scene.update(1 / 60, s, g);
+      if (f % 60 === 0) advance(s, 1, { ownerPresent: true });
+      const b = c.body!;
+      frames++;
+      const gap = Math.hypot(b.x - p.x, b.y - p.y);
+      if (c.brain.current === 'chase') {
+        chasing++;
+        gaps.push(gap);
+        if (!b.flipping) folds.push(foldOf(b));
+      }
+      if (gap < 20 + b.length * 0.3) near++;
+      const mid = { x: b.joints[MID_PIVOT].x, y: b.joints[MID_PIVOT].y };
+      if (b.flipping && !was && from && Math.hypot(mid.x - from.x, mid.y - from.y) < 0.5 * b.length) inPlace++;
+      if (!b.flipping && was) from = mid;
+      was = b.flipping;
+    }
+    gaps.sort((a, b) => a - b);
+    return { chasing: chasing / frames, near: near / frames, gap: gaps[Math.floor(gaps.length / 2)] ?? Infinity, folds, inPlace, minutes };
+  };
+
+  it('is chased in short bursts by a playful fish, which tires of it, without folding or twirling', () => {
+    Math.random = seeded(7);
+    const m = withCursor({ boldness: 0.75, playfulness: 0.9, curiosity: 0.6 }, 'moving', 3);
+    expect(m.chasing).toBeGreaterThan(0.05);
+    // It tires of it: not endless.
+    expect(m.chasing).toBeLessThan(0.6);
+    expect(Math.max(...m.folds)).toBeLessThan((5 * Math.PI) / 6);
+    expect(m.folds.filter((f) => f > Math.PI / 2).length / m.folds.length).toBeLessThan(0.05);
+    // No more turns on the spot than ordinary swimming makes, about one a minute.
+    expect(m.inPlace / m.minutes).toBeLessThan(2.5);
+  });
+
+  it('draws a bold fish to look at a still cursor near it, and keeps a shy fish away', () => {
+    Math.random = seeded(9);
+    const bold = withCursor({ boldness: 0.85, playfulness: 0.3, curiosity: 0.8 }, 'still');
+    const shy = withCursor({ boldness: 0.1, playfulness: 0.3, curiosity: 0.8 }, 'still');
+    expect(bold.chasing).toBeGreaterThan(0.05);
+    expect(bold.gap).toBeLessThan(25);
+    expect(shy.gap).toBeGreaterThan(30);
+    expect(shy.near).toBeLessThan(bold.near);
+  });
+
+  it('is left alone on a phone, where only a finger held in the water leads the fish', () => {
+    Math.random = seeded(11);
+    const m = withCursor({ boldness: 0.85, playfulness: 0.9 }, 'touch');
+    expect(m.chasing).toBe(0);
+  });
+});

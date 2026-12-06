@@ -627,6 +627,9 @@ const pointer = {
   startY: 0,
   startT: 0,
   lastMove: 0,
+  /** Where the pointer is in UI pixels, to tell the HUD's controls from the water. */
+  ux: 0,
+  uy: 0,
 };
 
 const toTank = (e: PointerEvent) => {
@@ -653,15 +656,22 @@ canvas.addEventListener('pointerdown', (e) => {
     dragging: false,
     inside: true,
     touch: e.pointerType !== 'mouse',
+    ux: u.x,
+    uy: u.y,
   });
   pointer.ui = hud.pointerDown(u.x, u.y);
 });
 
 canvas.addEventListener('pointermove', (e) => {
   const t = toTank(e);
+  const u = toUi(e);
   pointer.x = t.x;
   pointer.y = t.y;
+  pointer.ux = u.x;
+  pointer.uy = u.y;
   pointer.inside = true;
+  // A mouse moves without being pressed; a finger only while it touches, so this tells them apart before any press.
+  if (!pointer.down) pointer.touch = e.pointerType !== 'mouse';
   pointer.lastMove = performance.now();
   if (pointer.down && dist(t.x, t.y, pointer.startX, pointer.startY) > 4) pointer.dragging = true;
 });
@@ -680,6 +690,25 @@ canvas.addEventListener('pointerleave', () => {
   if (!pointer.down) pointer.inside = false;
 });
 
+/**
+ * Whether the pointer is a mouse cursor resting in the water on its own, which the fish may come
+ * to on a computer without a click: not pressed, inside the water, not over the HUD or a panel,
+ * and not while a game or a sheet has the owner's attention. On a phone the fish follows only a
+ * finger held and dragged through the water.
+ */
+const hovering = (): boolean =>
+  pointer.inside &&
+  !pointer.touch &&
+  !pointer.down &&
+  !game &&
+  !sheet.isOpen &&
+  !namePromptOpen &&
+  pointer.x > geom.left + 1 &&
+  pointer.x < geom.right - 1 &&
+  pointer.y > geom.surfaceY + 2 &&
+  pointer.y < geom.gravelY - 1 &&
+  !hud.covers(pointer.ux, pointer.uy);
+
 const pointerView = (): PointerView | null =>
   pointer.inside && (!pointer.touch || pointer.down)
     ? {
@@ -688,6 +717,7 @@ const pointerView = (): PointerView | null =>
         down: pointer.down && !pointer.ui,
         dragging: pointer.dragging && !pointer.ui,
         idleFor: (performance.now() - pointer.lastMove) / 1000,
+        hover: hovering(),
       }
     : null;
 
