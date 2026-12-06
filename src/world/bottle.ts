@@ -267,12 +267,13 @@ export const shouldWarn = (s: WorldState): boolean => bottleOf(s).warned < WARNI
 
 /**
  * The owner closed the fish's message: it leaves the world at once. `warned` says the owner was
- * warned first; after the third warning, closing asks no more.
+ * warned first; after the third warning, closing asks no more. `t`, when given, is when the message
+ * the owner read went in, so a newer one the fish has put in meanwhile is never closed unread.
  */
-export const ownerClose = (s: WorldState, warned: boolean): boolean => {
+export const ownerClose = (s: WorldState, warned: boolean, t?: number): boolean => {
   const b = bottleOf(s);
   if (warned) b.warned = Math.min(WARNINGS, b.warned + 1);
-  if (b.message?.from !== 'fish') return false;
+  if (b.message?.from !== 'fish' || (t !== undefined && b.message.t !== t)) return false;
   b.message = null;
   b.told = true;
   b.counts.ownerRead += 1;

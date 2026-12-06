@@ -9,6 +9,10 @@ import { bottleShape } from '../src/tank/bottle';
 import { bottleOf, fishReads, fishWrites, moveBottle, ownerWrite, setOutbox } from '../src/world/bottle';
 import { angleDiff } from '../src/util/math';
 import type { WorldState } from '../src/world/types';
+import { SAVE_KEY, save } from '../src/world/save';
+import { MindLink } from '../src/mind/link';
+import { BottleTalk } from '../src/mind/bottleTalk';
+import { buildReport, reportToShortText, reportToText } from '../src/dev/report';
 
 /** A seeded stand-in for Math.random, so a run of motion is the same every time. */
 const seeded = (seed: number) => {
@@ -194,5 +198,71 @@ describe('the fish at the message bottle', () => {
     c.bottleOpen = true;
     for (let f = 0; f < 120 * 60 && !read; f++) if (tick() === 'read') read++;
     expect(read).toBe(1);
+  });
+});
+
+describe('the owner’s words, once the fish has read them', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('are kept nowhere: not in the world, its save, its event log, the telemetry, the report or the mind’s link', async () => {
+    Math.random = seeded(43);
+    const MARK = 'MARKER-NOWHERE-5813';
+    const { s, g, scene, c } = tank(23, 11, 22);
+    s.fish!.mind = 10;
+    for (let i = 0; i < 60; i++) {
+      c.sync(s, g, scene);
+      c.update(1 / 60, s, g, scene, null, null, 1);
+    }
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    } as Storage;
+    ownerWrite(s, `${MARK} hello little fish`);
+    // While it waits unread, the save holds it, and only the save.
+    save(storage, s);
+    expect(store.get(SAVE_KEY)).toContain(MARK);
+    const asked: string[] = [];
+    const link = new MindLink({ use: async () => ({ json: async (input: string) => (asked.push(input), { thought: 'hm', kind: 'kind', joke: false, reply: 'HELLO' }) }) });
+    await link.ready;
+    const talk = new BottleTalk(link, () => 0, () => 0.5);
+    const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
+    br.force('bottle', 'done', c.body!, c.senses(s, g, scene, null, null));
+    br.lastCheck = 1e9;
+    let pending: Promise<void> | null = null;
+    for (let f = 0; f < 60 * 60 && !pending; f++) {
+      c.sync(s, g, scene);
+      const out = c.update(1 / 60, s, g, scene, null, null, 1);
+      scene.update(1 / 60, s, g);
+      if (f % 60 === 0) advance(s, 1, { ownerPresent: true });
+      if (out.bottle) pending = talk.fishAt(s, out.bottle);
+    }
+    expect(pending).not.toBeNull();
+    // As the page does, the save follows the read at once.
+    save(storage, s);
+    await pending;
+    expect(asked.some((q) => q.includes(MARK))).toBe(true);
+    const report = buildReport({ world: s, brain: c.brain, body: c.body, telemetry: c.telemetry, flags: [], build: 't', realNow: 0, speed: 1, fps: 60, windowSec: 600 });
+    const places: Record<string, string> = {
+      world: JSON.stringify(s),
+      save: store.get(SAVE_KEY) ?? '',
+      events: JSON.stringify(s.events),
+      careLog: JSON.stringify(s.careLog),
+      telemetry: JSON.stringify(c.telemetry),
+      brain: JSON.stringify(c.brain),
+      report: reportToText(report, [], s),
+      short: reportToShortText(report, []),
+      talk: JSON.stringify(talk),
+      link: JSON.stringify(link),
+    };
+    for (const [where, text] of Object.entries(places)) expect(text, where).not.toContain(MARK);
+    expect(bottleOf(s).outbox?.text).toBe('HELLO');
   });
 });

@@ -63,6 +63,7 @@ import type { Flag } from './flags';
 import { describeBehaviour } from './flags';
 import type { ForecastResult } from './forecast';
 import { BUILD } from './build';
+import { bottleReportLines } from '../world/bottle';
 
 export type Level = 'ok' | 'watch' | 'bad';
 
@@ -601,6 +602,8 @@ const careSection = (s: WorldState, input: ReportInput): RSection => {
     lines.push({ label: 'WISHES', value: `${yes} OF ${s.wishLog.length} WANTED`, note: `LATEST: ${recent}. JUDGED BY ${judge}; THE FISH'S OWN NUMBERS DECIDED.` });
   }
   if (s.want) lines.push({ label: 'WANTS BY ITSELF', value: up(s.want.kind), note: `FOR ${span(s.simTime - s.want.since)}; IT LAPSES AFTER A DAY.` });
+  // The message bottle: how many messages went each way, never their words.
+  lines.push(...bottleReportLines(s, fish?.alive ? mindStageOf(fish) : null));
   // What stands in the tank, layer by layer, and what waits in the store.
   const layerList = (layer: number): string => {
     const parts: string[] = [];

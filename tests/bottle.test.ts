@@ -27,6 +27,7 @@ import {
 } from '../src/world/bottle';
 import { channelSum } from '../src/world/biology';
 import type { WorldState } from '../src/world/types';
+import { Hud } from '../src/ui/hud';
 
 const START = Date.UTC(2026, 0, 1, 10);
 const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
@@ -266,5 +267,16 @@ describe('the developer save file', () => {
     const text = JSON.stringify(s, (k, v: unknown) => (k === 'bottle' ? maskBottle(v) : v));
     expect(text).not.toContain('MARKER-SAVEFILE-5150');
     expect(text).toContain('[26 CHARACTERS]');
+  });
+});
+
+describe('moving the bottle in arrange mode', () => {
+  it('gives the pointer a job until the bottle is put down, and any change of mode puts it down', () => {
+    const hud = new Hud(() => {});
+    expect(hud.covers(60, 50)).toBe(false);
+    hud.movingBottle = true;
+    expect(hud.covers(60, 50)).toBe(true);
+    hud.clearModes();
+    expect(hud.movingBottle).toBe(false);
   });
 });

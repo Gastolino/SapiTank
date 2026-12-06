@@ -73,6 +73,11 @@ import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
+import { BottleTalk } from './mind/bottleTalk';
+import { BottleSheet } from './ui/bottleSheet';
+import { bottleHit } from './tank/bottle';
+import { bottleOf, maskBottle, moveBottle } from './world/bottle';
+import { bottleHooks } from './dev/bottleDebug';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -215,6 +220,9 @@ try {
 } catch {
   storage.removeItem(REST_KEY);
 }
+/** The message bottle: the fish's mind answers through the same link as wishes, and the sheet is where the owner writes and reads. */
+const talk = new BottleTalk(mind);
+const bottleSheet = new BottleSheet(sheet, (text, seconds) => hud.toast(text, seconds), () => world, talk, () => save(storage, world));
 /** The question out to the mind, if any: what was offered, from which page, to which fish in which tank. */
 let pendingAsk: { world: WorldState; bornAt: number; words: string; page: WishKind | null } | null = null;
 /** Whether the fish is drawn behind the front layer, changed only where it overlaps nothing there. */
@@ -477,7 +485,8 @@ function exportReport(format: 'short' | 'full' | 'save' = 'short'): void {
     // What things are, as compared, can be the mind's own word, so the save file shows stand-ins for it.
     save: () =>
       JSON.stringify({ build: buildLabel(), savedAtReal: Date.now(), state: world }, (key, value: unknown) =>
-        (key === 'ident' || key === 'named') && typeof value === 'string' ? maskKey(value) : value,
+        // A message waiting in the bottle shows only how long it is.
+        key === 'bottle' ? maskBottle(value) : (key === 'ident' || key === 'named') && typeof value === 'string' ? maskKey(value) : value,
       ),
   };
   const hints = {
@@ -561,6 +570,12 @@ if (SANDBOX && loaded.fresh) {
 } else if (loaded.awaySeconds > 600) {
   hud.away = { seconds: loaded.awaySeconds, events: [...loaded.awayEvents.map((e) => e.text), ...noticeLines(world)] };
   hud.panel = 'away';
+}
+
+{
+  // A message from the fish waits unread: the owner is told once.
+  const note = talk.arrivalNotice(world);
+  if (note) hud.toast(note, 6);
 }
 
 // ------------------------------------------------------------ layout
@@ -790,7 +805,19 @@ function tankTap(x: number, y: number): void {
     hud.placingWish = null;
     return;
   }
+  if (hud.movingBottle) {
+    moveBottle(world, fromX(geom, x));
+    hud.movingBottle = false;
+    hud.toast('THE BOTTLE LIES THERE NOW.');
+    return;
+  }
   if (hud.arranging) {
+    // The bottle cannot be taken out or sold; it can be moved along the gravel.
+    if (bottleHit(geom, bottleOf(world), x, y)) {
+      hud.clearModes();
+      hud.movingBottle = true;
+      return;
+    }
     const hit = thingAt(x, y);
     hud.toast(!hit ? 'TAP RIGHT ON A ROCK, THE CAVE OR A PLANT.' : hit.kind === 'plant' ? removePlant(world, hit.id) : removeDecor(world, hit.id));
     return;
@@ -802,6 +829,10 @@ function tankTap(x: number, y: number): void {
       if (d < 9 && (!best || d < best.d)) best = { id: p.id, d };
     }
     hud.toast(best ? trimPlant(world, best.id) ?? 'TRIMMED.' : 'THERE IS NO PLANT THERE.');
+    return;
+  }
+  if (bottleHit(geom, bottleOf(world), x, y)) {
+    bottleSheet.open();
     return;
   }
   scene.tap(x, y);
@@ -911,6 +942,7 @@ function devAction(action: string): void {
       break;
     case 'reset':
       cancelAsk();
+      talk.cancel();
       wipe(storage);
       world = SANDBOX ? sandboxWorld(freshSeed(), Date.now(), tzNow()) : createWorld(freshSeed(), Date.now(), tzNow());
       creature = new Creature();
@@ -998,6 +1030,8 @@ promptForm.addEventListener('submit', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
+    // A message from the fish on show leaves the world now, so no save keeps it.
+    bottleSheet.hidden();
     save(storage, world);
     return;
   }
@@ -1013,8 +1047,13 @@ document.addEventListener('visibilitychange', () => {
     lastSeq = world.eventSeq;
   }
   if (away > 120) pendingArrival = away / 3600;
+  const note = talk.arrivalNotice(world);
+  if (note) hud.toast(note, 6);
 });
-window.addEventListener('pagehide', () => save(storage, world));
+window.addEventListener('pagehide', () => {
+  bottleSheet.hidden();
+  save(storage, world);
+});
 
 // ------------------------------------------------------------ frame loop
 
@@ -1073,8 +1112,16 @@ const frame = (now: number): void => {
   creature.askable = mind.gate === 'open' && !resting;
   const q = hud.hitAt('?');
   creature.askX = q ? (q.x * uiScale) / tankScale : null;
+  // The fish goes to read only while its mind is free to answer what it reads.
+  creature.bottleOpen = talk.free;
   const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
   if (game) for (const id of out.pops) game.fishPop(id);
+  if (out.bottle) {
+    // The fish read the owner's message, which has left the world, or put in its own; the save follows at once.
+    void talk.fishAt(world, out.bottle);
+    save(storage, world);
+  }
+  talk.tick(world);
   scene.update(dt, world, geom);
 
   // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
@@ -1242,6 +1289,17 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
       return forecast;
     },
     shortText: () => reportToShortText(makeReport(), flags.list),
+    /** The message bottle, for checks and screenshots: its state shows how long a message is, never its words. */
+    bottle: bottleHooks({
+      world: () => world,
+      geom: () => geom,
+      tankScale: () => tankScale,
+      creature: () => creature,
+      senses: () => creature.senses(world, geom, scene, pointerView(), null),
+      talk,
+      sheet: bottleSheet,
+      hud,
+    }),
     exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
   };
 }
