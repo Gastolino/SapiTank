@@ -832,7 +832,7 @@ function handleCommand(c: HudCommand): void {
       return;
     case 'start-game': {
       const info = GAMES.find((g) => g.id === c.id);
-      if (!info?.available || !world.fish?.alive) return;
+      if (!info?.available || !info.create || !world.fish?.alive) return;
       hud.clearModes();
       hud.panel = 'none';
       const skin = c.skin !== undefined ? world.wishes.find((w) => w.id === c.skin)?.sprite ?? null : null;
