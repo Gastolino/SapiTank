@@ -1,8 +1,9 @@
 /**
- * The message bottle as the tank draws it: a corked bottle lying on the front
- * gravel, its mouth toward the middle of the tank, in the tank's two colours.
- * Empty, it shows only dark glass with a glint; holding a message, a small
- * swirled paper shows inside, the same whoever wrote it.
+ * The message bottle as the tank draws it: a corked bottle standing on the front
+ * gravel and leaning toward the middle of the tank, a spiral shell, a scallop and
+ * a starfish at its foot, in the tank's two colours. Empty, it shows only dark
+ * glass with a glint; holding a message, a rolled paper stands inside, light
+ * against the dark glass, the same whoever wrote it.
  */
 import { INK, PAPER, dither } from '../render/raster';
 import type { Raster } from '../render/raster';
@@ -11,26 +12,94 @@ import type { TankGeom } from './geom';
 import type { Bottle } from '../world/bottle';
 
 /**
- * The bottle with its mouth to the right: '#' glass, 'g' the inside of the glass, dark with a faint
- * sheen toward the top, 'h' a glint on it, 'c' the cork, '.' clear. With its mouth to the left it
- * is this mirrored.
+ * The bottle leaning right: '#' and 'h' light (glass, a glint, the shells' lines), 'o' dark (the
+ * inside of the glass and of the shells), 'c' the cork, 'q' a little sand settled in the glass,
+ * ':' the starfish, '.' clear. Leaning left it is this mirrored. The owner chose this drawing on
+ * 6 December 2026 from six made after a picture of theirs.
  */
-const SHAPE = [
-  '..############..........',
-  '.#ghhhhggggggg##........',
-  '#ghggggggggggggg##......',
-  '#ggggggggggggggg#####ccc',
-  '#ggggggggggggggggggggccc',
-  '#ggggggggggggggg#####ccc',
-  '#gggggggggggggg##.......',
-  '.#gggggggggggg##........',
-  '..############..........',
+const EMPTY = [
+  '...............ccccc..........',
+  '...............ccccc..........',
+  '..............#ccc#...........',
+  '..............#ccc#...........',
+  '..............#ooo#...........',
+  '..............#hoo#...........',
+  '..............#hoo#...........',
+  '.............#ooo#............',
+  '.............#ooo#............',
+  '............#ooooo#...........',
+  '...........#ooooooo#..........',
+  '..........#ooooooooh#.........',
+  '........##hooooooooo#.........',
+  '........#ohooooooooo#.........',
+  '........#ohooooooooo#.........',
+  '........#ohooooooooo#.........',
+  '........#ohooooooooo#.........',
+  '.......#ohooooooooo#..........',
+  '...#####ooooooooooo#..........',
+  '.##oooo#ooooooooooo#....#.....',
+  '#oo###o#ooooooooooo#...#:#....',
+  '#o#ooo#o#o#####oooo#...#:#....',
+  '#o#o#oo#o#o#o#o#oo#..##:::##..',
+  '#o#oo#o##o#o#o#o#o#...#:::#...',
+  '#oo##oo##o#o#o#o#o#....#:#....',
+  '.#ooooo#q#o#o#o#qq#...#:.:#...',
+  '..################....#...#...',
+  '...........#.#................',
 ];
-/** The rolled paper inside, drawn in ink over the dark glass, its curl toward the bottle's base. */
-const PAPER_ROLL = ['.########.', '#.#......#', '#..#.....#', '.########.'];
+/** The same bottle holding a message: a rolled paper stands in it, its curl at the top. */
+const FULL = [
+  '...............ccccc..........',
+  '...............ccccc..........',
+  '..............#ccc#...........',
+  '..............#ccc#...........',
+  '..............#ooo#...........',
+  '..............#hoo#...........',
+  '..............#hoo#...........',
+  '.............#ooo#............',
+  '.............#ooo#............',
+  '............#ooooo#...........',
+  '...........#ooooooo#..........',
+  '..........#ooooooooh#.........',
+  '........##hooooooooo#.........',
+  '........#ohoo###oooo#.........',
+  '........#oho#ooo#ooo#.........',
+  '........#oho#o#o#ooo#.........',
+  '........#oho#oo##ooo#.........',
+  '.......#oho#####ooo#..........',
+  '...#####ooo###o#ooo#..........',
+  '.##oooo#ooo###o#ooo#....#.....',
+  '#oo###o#ooo###o#ooo#...#:#....',
+  '#o#ooo#o#o######ooo#...#:#....',
+  '#o#o#oo#o#o#o#o#oo#..##:::##..',
+  '#o#oo#o##o#o#o#o#o#...#:::#...',
+  '#oo##oo##o#o#o#o#o#....#:#....',
+  '.#ooooo#q#o#o#o#qq#...#:.:#...',
+  '..################....#...#...',
+  '...........#.#................',
+];
 
-export const BOTTLE_W = SHAPE[0].length;
-export const BOTTLE_H = SHAPE.length;
+export const BOTTLE_W = EMPTY[0].length;
+export const BOTTLE_H = EMPTY.length;
+/** How many of its bottom rows sit in the gravel. */
+const SINK = 2;
+/** The cork's columns and rows in the drawing, where the fish noses it. */
+const CORK = (() => {
+  let x0 = BOTTLE_W;
+  let x1 = -1;
+  let y0 = BOTTLE_H;
+  let y1 = -1;
+  EMPTY.forEach((row, y) =>
+    [...row].forEach((c, x) => {
+      if (c !== 'c') return;
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
+    }),
+  );
+  return { x0, x1, y0, y1 };
+})();
 
 export interface BottleShape {
   /** Top left of the drawing, in tank pixels. */
@@ -44,14 +113,15 @@ export interface BottleShape {
   hit: { x0: number; x1: number; y0: number; y1: number };
 }
 
-/** Where the bottle lies: on the front gravel, half sunk in it, its mouth toward the middle of the tank. */
+/** Where the bottle stands: on the front gravel, its foot sunk in it, leaning toward the middle of the tank, its cork that way. */
 export const bottleShape = (g: TankGeom, b: Pick<Bottle, 'fx'>): BottleShape => {
   const cx = Math.round(toX(g, b.fx));
   const dir: 1 | -1 = b.fx < 0.5 ? 1 : -1;
   const x0 = cx - Math.floor(BOTTLE_W / 2);
-  const y0 = g.gravelY - BOTTLE_H + 1;
-  const mouth = { x: dir > 0 ? x0 + BOTTLE_W : x0 - 1, y: y0 + Math.floor(BOTTLE_H / 2) };
-  return { x0, y0, dir, mouth, hit: { x0: x0 - 4, x1: x0 + BOTTLE_W + 4, y0: y0 - 5, y1: y0 + BOTTLE_H + 3 } };
+  const y0 = g.gravelY + SINK - (BOTTLE_H - 1);
+  // Just beside the cork, on the side it leans toward, halfway down it.
+  const mouth = { x: dir > 0 ? x0 + CORK.x1 + 1 : x0 + (BOTTLE_W - 1 - CORK.x1) - 1, y: y0 + CORK.y1 + 2 };
+  return { x0, dir, y0, mouth, hit: { x0: x0 - 3, x1: x0 + BOTTLE_W + 3, y0: y0 - 4, y1: y0 + BOTTLE_H + 2 } };
 };
 
 /** Whether a tap at (x, y), in tank pixels, lands on the bottle. */
@@ -63,9 +133,10 @@ export const bottleHit = (g: TankGeom, b: Pick<Bottle, 'fx'>, x: number, y: numb
 /** Draws the bottle, and the paper inside it when it holds a message. */
 export const drawBottle = (r: Raster, g: TankGeom, b: Pick<Bottle, 'fx' | 'message'>): void => {
   const sh = bottleShape(g, b);
+  const rows = b.message ? FULL : EMPTY;
   const at = (i: number) => (sh.dir > 0 ? i : BOTTLE_W - 1 - i);
-  const solid = (i: number, y: number) => (SHAPE[y]?.[i] ?? '.') !== '.';
-  // A dark rim round the glass keeps it apart from the speckled gravel it lies in.
+  const solid = (i: number, y: number) => (rows[y]?.[i] ?? '.') !== '.';
+  // A dark rim round it all keeps it apart from the speckled gravel it stands in.
   for (let y = -1; y <= BOTTLE_H; y++)
     for (let i = -1; i <= BOTTLE_W; i++) {
       if (solid(i, y)) continue;
@@ -75,19 +146,15 @@ export const drawBottle = (r: Raster, g: TankGeom, b: Pick<Bottle, 'fx' | 'messa
     }
   for (let y = 0; y < BOTTLE_H; y++)
     for (let i = 0; i < BOTTLE_W; i++) {
-      const c = SHAPE[y][i];
+      const c = rows[y][i];
       const px = sh.x0 + at(i);
       const py = sh.y0 + y;
       if (c === '#' || c === 'h') r.seti(px, py, INK);
-      // The glass: dark, with a faint sheen of light in its upper half.
-      else if (c === 'g') r.seti(px, py, y === 2 && dither(px, py, 4) ? INK : PAPER);
-      // The cork is ink with a grain of dark pores.
+      else if (c === 'o') r.seti(px, py, PAPER);
+      // The cork is light with a grain of dark pores.
       else if (c === 'c') r.seti(px, py, (px * 2 + py) % 5 === 0 ? PAPER : INK);
+      // A little sand settled in the glass, and the starfish's speckle.
+      else if (c === 'q') r.seti(px, py, dither(px, py, 2) ? INK : PAPER);
+      else if (c === ':') r.seti(px, py, dither(px, py, 8) ? INK : PAPER);
     }
-  if (!b.message) return;
-  const w = PAPER_ROLL[0].length;
-  // The paper lies in the body of the bottle, in the dark below the sheen, its curl toward the base.
-  const left = 3;
-  for (let y = 0; y < PAPER_ROLL.length; y++)
-    for (let i = 0; i < w; i++) if (PAPER_ROLL[y][i] === '#') r.seti(sh.x0 + at(left + i), sh.y0 + 3 + y, INK);
 };

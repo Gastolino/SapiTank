@@ -9,7 +9,7 @@ import { MIND_THRESHOLDS, STAGE_START } from '../world/constants';
 import { bottleOf, cleanReply, fishWrites, maskBottle, ownerWrite, setOutbox } from '../world/bottle';
 import type { MarkName } from '../world/bottle';
 import type { WorldState } from '../world/types';
-import { bottleShape } from '../tank/bottle';
+import { BOTTLE_H, BOTTLE_W, bottleShape } from '../tank/bottle';
 import type { TankGeom } from '../tank/geom';
 import type { Creature } from '../creature/creature';
 import type { Senses } from '../creature/brain';
@@ -39,7 +39,7 @@ export const bottleHooks = (d: BottleDebugDeps) => ({
   get at() {
     const sh = bottleShape(d.geom(), bottleOf(d.world()));
     const k = d.tankScale() / (window.devicePixelRatio || 1);
-    return { x: (sh.x0 + 12) * k, y: (sh.y0 + 4.5) * k, mouth: { x: sh.mouth.x * k, y: sh.mouth.y * k } };
+    return { x: (sh.x0 + BOTTLE_W / 2) * k, y: (sh.y0 + BOTTLE_H / 2) * k, mouth: { x: sh.mouth.x * k, y: sh.mouth.y * k } };
   },
   open: () => d.sheet.open(),
   write: (text: string) => ownerWrite(d.world(), text),
