@@ -16,6 +16,8 @@ import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY
 import type { TankGeom } from './geom';
 import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
+import { drawBottle } from './bottle';
+import { bottleOf } from '../world/bottle';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
 class Between extends Raster {
@@ -535,6 +537,7 @@ export class TankScene {
     for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
+    drawBottle(r, g, bottleOf(s));
     if (s.egg) this.drawEgg(r, g, s.egg);
     for (const f of this.fragments) this.drawFragment(r, f);
     for (const p of s.pellets) {

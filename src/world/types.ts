@@ -1,6 +1,7 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
 import type { Genome } from './genome';
+import type { Bottle } from './bottle';
 
 /** Personality traits, each in [0, 1]. */
 export interface Traits {
@@ -484,6 +485,8 @@ export interface WorldState {
    * over a couple of days; wary snails keep to the far glass at the back.
    */
   snailWary?: number;
+  /** The message bottle on the front gravel, the one place where owner and fish exchange words (see bottle.ts). */
+  bottle?: Bottle;
   debug: {
     enrichmentOverride: number | null;
     autoCare: AutoCare | null;

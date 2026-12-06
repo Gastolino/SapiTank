@@ -5,6 +5,7 @@ import { needDaily } from './biology';
 import { noAbilities } from './abilities';
 import type { WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
+import { migrateBottle } from './bottle';
 
 /** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. The sandbox keeps its own. */
 export const SAVE_KEY = SANDBOX ? 'sapitank.sandbox.v1' : 'sapitank.world.v1';
@@ -66,6 +67,8 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
+  // A tank from before the message bottle gets one, empty, at its usual spot.
+  migrateBottle(state);
   // A tank from before mounds has none; a mound that is not whole is dropped.
   s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
   for (const m of s.mounds) {
