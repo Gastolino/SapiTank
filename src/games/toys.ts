@@ -214,6 +214,15 @@ const ring = (r: Raster, cx: number, cy: number, rx: number, ry: number, half: -
   }
 };
 
+/**
+ * Where a treat drops in a lesson: ahead of the fish's snout, the way it swims, a third of its
+ * length on, so it swims on to the treat rather than lunging or turning for one under its nose.
+ */
+export const treatSpot = (sn: SnoutView): { x: number; y: number } => {
+  const lead = 4 + 0.35 * sn.length;
+  return { x: sn.x + Math.cos(sn.heading) * lead, y: sn.y + Math.sin(sn.heading) * lead * 0.5 - 2 };
+};
+
 // ------------------------------------------------------------ the game
 
 export interface ToyOptions {

@@ -1961,7 +1961,7 @@ export class Brain {
       this.planToy(body, s);
     };
     // In a lesson, a treat that falls beside the fish comes first.
-    if (k.lesson && s.canEat && s.time >= this.fullUntil && s.pellets.some((p) => dist(p.x, p.y, body.x, body.y) < 26 + 2 * W)) {
+    if (k.lesson && s.canEat && s.time >= this.fullUntil && s.pellets.some((p) => dist(p.x, p.y, body.x, body.y) < 26 + 2 * W + 0.4 * body.length)) {
       this.force('eat', 'food-found', body, s);
       return cmd2(body.x, body.y, 0);
     }
@@ -1987,11 +1987,11 @@ export class Brain {
       }
       case 'nose': {
         // Up to it as to a snail, slowing well before, facing it; then a touch of the snout, and a moment still.
-        // A hoop is nosed at its rim, never through it.
-        const aim = k.kind === 'hoop' ? { x: k.x - body.facing, y: k.y - k.r - 1 } : { x: k.x, y: k.y };
+        // A hoop is nosed at the near side of its ring, low down, never through it.
+        const aim = k.kind === 'hoop' ? { x: k.x - body.facing * (0.35 * k.r + 1), y: k.y + 0.6 * k.r } : { x: k.x, y: k.y };
         const reach = k.kind === 'hoop' ? 1.5 : k.r + sr + 1;
         if (this.sub === 0) {
-          const go = this.approachToy(body, s, aim, (k.kind === 'hoop' ? 0.35 * k.r : k.r) + 4 + 0.6 * W, cruise * 0.6, inWater);
+          const go = this.approachToy(body, s, aim, (k.kind === 'hoop' ? 0 : k.r) + 4 + 0.6 * W, cruise * 0.6, inWater);
           if (go) return go;
           this.sub = 1;
           this.subUntil = now + 4;

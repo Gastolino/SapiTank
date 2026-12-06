@@ -5,7 +5,7 @@ import { TankScene } from '../src/tank/scene';
 import { Creature } from '../src/creature/creature';
 import { JOINTS } from '../src/creature/body';
 import type { FishBody } from '../src/creature/body';
-import { ToyPlay } from '../src/games/toys';
+import { ToyPlay, treatSpot } from '../src/games/toys';
 import { criterionOf, endLesson, makeTaughtGame, noteLessonEvent, rewardLesson, startLesson, tickLesson } from '../src/world/teach';
 import type { Lesson } from '../src/world/teach';
 import type { TeachRole, ToyKind } from '../src/world/types';
@@ -106,9 +106,7 @@ const play = (toyKind: ToyKind, role: TeachRole, skill: number, lessonMode: bool
     }
     if (lesson && rewardAt !== null && t >= rewardAt) {
       rewardAt = null;
-      const lead = 3 + 0.15 * sn.length;
-      const tx = sn.x + Math.cos(sn.heading) * lead;
-      const ty = sn.y + Math.sin(sn.heading) * lead - 3;
+      const { x: tx, y: ty } = treatSpot(sn);
       const r = rewardLesson(s, lesson, fromX(g, tx), Math.max(0, (ty - g.surfaceY - 2) / (g.gravelY - g.surfaceY - 3)));
       if (r.ok) {
         toy.rewarded();

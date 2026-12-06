@@ -76,7 +76,7 @@ import { TAUGHT_LIMIT, answerTeachAgain, knownTeachNo, recordTaughtGame, recordT
 import type { TeachAnswer } from './world/teach';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
-import { ToyPlay } from './games/toys';
+import { ToyPlay, treatSpot } from './games/toys';
 import {
   NAME_MAX,
   SUGGESTED_NAME,
@@ -1062,14 +1062,12 @@ function startToy(id: number, asLesson: boolean): void {
   toyStartedAt = hudTime();
 }
 
-/** REWARD: a treat drops just ahead of the fish's snout, where it meets it, and the world judges whether it came at the right moment. */
+/** REWARD: a treat drops ahead of the fish's snout, where it swims on to it, and the world judges whether it came at the right moment. */
 function giveTreat(): void {
   const sn = creature.snout();
   if (!lesson || !(game instanceof ToyPlay) || !sn) return;
-  const lead = 3 + 0.15 * sn.length;
-  const tx = sn.x + Math.cos(sn.heading) * lead;
-  const ty = sn.y + Math.sin(sn.heading) * lead - 3;
-  const r = rewardLesson(world, lesson, fromX(geom, tx), clamp01((ty - geom.surfaceY - 2) / Math.max(1, geom.gravelY - geom.surfaceY - 3)));
+  const at = treatSpot(sn);
+  const r = rewardLesson(world, lesson, fromX(geom, at.x), clamp01((at.y - geom.surfaceY - 2) / Math.max(1, geom.gravelY - geom.surfaceY - 3)));
   if (!r.ok) hud.toast(r.text);
   else game.rewarded();
 }
