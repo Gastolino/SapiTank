@@ -52,6 +52,11 @@ export const scaleAt = (k: number): number => 1 - (1 - BACK_SCALE) * clamp(k, 0,
 
 /** The floor row at depth k: the back floor sits higher, as the far side of a box does. */
 export const floorAt = (g: TankGeom, k: number): number => g.gravelY - g.rise * clamp(k, 0, 1);
+/**
+ * The water's surface at depth k, seen from inside the tank: the eye is below
+ * it, so its far edge sits lower, by as much as the far floor sits higher.
+ */
+export const surfaceAt = (g: TankGeom, k: number): number => g.surfaceY + g.rise * clamp(k, 0, 1);
 
 /** The side walls at depth k. */
 export const leftAt = (g: TankGeom, k: number): number => g.left + g.inset * clamp(k, 0, 1);

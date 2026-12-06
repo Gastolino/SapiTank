@@ -12,7 +12,7 @@ import { CLEAR, INK, PAPER, Raster, dither } from '../render/raster';
 import type { Pixel, Pt } from '../render/raster';
 import type { Decor, EggState, Plant, Snail, WishItem, WorldState } from '../world/types';
 import { isLightOn, dirtOf } from '../world/world';
-import { floorAt, leftAt, rightAt, scaleAt, snailPos, toX, toXAt, toY } from './geom';
+import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
 import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
@@ -261,6 +261,19 @@ interface Bubble {
   r: number;
   vy: number;
   phase: number;
+  /** How far back it reaches the surface: 0 at the front line, 1 at the back one. */
+  z: number;
+  /** When it reached the surface, or null while it rises. */
+  surfaced: number | null;
+  /** How long it rests at the surface before it goes. */
+  linger: number;
+}
+
+/** The faint glint a bubble leaves as it goes. */
+interface Glint {
+  x: number;
+  y: number;
+  age: number;
 }
 
 interface Mote {
@@ -271,8 +284,17 @@ interface Mote {
 
 interface Ripple {
   x: number;
+  /** Where on the surface it spreads from: 0 at the front line, 1 at the back one. */
+  z: number;
   age: number;
 }
+
+/** How far apart the front and back lines of the surface are, measured along the surface, in pixels. */
+const SURFACE_DEPTH = 18;
+/** How fast a ripple spreads, in pixels a second. */
+const RIPPLE_SPEED = 12;
+/** How long a ripple lasts. */
+const RIPPLE_LIFE = 1.2;
 
 interface Fragment {
   x: number;
@@ -294,6 +316,7 @@ export class TankScene {
   bubbles: Bubble[] = [];
   motes: Mote[] = [];
   ripples: Ripple[] = [];
+  glints: Glint[] = [];
   fragments: Fragment[] = [];
   taps: TapRing[] = [];
   private gravel = new Raster(1, 1);
@@ -312,21 +335,40 @@ export class TankScene {
     if (this.bubbleTimer <= 0) {
       this.bubbleTimer = 0.12 + Math.random() * 0.35;
       const ax = toX(g, this.aeratorFx);
+      const r = Math.random() < 0.55 ? 0 : Math.random() < 0.7 ? 1 : 2;
       this.bubbles.push({
         x: ax + (Math.random() - 0.5) * 2,
         y: g.gravelY - 3,
-        r: Math.random() < 0.55 ? 0 : Math.random() < 0.7 ? 1 : 2,
+        r,
         vy: 14 + Math.random() * 10,
         phase: Math.random() * 6.28,
+        // Bubbles wander as they rise, so they come up anywhere between the front and back of the surface.
+        z: 0.1 + Math.random() * 0.8,
+        surfaced: null,
+        // Bigger bubbles rest longer before they go.
+        linger: (0.15 + Math.random() * 0.35) * (1 + r * 1.2),
       });
     }
     for (const b of this.bubbles) {
-      b.y -= b.vy * dt;
-      b.x += Math.sin(this.time * 4 + b.phase) * 6 * dt;
+      if (b.surfaced === null) {
+        b.y -= b.vy * dt;
+        b.x += Math.sin(this.time * 4 + b.phase) * 6 * dt;
+        // It stops when its top touches the surface at its depth.
+        const rest = surfaceAt(g, b.z) + 1 + b.r;
+        if (b.y <= rest) {
+          b.y = rest;
+          b.surfaced = this.time;
+        }
+      } else b.x += Math.sin(this.time * 1.3 + b.phase) * 1.5 * dt;
     }
-    const popped = this.bubbles.filter((b) => b.y <= g.surfaceY + 2);
-    for (const b of popped) this.ripple(b.x);
-    this.bubbles = this.bubbles.filter((b) => b.y > g.surfaceY + 2);
+    const gone = this.bubbles.filter((b) => b.surfaced !== null && this.time - b.surfaced > b.linger);
+    for (const b of gone) {
+      this.ripple(b.x, b.z);
+      if (b.r > 0) this.glints.push({ x: b.x, y: surfaceAt(g, b.z), age: 0 });
+    }
+    this.bubbles = this.bubbles.filter((b) => !gone.includes(b));
+    for (const gl of this.glints) gl.age += dt;
+    this.glints = this.glints.filter((gl) => gl.age < 0.25);
 
     // Floating motes: more of them when the water is dirty.
     const want = Math.round(10 + dirtOf(s) * 70 + s.water.detritus * 4);
@@ -346,7 +388,7 @@ export class TankScene {
     }
 
     for (const r of this.ripples) r.age += dt;
-    this.ripples = this.ripples.filter((r) => r.age < 0.9);
+    this.ripples = this.ripples.filter((r) => r.age < RIPPLE_LIFE);
     for (const f of this.fragments) {
       f.age += dt;
       f.x += f.vx * dt;
@@ -359,8 +401,25 @@ export class TankScene {
     this.taps = this.taps.filter((t) => t.age < 0.35);
   }
 
-  ripple(x: number): void {
-    if (this.ripples.length < 24) this.ripples.push({ x, age: 0 });
+  /** A ripple from x across the surface, at the front line unless a depth is given. */
+  ripple(x: number, z = 0): void {
+    if (this.ripples.length < 24) this.ripples.push({ x, z, age: 0 });
+  }
+
+  /**
+   * How far a surface line at depth `lineZ` is lifted at x by the ripples: a
+   * ripple is a ring spreading over the surface, so it reaches a line only
+   * once it has crossed the depth between them, and fades as it spreads.
+   */
+  private liftAt(x: number, lineZ: number): boolean {
+    for (const rp of this.ripples) {
+      const radius = rp.age * RIPPLE_SPEED;
+      const across = Math.abs(lineZ - rp.z) * SURFACE_DEPTH;
+      if (radius <= across) continue;
+      const reach = Math.sqrt(radius * radius - across * across);
+      if (Math.abs(Math.abs(x - rp.x) - reach) < 1 && rp.age < RIPPLE_LIFE * (0.6 + 0.4 * hash2(Math.round(x), 7))) return true;
+    }
+    return false;
   }
 
   tap(x: number, y: number): void {
@@ -436,6 +495,22 @@ export class TankScene {
     // The floor's side edges run from the back corners down to the front glass.
     r.dottedLine(l, back, g.left, g.gravelY - 1, INK, 2);
     r.dottedLine(rt, back, g.right, g.gravelY - 1, INK, 2);
+
+    // The water's surface, seen from inside: its back edge is lower and set in, joined to the front corners.
+    const top = Math.round(surfaceAt(g, 1));
+    r.dottedLine(g.left, g.surfaceY, l, top, INK, 2);
+    r.dottedLine(g.right, g.surfaceY, rt, top, INK, 2);
+    for (let y = top + 2; y <= top + 7; y += 2) {
+      r.seti(l, y, INK);
+      r.seti(rt, y, INK);
+    }
+    // The back edge, partly dotted, moves with the same slow swell as the front one, more faintly, and with the ripples.
+    for (let x = l; x <= rt; x++) {
+      if (x % 4 === 3) continue;
+      const wave = Math.sin(x * 0.25 + this.time * 1.6 + 1.3) * 0.35 + Math.sin(x * 0.11 - this.time * 1.1 + 0.7) * 0.3;
+      const y = Math.round(top + wave);
+      r.seti(x, this.liftAt(x, 1) ? y - 1 : y, INK);
+    }
   }
 
   private drawRays(r: Raster, g: TankGeom): void {
@@ -705,13 +780,19 @@ export class TankScene {
   /** What is in front of the fish: foreground plants, bubbles, motes, the surface and algae on the glass. */
   drawForeground(r: Raster, s: WorldState, g: TankGeom): void {
     for (const b of this.bubbles) {
-      if (b.r === 0) r.set(b.x, b.y, INK);
-      else {
-        r.fillCircle(b.x, b.y, b.r, PAPER);
-        r.circle(b.x, b.y, b.r, INK);
-        if (b.r > 1) r.set(b.x - 1, b.y - 1, INK);
+      // A bubble resting at the surface thins out before it goes, so it leaves without a burst.
+      const rest = b.surfaced === null ? 0 : clamp01((this.time - b.surfaced) / b.linger);
+      const size = b.r === 0 ? 0 : rest > 0.7 ? b.r - 1 : b.r;
+      if (size <= 0) {
+        if (rest < 0.85) r.set(b.x, b.y + (b.r - size), INK);
+      } else {
+        const y = b.y + (b.r - size);
+        r.fillCircle(b.x, y, size, PAPER);
+        r.circle(b.x, y, size, INK);
+        if (size > 1) r.set(b.x - 1, y - 1, INK);
       }
     }
+    for (const gl of this.glints) if (gl.age < 0.12 || hash2(Math.round(gl.x), Math.floor(gl.age * 40)) < 0.5) r.set(gl.x + (gl.age < 0.12 ? 0 : 1), gl.y - 1, INK);
     for (const p of s.plants) if (p.front) this.drawPlant(r, g, p);
     for (const m of this.motes) if (r.get(m.x, m.y) === PAPER) r.set(m.x, m.y, INK);
     this.drawSurface(r, s, g);
@@ -725,12 +806,7 @@ export class TankScene {
     for (let x = 0; x < g.w; x++) {
       const wave = Math.sin(x * 0.25 + this.time * 1.6) * 0.6 + Math.sin(x * 0.11 - this.time * 1.1) * 0.5;
       const y = Math.round(g.surfaceY + wave);
-      let gap = false;
-      for (const rp of this.ripples) {
-        const d = Math.abs(x - rp.x);
-        if (Math.abs(d - rp.age * 12) < 1) gap = true;
-      }
-      if (gap) r.seti(x, y - 1, INK);
+      if (this.liftAt(x, 0)) r.seti(x, y - 1, INK);
       else r.seti(x, y, INK);
       if (isLightOn(s) && hash2(x, Math.floor(this.time * 2 + x * 0.1)) < 0.06) r.seti(x, y + 2, INK);
     }
