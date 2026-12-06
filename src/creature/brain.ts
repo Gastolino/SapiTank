@@ -5,7 +5,7 @@
  * proportion to their scores. Claude will later set the mood and interests
  * that bias these scores; the body itself never waits on Claude.
  */
-import { clamp, clamp01, dist } from '../util/math';
+import { angleDiff, clamp, clamp01, dist } from '../util/math';
 import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
 import type { Stage } from '../world/constants';
@@ -1876,15 +1876,41 @@ export class Brain {
    * from turning the fish back and forth where it is.
    */
   private swing(body: FishBody, s: Senses, c: MoveCommand): MoveCommand {
-    if (body.flipping || c.back || c.hold || c.pin || c.speed <= 0.4) return c;
+    if (body.flipping || c.back || c.hold || c.pin) return c;
+    const b = s.bounds;
+    // A body bent past most of a right angle, as one lying folded on the gravel, first swims on level
+    // and lets its body straighten behind it, rather than climb or turn against the bend.
+    let fold = 0;
+    const j = body.joints;
+    for (let i = 1; i < j.length; i++) fold = Math.max(fold, Math.abs(angleDiff(Math.atan2(j[i - 1].y - j[i].y, j[i - 1].x - j[i].x), body.heading)));
+    if (fold > 1.35) {
+      const ahead = clamp(body.x + body.facing * 0.8 * body.length, b.left + 4, b.right - 4);
+      return { ...c, tx: ahead, ty: clamp(body.y - 2, b.top + 2, b.bottom - 1), speed: Math.max(c.speed, body.cruise * 0.6), arrive: 10, steep: false, stop: false, free: true, near: undefined };
+    }
+    if (c.speed <= 0.4) return c;
     const behind = (body.x - c.tx) * body.facing;
     if (behind <= Math.max(3, 0.12 * body.length) || behind <= 0.5 * Math.abs(c.ty - body.y)) return c;
     const moved = this.flipEnd ? dist(body.x, body.y, this.flipEnd.x, this.flipEnd.y) : Infinity;
-    const b = s.bounds;
     const room = body.facing > 0 ? b.right - body.x : body.x - b.left;
     if (moved >= 0.7 * body.length || room < 0.35 * body.length) return c;
     const x = clamp(body.x + body.facing * 0.8 * body.length, b.left + 4, b.right - 4);
     return { ...c, tx: x, ty: clamp(c.ty, b.top + 2, b.bottom - 1), speed: Math.max(c.speed, body.cruise * 0.5), arrive: 10, stop: false, free: true, near: undefined };
+  }
+
+  /**
+   * The way to a point well above or below the fish: a fish cannot climb or dive straight, so it
+   * makes for it on a slant, across the tank the way it faces where there is room, or the other way
+   * where the glass is close, and turns for the point itself once it is near enough its height.
+   */
+  private slant(body: FishBody, s: Senses, t: Pt, inWater: (x: number, y: number) => Pt): Pt {
+    const dy = t.y - body.y;
+    const dx = t.x - body.x;
+    if (Math.abs(dy) < 16 || Math.abs(dx) >= 0.9 * Math.abs(dy)) return t;
+    const b = s.bounds;
+    const run = 1.1 * Math.abs(dy);
+    const ahead = body.facing > 0 ? b.right - 6 - body.x : body.x - (b.left + 6);
+    const dir = ahead >= Math.min(run, 30) ? body.facing : -body.facing;
+    return inWater(body.x + dir * run, body.y + Math.sign(dy) * Math.min(Math.abs(dy), 0.9 * run));
   }
 
   /**
@@ -1898,11 +1924,15 @@ export class Brain {
     if (ahead > 0) {
       if (ahead <= gap + 4 + 0.5 * W && Math.abs(aim.y - body.y) < gap + W) return null;
       const spot = inWater(aim.x - body.facing * gap, aim.y);
-      return { ...cmd2(spot.x, spot.y, speed, 14 + W, 0.05, true, 0.1), stop: true, near: 3 + 0.3 * W };
+      const way = this.slant(body, s, spot, inWater);
+      return { ...cmd2(way.x, way.y, speed, 14 + W, 0.05, true, 0.1), stop: way === spot, near: 3 + 0.3 * W };
     }
     // Behind it: on a little, then round toward it.
     const turn = inWater(aim.x + body.facing * (gap + 0.6 * body.length), aim.y);
-    if ((turn.x - body.x) * body.facing > 4 + W) return { ...cmd2(turn.x, turn.y, speed, 10, 0.05, true, 0.1), free: true };
+    if ((turn.x - body.x) * body.facing > 4 + W) {
+      const way = this.slant(body, s, turn, inWater);
+      return { ...cmd2(way.x, way.y, speed, 10, 0.05, true, 0.1), free: true };
+    }
     return { ...cmd2(aim.x, aim.y, speed * 0.7, 8, 0.05, true, 0), free: true };
   }
 
@@ -2010,7 +2040,10 @@ export class Brain {
     const clear = k.r + W + 8;
     const roundY = k.y - clear > b.top + 4 ? Math.min(lineUp.y, k.y - clear) : Math.max(lineUp.y, k.y + clear);
     const ab = s.abilities;
-    const steer = (p: Pt, speed: number) => ({ ...cmd2(p.x, p.y, speed, 12, 0.15, true, 0.05), free: true });
+    const steer = (p: Pt, speed: number) => {
+      const way = this.slant(body, s, p, inWater);
+      return { ...cmd2(way.x, way.y, speed, 12, 0.15, true, 0.05), free: true };
+    };
     if (this.sub === 0) {
       if (behind && faces) {
         const slack = Math.max(k.r + sr + 2, 0.6 * (-ahead - k.r - sr));
@@ -2056,7 +2089,10 @@ export class Brain {
     const passY = clamp(k.y + this.toyAim * k.r * 1.3, b.top + 2, b.bottom - 1);
     const dy = Math.abs(body.y - passY);
     const side = (body.x - k.x) * dir;
-    const steer = (p: Pt, speed: number) => ({ ...cmd2(p.x, p.y, speed, 12, 0.15, true, 0.05), free: true });
+    const steer = (p: Pt, speed: number) => {
+      const way = this.slant(body, s, p, inWater);
+      return { ...cmd2(way.x, way.y, speed, 12, 0.15, true, 0.05), free: true };
+    };
     const end = inWater(k.x + dir * Math.max(24, 0.6 * body.length), passY);
     if (this.sub === 0) {
       if (side > -(half + 4)) {
