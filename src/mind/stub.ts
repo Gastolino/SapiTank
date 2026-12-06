@@ -5,7 +5,7 @@
  * so the whole path from prompt to world runs as it does with Claude. The
  * page uses it only in development, or with ?mind=stub in the address.
  */
-import type { WishKind } from '../world/types';
+import type { GameEnd, TeachRole, ToyKind, WishKind } from '../world/types';
 import type { SampleFn } from './link';
 
 interface Entry {
@@ -82,6 +82,45 @@ export const stubJudge = (prompt: string): unknown => {
   };
 };
 
+/**
+ * The stand-in's answer to a game described in words, in the JSON Claude is asked for. It maps
+ * words to parts: ring the bell, a bell, a target or touching to the bell; a ball, a goal, soccer or
+ * football to the ball; a hoop, a ring or jumping through to the hoop. Its fish wants to learn
+ * unless it seems on edge or unwell, so the answer is the same every time.
+ */
+export const stubTeachJudge = (prompt: string): unknown => {
+  const line = /^DESCRIPTION: (".*")$/m.exec(prompt);
+  let d = '';
+  try {
+    d = line ? String(JSON.parse(line[1])).toLowerCase() : '';
+  } catch {
+    d = '';
+  }
+  let toy: ToyKind | null = null;
+  if (/\bring(?:s|ing)? the bells?\b/.test(d)) toy = 'bell';
+  else if (/\b(?:balls?|goals?|soccer|football)\b/.test(d)) toy = 'ball';
+  else if (/\b(?:hoops?|rings?|jump(?:s|ing)? through)\b/.test(d)) toy = 'hoop';
+  else if (/\b(?:bells?|targets?|touch(?:es|ing)?)\b/.test(d)) toy = 'bell';
+  if (!toy) return { understood: false, thought: 'I do not know that game.' };
+  let role: TeachRole;
+  if (toy === 'ball') role = /\b(?:pass|passing|together|back and forth|to me)\b/.test(d) ? 'pass' : /\b(?:defend|keeper|goalie|against|block|save)\b/.test(d) ? 'defend' : 'place-goal';
+  else if (toy === 'hoop') role = /\b(?:move|moving|anywhere|wherever|drag|place)\b/.test(d) ? 'move' : 'still';
+  else role = /\b(?:move|moving|anywhere|wherever|place|hang)\b/.test(d) ? 'move' : 'ring';
+  const n = /\b(\d+)\s*(?:points?|goals?|times?|laps?|hoops?|rings?)\b/.exec(d);
+  const end: GameEnd = n ? (Number(n[1]) >= 8 ? 'points10' : 'points5') : /\b(?:minute|60)\b/.test(d) ? 'time60' : 'time30';
+  const looks = /look: "none", or the exact name of one of these things[^:]*: (\[.*\])\.$/m.exec(prompt);
+  let look = 'none';
+  try {
+    const names = looks ? (JSON.parse(looks[1]) as string[]) : [];
+    look = names.find((x) => d.includes(x.toLowerCase())) ?? 'none';
+  } catch {
+    look = 'none';
+  }
+  const seems = /^- it seems: (.*)$/m.exec(prompt)?.[1] ?? '';
+  const take = !/on edge|unwell/.test(seems);
+  return { understood: true, thought: take ? 'A game with you. Yes.' : 'Not now.', take, toy, role, end, look };
+};
+
 /** The stand-in, shaped like the sample capability: it thinks for a moment, and stops when asked to. */
 export const stubSample: SampleFn = {
   json: (input, opts) =>
@@ -91,7 +130,8 @@ export const stubSample: SampleFn = {
         reject({ code: 'cancelled', message: 'aborted' });
         return;
       }
-      const timer = setTimeout(() => resolve(stubJudge(String(input))), 700);
+      const prompt = String(input);
+      const timer = setTimeout(() => resolve(/^DESCRIPTION: /m.test(prompt) ? stubTeachJudge(prompt) : stubJudge(prompt)), 700);
       signal?.addEventListener(
         'abort',
         () => {
