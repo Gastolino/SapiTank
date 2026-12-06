@@ -1228,6 +1228,16 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     get geom() {
       return geom;
     },
+    get scene() {
+      return scene;
+    },
+    /** Starts a behaviour now, as if the fish chose it, for checks and screenshots. */
+    act: (id: string) => {
+      if (!creature.body) return false;
+      const brain = creature.brain as unknown as { force: (id: string, why: string, body: unknown, s: unknown) => void; lastCheck: number };
+      brain.force(id, 'done', creature.body, creature.senses(world, geom, scene, pointerView(), null));
+      return creature.brain.current === id;
+    },
     get forecast() {
       return forecast;
     },
