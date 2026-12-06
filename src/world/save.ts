@@ -2,6 +2,7 @@ import { genomeOf } from './genome';
 import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from './world';
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
+import { noAbilities } from './abilities';
 import type { WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
 
@@ -95,6 +96,9 @@ export const migrate = (state: WorldState): WorldState => {
     f.stageLog ??= [{ stage: f.stage, t: f.bornAt }];
     f.eggDays ??= 2;
     f.unwell ??= f.illness.ich > 0.3 || f.illness.finrot > 0.3 || f.illness.swimBladder > 0.3;
+    // A fish from before abilities has practised nothing yet; a level that is not a number starts again from nothing.
+    const a = (f.abilities ??= noAbilities());
+    for (const k of ['speed', 'stamina', 'agility'] as const) a[k] = Number.isFinite(a[k]) ? clamp01(a[k]) : 0;
   }
   // A genome an older build gave an egg lacks the parts that came later; the egg's seed gives them.
   for (const genes of [s.egg?.genes, s.fish?.genes]) if (genes?.genome) genes.genome = { ...genomeOf(genes) };

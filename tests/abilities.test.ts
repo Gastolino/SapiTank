@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, recordBurst, recordGame } from '../src/world/world';
+import { ABILITY_HALF_LIFE_DAYS, STAMINA_PER_DAY, effectiveAbilities } from '../src/world/abilities';
+import { recordWish } from '../src/world/wishes';
+import { migrate } from '../src/world/save';
+import type { Stage } from '../src/world/constants';
+import type { WorldState } from '../src/world/types';
+import { buildReport } from '../src/dev/report';
+
+const START = Date.UTC(2026, 0, 1, 10);
+
+const hatched = (seed = 12): WorldState => {
+  const s = createWorld(seed, START, 0);
+  s.egg!.progress = 1;
+  advance(s, 60, { ownerPresent: true });
+  s.fish!.name = 'Pip';
+  return s;
+};
+
+describe('abilities', () => {
+  it('start at nothing and grow with games, by how well they went, with diminishing returns', () => {
+    const s = hatched();
+    expect(s.fish!.abilities).toEqual({ speed: 0, stamina: 0, agility: 0 });
+    recordGame(s, 40, 0);
+    const first = s.fish!.abilities.speed;
+    expect(first).toBeGreaterThan(0.05);
+    expect(s.fish!.abilities.agility).toBeGreaterThan(0.05);
+    // Games do not train stamina; the fish's own bursts do.
+    expect(s.fish!.abilities.stamina).toBe(0);
+    // A poor game teaches less than a good one.
+    const poor = hatched();
+    recordGame(poor, 8, 0);
+    expect(poor.fish!.abilities.speed).toBeLessThan(first / 2);
+    // The fish's own catches count too.
+    const caught = hatched();
+    recordGame(caught, 0, 10);
+    expect(caught.fish!.abilities.speed).toBeGreaterThan(0);
+    // A practised fish gains less from the same game.
+    const trained = hatched();
+    trained.fish!.abilities.speed = 0.5;
+    recordGame(trained, 40, 0);
+    expect(trained.fish!.abilities.speed - 0.5).toBeCloseTo(first * 0.5, 6);
+  });
+
+  it('learn half as much from a game past the third of the day', () => {
+    const s = hatched();
+    const gains: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const before = s.fish!.abilities.speed;
+      recordGame(s, 40, 0);
+      gains.push((s.fish!.abilities.speed - before) / (1 - before));
+    }
+    expect(gains[1]).toBeCloseTo(gains[0], 6);
+    expect(gains[3]).toBeCloseTo(gains[0] / 2, 6);
+  });
+
+  it('grow stamina from the fish’s own bursts, a little each day at most', () => {
+    const s = hatched();
+    recordBurst(s);
+    expect(s.fish!.abilities.stamina).toBeGreaterThan(0);
+    for (let i = 0; i < 100; i++) recordBurst(s);
+    expect(s.fish!.abilities.stamina).toBeCloseTo(STAMINA_PER_DAY, 6);
+    // A new day lets it practise again.
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 3 };
+    advance(s, 86_400, { ownerPresent: false });
+    const next = s.fish!.abilities.stamina;
+    for (let i = 0; i < 100; i++) recordBurst(s);
+    expect(s.fish!.abilities.stamina).toBeGreaterThan(next + STAMINA_PER_DAY * 0.9);
+  });
+
+  it('fade without practice by half in about three weeks, so over weeks and not days', () => {
+    const s = hatched();
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 3 };
+    s.fish!.abilities = { speed: 0.8, stamina: 0.6, agility: 0.8 };
+    advance(s, 3 * 86_400, { ownerPresent: false });
+    expect(s.fish!.abilities.speed).toBeGreaterThan(0.8 * 0.9);
+    advance(s, (ABILITY_HALF_LIFE_DAYS - 3) * 86_400, { ownerPresent: false });
+    expect(s.fish!.alive).toBe(true);
+    expect(s.fish!.abilities.speed).toBeCloseTo(0.4, 3);
+    expect(s.fish!.abilities.stamina).toBeCloseTo(0.3, 3);
+    expect(s.fish!.abilities.agility).toBeCloseTo(0.4, 3);
+  });
+
+  it('show through the stage’s character and the fish’s condition', () => {
+    const at = (stage: Stage) => {
+      const s = hatched();
+      s.fish!.stage = stage;
+      s.fish!.abilities = { speed: 0.5, stamina: 0.5, agility: 0.5 };
+      return effectiveAbilities(s.fish!, s.ledger);
+    };
+    const fry = at('fry');
+    const juv = at('juvenile');
+    const adult = at('adult');
+    const big = at('behemoth');
+    // A fry darts but tires at once; a juvenile has the most energy and the least control.
+    expect(fry.stamina).toBeLessThan(juv.stamina / 2);
+    expect(juv.stamina).toBeGreaterThan(adult.stamina);
+    expect(juv.agility).toBeLessThan(Math.min(fry.agility, adult.agility, big.agility));
+    // An adult has full power and control; a behemoth is strong but slow to get going.
+    expect(adult.speed).toBeGreaterThanOrEqual(Math.max(fry.speed, juv.speed, big.speed));
+    expect(adult.agility).toBeGreaterThanOrEqual(Math.max(fry.agility, juv.agility, big.agility));
+    expect(big.accel).toBeLessThan(0.6 * adult.accel);
+    expect(fry.accel).toBeGreaterThan(adult.accel);
+    // Ill, stressed or starving, it has less to give.
+    const s = hatched();
+    s.fish!.stage = 'adult';
+    s.fish!.abilities = { speed: 1, stamina: 1, agility: 1 };
+    const well = effectiveAbilities(s.fish!, s.ledger);
+    s.fish!.health = 0.3;
+    s.fish!.stress = 0.8;
+    const poorly = effectiveAbilities(s.fish!, s.ledger);
+    expect(poorly.speed).toBeLessThan(0.6 * well.speed);
+    expect(poorly.condition).toBeLessThan(well.condition);
+    // Without practice a fish has a little over a third of what practice gives.
+    const raw = hatched();
+    raw.fish!.stage = 'adult';
+    const r = effectiveAbilities(raw.fish!, raw.ledger);
+    expect(r.speed).toBeLessThanOrEqual(0.35 + 1e-9);
+    expect(r.agility).toBeLessThanOrEqual(0.35 + 1e-9);
+  });
+
+  it('are added, at nothing, to a fish from a save made before them', () => {
+    const FIX = JSON.parse(readFileSync(new URL('./fixtures/saves-f4fddf8.json', import.meta.url), 'utf8')) as Record<string, WorldState>;
+    const old = JSON.parse(JSON.stringify(FIX.juvenile)) as WorldState;
+    expect((old.fish as unknown as Record<string, unknown>).abilities).toBeUndefined();
+    const m = migrate(old);
+    expect(m.fish!.abilities).toEqual({ speed: 0, stamina: 0, agility: 0 });
+    // A save that has them keeps them, and a broken level starts again from nothing.
+    m.fish!.abilities = { speed: 0.4, stamina: Number.NaN, agility: 2 };
+    const again = migrate(JSON.parse(JSON.stringify(m)) as WorldState);
+    expect(again.fish!.abilities).toEqual({ speed: 0.4, stamina: 0, agility: 1 });
+    advance(again, 3600, { ownerPresent: false });
+    expect(again.fish!.abilities.speed).toBeGreaterThan(0.39);
+  });
+});
+
+describe('the developer report', () => {
+  it('shows practice and what the fish can do now, for testers', () => {
+    const s = hatched();
+    recordGame(s, 40, 3);
+    const r = buildReport({ world: s, brain: null, body: null, telemetry: null, flags: [], build: 't', realNow: START, speed: 1, fps: 60, windowSec: 600 });
+    const sec = r.sections.find((x) => x.id === 'abilities')!;
+    expect(sec.title).toBe('ABILITIES');
+    const labels = sec.lines.map((l) => l.label.trim());
+    for (const l of ['SPEED PRACTICE', 'SPEED NOW', 'AGILITY PRACTICE', 'STAMINA PRACTICE', 'CONDITION', 'CURIOSITY']) expect(labels).toContain(l);
+    expect(sec.lines.find((l) => l.label === 'SPEED PRACTICE')!.value).toBe(s.fish!.abilities.speed.toFixed(2));
+  });
+});
+
+describe('curiosity grows with what the fish meets', () => {
+  it('rises a little with each wish it takes and each new thing bought for the tank', () => {
+    const s = hatched();
+    s.debug.wishesEarly = true;
+    const born = s.fish!.genes.traits.curiosity;
+    const raw = { understood: true, safe: true, kind: 'food', take: true, name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'] };
+    expect(recordWish(s, 'a hot dog', raw, 'claude').answer).toBe('yes');
+    expect(s.fish!.traits.curiosity).toBeCloseTo(born + CURIOSITY_BUMP, 9);
+    // An offer turned down wakes nothing.
+    recordWish(s, 'a sock', { ...raw, name: 'SOCK', take: false }, 'claude');
+    expect(s.fish!.traits.curiosity).toBeCloseTo(born + CURIOSITY_BUMP, 9);
+    s.pearls = 100;
+    expect(buy(s, 'rock', 0.3, 0).ok).toBe(true);
+    expect(s.fish!.traits.curiosity).toBeCloseTo(born + 2 * CURIOSITY_BUMP, 9);
+    // Never further than the drift's reach from how it hatched.
+    for (let i = 0; i < 40; i++) buy(s, 'seed-carpet', 0.5, 0);
+    expect(s.fish!.traits.curiosity).toBeLessThanOrEqual(Math.min(0.95, born + TRAIT_DRIFT_REACH) + 1e-9);
+  });
+
+  it('dulls slowly in a tank that stays the same for many days', () => {
+    const s = hatched();
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 3 };
+    const born = s.fish!.genes.traits.curiosity;
+    advance(s, 4 * 86_400, { ownerPresent: false });
+    expect(s.fish!.traits.curiosity).toBe(born);
+    advance(s, 10 * 86_400, { ownerPresent: false });
+    expect(s.fish!.traits.curiosity).toBeLessThan(born - 0.02);
+    expect(s.fish!.traits.curiosity).toBeGreaterThan(born - 0.1);
+  });
+});

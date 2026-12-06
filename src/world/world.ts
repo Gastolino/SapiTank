@@ -42,6 +42,7 @@ import {
 import type { NutritionParts } from './biology';
 import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
+import { fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import type {
   Layer,
   Snail,
@@ -301,6 +302,7 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   stageLog: [{ stage: 'fry', t: s.simTime }],
   eggDays: (s.simTime - egg.laidAt) / 86_400_000,
   unwell: false,
+  abilities: noAbilities(),
 });
 
 // ---------------------------------------------------------------- derived values
@@ -655,6 +657,7 @@ const rollLedger = (s: WorldState, h: number): void => {
     L.pearlMealsToday = 0;
     L.gamesToday = 0;
     L.startlesToday = 0;
+    L.staminaToday = 0;
   }
 };
 
@@ -834,6 +837,8 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
 
   // Temperament drifts slowly with how the fish is kept.
   driftTraits(s, fish, h, nutrition);
+  // What it practised fades without practice, by half in about three weeks.
+  fadeAbilities(fish.abilities, h);
 
   // The juvenile's care decides the adult form.
   if (fish.stage === 'juvenile') {
@@ -1006,17 +1011,37 @@ export const driftTraits = (s: WorldState, fish: FishState, h: number, nutrition
   const neglect = Math.max(clamp01((hoursSinceOwner(s) - 24) / 48), clamp01((0.6 - nutrition) / 0.4));
   const fright = Math.max(clamp01(fish.acuteStress / 0.25), clamp01((L.startlesToday ?? 0) / 6));
   const step = (TRAIT_DRIFT_PER_DAY * h) / 24;
-  const born = fish.genes.traits;
-  const move = (k: keyof Traits, by: number): void => {
-    const lo = Math.max(0.05, born[k] - TRAIT_DRIFT_REACH);
-    const hi = Math.min(0.95, born[k] + TRAIT_DRIFT_REACH);
-    // A trait already outside its reach (an older save, a developer's change) is only drawn back toward it.
-    const v = fish.traits[k] + clamp(by, -1, 1) * step;
-    fish.traits[k] = v < lo ? Math.max(v, Math.min(fish.traits[k], lo)) : v > hi ? Math.min(v, Math.max(fish.traits[k], hi)) : v;
-  };
+  const move = (k: keyof Traits, by: number): void => shiftTrait(fish, k, clamp(by, -1, 1) * step);
   move('boldness', warmth - neglect - fright);
   // Company makes it seek company; being left alone does not make it want company less.
   move('sociability', warmth);
+  // A tank that has stayed the same for many days dulls its curiosity, slowly.
+  const unchangedDays = (s.simTime - Math.max(L.lastDecorAt ?? fish.bornAt, fish.bornAt)) / 86_400_000;
+  if (unchangedDays > CURIOSITY_STALE_DAYS) move('curiosity', -0.5);
+};
+
+/**
+ * Moves a trait by `by`, never further than its reach from the temperament the fish hatched
+ * with. A trait already outside its reach (an older save, a developer's change) is only
+ * drawn back toward it.
+ */
+const shiftTrait = (fish: FishState, k: keyof Traits, by: number): void => {
+  const born = fish.genes.traits;
+  const lo = Math.max(0.05, born[k] - TRAIT_DRIFT_REACH);
+  const hi = Math.min(0.95, born[k] + TRAIT_DRIFT_REACH);
+  const v = fish.traits[k] + by;
+  fish.traits[k] = v < lo ? Math.max(v, Math.min(fish.traits[k], lo)) : v > hi ? Math.min(v, Math.max(fish.traits[k], hi)) : v;
+};
+
+/** Days a tank may stay the same before the fish's curiosity begins to dull. */
+export const CURIOSITY_STALE_DAYS = 5;
+/** How much each new thing the fish meets, a wish it took or a new decoration, wakes its curiosity. */
+export const CURIOSITY_BUMP = 0.02;
+
+/** Something new came into the fish's life: its curiosity grows a little, within the reach of the drift. */
+export const meetNew = (s: WorldState): void => {
+  const fish = s.fish;
+  if (fish?.alive) shiftTrait(fish, 'curiosity', CURIOSITY_BUMP);
 };
 
 const mutate = (s: WorldState, traits: Traits): Traits => {
@@ -1550,6 +1575,7 @@ export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; 
     if (id === 'rock' || id.startsWith('seed-')) {
       s.ledger.lastDecorAt = s.simTime;
       settleWant(s);
+      meetNew(s);
     }
   }
   return result;
@@ -1604,10 +1630,14 @@ const buyItem = (s: WorldState, id: ShopId, fx: number, z: number): { ok: boolea
   }
 };
 
-/** Records a finished mini-game and returns the pearls it earned. */
-export const recordGame = (s: WorldState, score: number): number => {
+/**
+ * Records a finished mini-game and returns the pearls it earned. Chasing the
+ * bubbles trains the fish's speed and agility, by how well the game went.
+ */
+export const recordGame = (s: WorldState, score: number, fishScore = 0): number => {
   const L = s.ledger;
   const pearls = L.gamesToday < 3 ? Math.min(5, Math.floor(score / 8)) : Math.min(1, Math.floor(score / 16));
+  if (s.fish?.alive) practiseFromGame(s.fish.abilities, score, fishScore, L.gamesToday);
   L.gamesToday += 1;
   settleWant(s);
   grantPearls(s, pearls, 'game');
@@ -1615,6 +1645,11 @@ export const recordGame = (s: WorldState, score: number): number => {
   logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
+};
+
+/** The fish made a burst of energy on its own, which trains its stamina a little; strength is how full a burst it was. */
+export const recordBurst = (s: WorldState, strength = 1): void => {
+  if (s.fish?.alive) practiseFromBurst(s.fish.abilities, s.ledger, strength);
 };
 
 export const recordTap = (s: WorldState, startled: boolean): void => {

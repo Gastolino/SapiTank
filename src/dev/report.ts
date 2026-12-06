@@ -34,6 +34,14 @@ import {
   stressTargetOf,
   wishesOpen,
 } from '../world/world';
+import {
+  ABILITY_HALF_LIFE_DAYS,
+  GAME_FULL_SCORE,
+  STAGE_ABILITY,
+  STAMINA_PER_DAY,
+  effectiveAbilities,
+} from '../world/abilities';
+import { CURIOSITY_STALE_DAYS } from '../world/world';
 import { anticipationOf } from '../creature/creature';
 import { BEHAVIOUR_GATES } from '../creature/brain';
 import type { Brain } from '../creature/brain';
@@ -79,9 +87,9 @@ export interface RSection {
   timeline?: { rows: { label: string; cells: boolean[] }[]; secondsPerCell: number; caption: string };
 }
 
-export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'forecast' | 'events' | 'flags';
+export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'abilities' | 'forecast' | 'events' | 'flags';
 
-export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'forecast', 'events', 'flags'];
+export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'abilities', 'forecast', 'events', 'flags'];
 
 export interface SessionInfo {
   storage: 'server' | 'local' | 'memory';
@@ -978,6 +986,57 @@ const behaviourSection = (input: ReportInput): RSection => {
   };
 };
 
+/** What each stage is like at bursts of energy, in words for testers. */
+const STAGE_CHARACTER: Record<Stage, string> = {
+  fry: 'A FRY DARTS BUT TIRES AT ONCE',
+  juvenile: 'A JUVENILE HAS THE MOST ENERGY AND THE LEAST CONTROL',
+  adult: 'AN ADULT HAS FULL POWER AND CONTROL',
+  behemoth: 'A BEHEMOTH IS STRONG BUT SLOW TO GET GOING',
+};
+
+/**
+ * What the fish has practised, and what it can do with it now. Testers only: the owner
+ * never sees these numbers, only how the fish moves.
+ */
+const abilitiesSection = (s: WorldState): RSection => {
+  const lines: RLine[] = [];
+  const fish = s.fish;
+  if (!fish?.alive) {
+    lines.push({ label: 'NO FISH' });
+    return { id: 'abilities', title: 'ABILITIES', lines };
+  }
+  const a = fish.abilities;
+  const eff = effectiveAbilities(fish, s.ledger);
+  const st = STAGE_ABILITY[fish.stage];
+  lines.push({
+    label: 'HOW IT WORKS',
+    note: `WHAT IT CAN DO = STAGE x (0.35 + 0.65 x PRACTICE) x CONDITION. EVERY PRACTICE LEVEL HALVES IN ABOUT ${ABILITY_HALF_LIFE_DAYS} DAYS WITHOUT PRACTICE. THE OWNER SEES NONE OF THIS, ONLY HOW THE FISH MOVES.`,
+  });
+  const row = (name: string, practice: number, now: number, stage: number, trains: string) => {
+    lines.push({ label: `${name} PRACTICE`, value: f(practice), bar: practice, note: trains });
+    lines.push({ label: `  ${name} NOW`, value: f(now), bar: clamp01(now), note: `STAGE FACTOR ${f(stage)}.` });
+  };
+  row('SPEED', a.speed, eff.speed, st.speed, `BUBBLE TAP TRAINS IT BY SCORE (FULL AT ${GAME_FULL_SCORE}, THE FISH'S OWN CATCHES COUNT TWICE); PAST THE THIRD GAME OF A DAY A GAME TEACHES HALF.`);
+  row('AGILITY', a.agility, eff.agility, st.agility, 'BUBBLE TAP TRAINS IT WITH SPEED. IT SETS HOW SHARPLY THE FISH TURNS IN A BURST.');
+  row('STAMINA', a.stamina, eff.stamina, st.stamina, `ITS OWN BURSTS OF ENERGY TRAIN IT, UP TO ${f(STAMINA_PER_DAY, 3)} A DAY; TODAY ${f(s.ledger.staminaToday ?? 0, 3)}. IT SETS HOW LONG A BURST LASTS AND HOW SOON IT COMES AGAIN.`);
+  lines.push({ label: 'GETTING GOING', value: f(eff.accel), note: `${STAGE_CHARACTER[fish.stage]}.` });
+  lines.push({
+    label: 'CONDITION',
+    value: f(eff.condition),
+    bar: eff.condition,
+    level: eff.condition < 0.5 ? 'watch' : 'ok',
+    note: 'HEALTH, A HUNGRY BELLY AND STRESS TAKE FROM WHAT IT CAN DO.',
+  });
+  const born = fish.genes.traits.curiosity;
+  const unchanged = (s.simTime - Math.max(s.ledger.lastDecorAt ?? fish.bornAt, fish.bornAt)) / 86_400_000;
+  lines.push({
+    label: 'CURIOSITY',
+    value: `${f(fish.traits.curiosity)} (HATCHED ${f(born)})`,
+    note: `EACH WISH IT TAKES AND EACH NEW THING BOUGHT FOR THE TANK RAISES IT A LITTLE; A TANK UNCHANGED FOR ${CURIOSITY_STALE_DAYS} DAYS LOWERS IT SLOWLY. UNCHANGED FOR ${f(unchanged, 1)} DAYS.`,
+  });
+  return { id: 'abilities', title: 'ABILITIES', lines };
+};
+
 const forecastSection = (input: ReportInput): RSection => {
   const fc = input.forecast;
   const s = input.world;
@@ -1164,6 +1223,7 @@ export const buildReport = (input: ReportInput): DevReport => {
   map.set('health', healthSection(s));
   map.set('water', waterSection(s));
   map.set('behaviour', behaviourSection(input));
+  map.set('abilities', abilitiesSection(s));
   map.set('forecast', forecastSection(input));
   map.set('events', eventsSection(s));
   map.set('flags', flagsSection(input));

@@ -931,7 +931,7 @@ window.addEventListener('keydown', (e) => {
 function finishGame(): void {
   if (!game) return;
   const result = game.result();
-  const pearls = recordGame(world, result.score);
+  const pearls = recordGame(world, result.score, result.fishScore);
   hud.result = { ...result, pearls };
   hud.panel = 'result';
   game = null;

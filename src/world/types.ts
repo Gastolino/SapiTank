@@ -54,6 +54,17 @@ export interface AdultForm {
   scars: number;
 }
 
+/**
+ * How practised the fish is, each level 0 to 1: speed and agility from games, stamina from
+ * its own bursts of energy. Levels fade without practice (see abilities.ts). Never shown to
+ * the owner as numbers; they show in how the fish moves.
+ */
+export interface Abilities {
+  speed: number;
+  stamina: number;
+  agility: number;
+}
+
 export interface FishState {
   name: string;
   genes: Genes;
@@ -87,6 +98,8 @@ export interface FishState {
   unwell: boolean;
   /** How torn its fins are from fin rot, 0 to 1; they mend over about a week once it clears. Absent until fin rot first touches it. */
   torn?: number;
+  /** What it has practised; older saves gain it, at nothing, when they load. */
+  abilities: Abilities;
 }
 
 export interface Pellet {
@@ -246,6 +259,8 @@ export interface Ledger {
   treatDay?: number;
   /** Times the fish was startled by a knock today, which can make a shy fish want a home. */
   startlesToday?: number;
+  /** Stamina the fish's own bursts added today, which is capped. */
+  staminaToday?: number;
   /** When something was last added to the tank: a plant, a rock or a wished thing. */
   lastDecorAt?: number;
   /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */
