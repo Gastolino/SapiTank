@@ -20,6 +20,12 @@ export interface SheetOptions {
   hint?: string;
   /** Called whenever the sheet closes, however it closes. */
   onClose?: () => void;
+  /** Content of its own, shown under the title, such as a message drawn in the pixel font. */
+  body?: HTMLElement;
+  /** What Escape does instead of closing, for a sheet that must ask before it closes. */
+  onEscape?: (sheet: Sheet) => void;
+  /** Shows only the primary button. */
+  hideSecondary?: boolean;
 }
 
 const CSS = `
@@ -38,6 +44,7 @@ const CSS = `
 #sheet .extra { display: flex; gap: 6px; flex-wrap: wrap; }
 #sheet .extra button { flex: 1 1 auto; min-height: 40px; font-size: 12px; color: var(--ink); background: var(--paper); }
 #sheet .extra-label { text-transform: uppercase; font-size: 11px; }
+#sheet .body { flex: 0 1 auto; min-height: 0; overflow: auto; }
 `;
 
 export class Sheet {
@@ -50,6 +57,7 @@ export class Sheet {
   private hintEl: HTMLDivElement;
   private extraEl: HTMLDivElement;
   private extraLabelEl: HTMLDivElement;
+  private bodyEl: HTMLDivElement;
   private opts: SheetOptions | null = null;
 
   constructor() {
@@ -61,6 +69,7 @@ export class Sheet {
     this.root.innerHTML =
       '<div class="box" role="dialog" aria-modal="true" aria-labelledby="sheet-title">' +
       '<div class="title" id="sheet-title"></div>' +
+      '<div class="body"></div>' +
       '<textarea readonly aria-label="Report text"></textarea>' +
       '<input type="text" maxlength="280" autocomplete="off" spellcheck="true" aria-label="Note" />' +
       '<div class="extra-label"></div>' +
@@ -77,6 +86,7 @@ export class Sheet {
     this.hintEl = this.root.querySelector('.hint') as HTMLDivElement;
     this.extraEl = this.root.querySelector('.extra') as HTMLDivElement;
     this.extraLabelEl = this.root.querySelector('.extra-label') as HTMLDivElement;
+    this.bodyEl = this.root.querySelector('.body') as HTMLDivElement;
     this.primaryEl.addEventListener('click', () => {
       if (this.opts) void this.opts.primary.onClick(this.inputEl.value, this);
     });
@@ -96,7 +106,8 @@ export class Sheet {
       if (!this.isOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        this.close();
+        if (this.opts?.onEscape) this.opts.onEscape(this);
+        else this.close();
       } else if (e.key === 'Tab') {
         const items = [...this.root.querySelectorAll<HTMLElement>('textarea, input, button')].filter((el) => el.offsetParent !== null);
         if (!items.length) return;
@@ -130,6 +141,9 @@ export class Sheet {
     this.inputEl.value = opts.input?.value ?? '';
     this.primaryEl.textContent = opts.primary.label;
     this.secondaryEl.textContent = opts.secondary?.label ?? 'Close';
+    this.secondaryEl.style.display = opts.hideSecondary ? 'none' : '';
+    this.bodyEl.replaceChildren(...(opts.body ? [opts.body] : []));
+    this.bodyEl.style.display = opts.body ? '' : 'none';
     this.extraEl.replaceChildren();
     this.extraLabelEl.textContent = opts.extra?.length ? (opts.extraLabel ?? '') : '';
     for (const x of opts.extra ?? []) {
@@ -152,6 +166,8 @@ export class Sheet {
     const opts = this.opts;
     this.root.classList.remove('open');
     this.opts = null;
+    // Whatever the sheet showed of its own goes with it.
+    this.bodyEl.replaceChildren();
     opts?.onClose?.();
   }
 

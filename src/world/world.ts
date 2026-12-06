@@ -43,6 +43,7 @@ import type { NutritionParts } from './biology';
 import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
 import { effectiveAbilities, fadeAbilities, fadeLevel, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
+import { emptyBottle, stepBottle } from './bottle';
 import type {
   Layer,
   Mound,
@@ -263,6 +264,8 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
   };
   s.ledger.dayIndex = dayIndexOf(s);
   s.owner.lastVisitDay = s.ledger.dayIndex;
+  // Every tank has its message bottle from the start, empty, on the front gravel.
+  s.bottle = emptyBottle(s);
   s.egg = {
     genes: { seed: int(rng, 1, 1e9), traits: randomTraits(rng), generation: 1, parentName: null },
     progress: 0,
@@ -639,6 +642,7 @@ const step = (s: WorldState, dt: number, ctx: StepContext): void => {
   stepPlants(s, h);
   stepSnails(s, dt, h);
   stepEgg(s, h);
+  if (stepBottle(s, ctx.ownerPresent).wrote) emit(s, 'info', `${label(s.fish!)} PUT A MESSAGE IN THE BOTTLE.`);
   sampleHistory(s);
 };
 

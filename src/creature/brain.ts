@@ -16,6 +16,8 @@ import type { Bounds, FishBody, MoveCommand } from './body';
 import { maxHalfWidth } from './fishRender';
 import type { Hole } from '../tank/shapes';
 import type { ToyTask } from '../games/types';
+import { BottleVisit } from './bottleVisit';
+import type { BottleSense } from './bottleVisit';
 
 export type BehaviourId =
   | 'cruise'
@@ -41,6 +43,7 @@ export type BehaviourId =
   | 'carry'
   | 'leap'
   | 'toy'
+  | 'bottle'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -139,6 +142,8 @@ export interface Senses {
   mounds: { x: number; y: number; z: number; size: number }[];
   /** Whether the fish could leap out of the water now; the world keeps a leap rare (see leapReady). */
   leapReady: boolean;
+  /** The message bottle: where its mouth is and whether there is something to read or put in (see bottleVisit.ts). */
+  bottle?: BottleSense | null;
 }
 
 export interface BrainOutputs {
@@ -158,6 +163,8 @@ export interface BrainOutputs {
   drops: { x: number; z: number }[];
   /** Leaps out of the water the fish began this frame. */
   leaps: number;
+  /** The fish nosed the bottle and read the owner's message, or put in its own, this frame. */
+  bottle?: 'read' | 'write';
 }
 
 /** Hints from the mind layer (Claude). Neutral until the mind exists. */
@@ -241,6 +248,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   carry: 'A CURIOUS OR GREEDY FISH FORAGING NOW AND THEN PICKS UP A SPECK OF GRAVEL AND CARRIES IT TO ITS FAVOURITE SPOT.',
   leap: 'RARELY, BY DAY, A BOLD, PLAYFUL FISH WHOSE SPEED AND AGILITY GAMES HAVE TRAINED HIGH. A FEW TIMES A DAY AT MOST.',
   toy: 'PLAY > TEACH A GAME: IN A LESSON THE FISH COMES TO THE TOY AS IT LEARNS, AND IN A GAME IT PLAYS AS WELL AS IT KNOWS THE GAME.',
+  bottle: 'TAP THE BOTTLE ON THE GRAVEL AND WRITE TO THE FISH: IT SWIMS THERE TO READ IT, AND MAY COME BACK TO WRITE.',
 };
 
 export class Brain {
@@ -356,6 +364,8 @@ export class Brain {
   private wasFlipping = false;
   private toyAim = 0;
   private toyRang = false;
+  /** A trip to the message bottle, to read or to write. */
+  private visit = new BottleVisit();
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -602,6 +612,8 @@ export class Brain {
         return (0.04 + 0.08 * t.curiosity) * (1 - night);
       case 'chase':
         return this.cursorDrive(body, s).score;
+      case 'bottle':
+        return this.visit.score(s, this.fear, this.current);
       case 'leap': {
         // Only a fish the world finds ready leaps, and even then seldom: a bold, playful fish full of energy,
         // and one already in the upper water, where the surface tempts it.
@@ -638,6 +650,10 @@ export class Brain {
       const h = this.habituation[id] ?? 0;
       return { id, score: this.score(id, body, s) * (1 - 0.75 * h) * rnd(0.85, 1.15) };
     }).filter((x) => x.score > 0.005);
+    // The bottle is scored apart, and only while there is something there, so it draws no random number otherwise.
+    // In a lesson the fish keeps to its toy; it goes to the bottle once the lesson is over.
+    const bottle = s.toy?.lesson ? 0 : this.score('bottle', body, s);
+    if (bottle > 0.005) list.push({ id: 'bottle', score: bottle * (1 - 0.75 * (this.habituation.bottle ?? 0)) * rnd(0.85, 1.15) });
     list.sort((a, b) => b.score - a.score);
     this.lastScores = list.slice(0, 5);
     return list;
@@ -1119,6 +1135,11 @@ export class Brain {
         this.dashLeg(body, s, true);
         break;
       }
+      case 'bottle':
+        // The bottle lies on the front gravel.
+        this.until = this.visit.begin(body, s, rnd);
+        this.depthGoal = 0;
+        break;
       case 'dead':
         this.until = now + 1e9;
         body.limp = true;
@@ -1863,6 +1884,13 @@ export class Brain {
       }
       case 'toy':
         return this.swing(body, s, this.toyTick(body, s, cruise, W));
+      case 'bottle': {
+        const v = this.visit.tick(body, s, cruise);
+        this.lookAt = v.lookAt;
+        if (v.act) out.bottle = v.act;
+        if (v.done) this.until = 0;
+        return v.cmd;
+      }
       case 'dead':
       default:
         return cmd(body.x, body.y, 0, 1, 0, true, 0);

@@ -9,6 +9,7 @@ import type { GameEnd, TeachRole, ToyKind, WishKind } from '../world/types';
 import type { SampleFn } from './link';
 import { keywordSound } from '../audio/presets';
 import { keywordSmart } from '../smart/ids';
+import { isBottlePrompt, stubBottle } from './bottleStub';
 
 interface Entry {
   words: RegExp;
@@ -151,7 +152,11 @@ export const stubSample: SampleFn = {
         return;
       }
       const prompt = String(input);
-      const timer = setTimeout(() => resolve(/^DESCRIPTION: /m.test(prompt) ? stubTeachJudge(prompt) : stubJudge(prompt)), 700);
+      // A question about the message bottle gets the bottle's stand-in, a described game the teaching one; anything else is a wish.
+      const timer = setTimeout(
+        () => resolve(isBottlePrompt(prompt) ? stubBottle(prompt) : /^DESCRIPTION: /m.test(prompt) ? stubTeachJudge(prompt) : stubJudge(prompt)),
+        700,
+      );
       signal?.addEventListener(
         'abort',
         () => {

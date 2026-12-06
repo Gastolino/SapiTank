@@ -197,6 +197,8 @@ export class Hud {
   placingStored: number | null = null;
   /** Taking things out of the tank: the next tap on a rock, the cave or a plant lifts it out. */
   arranging = false;
+  /** In arrange mode the owner picked up the message bottle: the next tap on the gravel puts it down there. */
+  movingBottle = false;
   /** The wished food being dropped, or null for flakes. */
   feedLook: number | null = null;
   /** A wished decoration or thing waiting to be placed. */
@@ -266,6 +268,7 @@ export class Hud {
     this.placing = null;
     this.placingStored = null;
     this.arranging = false;
+    this.movingBottle = false;
     this.feedLook = null;
     this.placingWish = null;
     this.forgetting = false;
@@ -294,7 +297,7 @@ export class Hud {
    * A cursor there is the owner using the HUD, not something in the water for the fish to chase.
    */
   covers(x: number, y: number): boolean {
-    if (this.panel !== 'none' || this.feedMode || this.trimMode || this.arranging || this.forgetting) return true;
+    if (this.panel !== 'none' || this.feedMode || this.trimMode || this.arranging || this.movingBottle || this.forgetting) return true;
     if (this.placing || this.placingStored !== null || this.placingWish !== null) return true;
     return this.hits.some((h) => x >= h.x - 3 && y >= h.y - 3 && x < h.x + h.w + 3 && y < h.y + h.h + 3);
   }
@@ -858,7 +861,8 @@ export class Hud {
       const item = s.stored[this.placingStored];
       text = item ? whereFor(item.kind, item.kind === 'wish' ? wished(item.wishId) : undefined) : GRAVEL;
     } else if (this.placing) text = GRAVEL;
-    else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A PLANT TO TAKE IT OUT';
+    else if (this.movingBottle) text = 'TAP THE GRAVEL WHERE THE BOTTLE SHOULD LIE';
+    else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A PLANT TO TAKE IT OUT, OR THE BOTTLE TO MOVE IT';
     if (!text) return;
     const lines = wrap(text, r.w - 16);
     let y = c.safeTop + 22;
