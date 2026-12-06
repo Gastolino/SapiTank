@@ -2093,7 +2093,7 @@ export class Brain {
       const way = this.slant(body, s, p, inWater);
       return { ...cmd2(way.x, way.y, speed, 12, 0.15, true, 0.05), free: true };
     };
-    const end = inWater(k.x + dir * Math.max(24, 0.6 * body.length), passY);
+    const end = inWater(k.x + dir * Math.max(24, 0.9 * body.length + 8), passY);
     if (this.sub === 0) {
       if (side > -(half + 4)) {
         // Past it, or in its plane: back round over the ring, or under it where there is no room above.
@@ -2110,7 +2110,9 @@ export class Brain {
         return steer(before, cruise * 0.85);
       }
     }
-    if (side > 6 + 0.25 * body.length || now > this.subUntil) done();
+    // It swims on well past the ring before it turns, so the turn does not carry it back through the ring.
+    const room = dir > 0 ? b.right - body.x : body.x - b.left;
+    if (side > 6 + 0.75 * body.length || (side > 6 && room < 0.3 * body.length) || now > this.subUntil) done();
     return { ...cmd2(end.x, end.y, cruise * (0.9 + 0.4 * clamp01(k.skill) + 0.3 * ab.speed), 6, 0.25, false, 0), free: true };
   }
 

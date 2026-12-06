@@ -618,7 +618,7 @@ export class ToyPlay implements MiniGame {
   drawBack(r: Raster): void {
     // The far half of the hoop is behind a fish passing through it.
     const h = this.hoop;
-    if (!h || this.look) return;
+    if (!h) return;
     const rx = Math.max(2, Math.round(h.r * HOOP_ASPECT));
     ring(r, h.x, h.y, rx, h.r, -1);
     ring(r, h.x, h.y, rx - 1, h.r - 1, -1);
@@ -678,16 +678,15 @@ export class ToyPlay implements MiniGame {
     const foot = Math.round(w.floor);
     for (let y = Math.round(h.y + h.r + 1); y <= foot; y++) if (y % 2 === 0 || y > foot - 2) r.seti(Math.round(h.x), y, INK);
     r.hline(Math.round(h.x - 2), Math.round(h.x + 2), foot, INK);
-    if (this.look) {
-      drawFitted(r, this.look, h.x, h.y, h.r * 2);
-    } else {
-      const rx = Math.max(2, Math.round(h.r * HOOP_ASPECT));
-      ring(r, h.x, h.y, rx, h.r, 1);
-      ring(r, h.x, h.y, rx - 1, h.r - 1, 1);
-    }
+    const rx = Math.max(2, Math.round(h.r * HOOP_ASPECT));
+    ring(r, h.x, h.y, rx, h.r, 1);
+    ring(r, h.x, h.y, rx - 1, h.r - 1, 1);
+    // A hoop that takes the look of a wished thing wears it on top, so its opening still shows.
+    const size = this.look ? Math.max(6, Math.min(12, Math.round(h.r))) : 0;
+    if (this.look) drawFitted(r, this.look, h.x, h.y - h.r - 1 - size / 2, size);
     // A pennant on top shows the way through.
     const tx = Math.round(h.x);
-    const ty = Math.round(h.y - h.r - 2);
+    const ty = Math.round(h.y - h.r - 2 - size);
     r.vline(tx, ty - 3, ty, INK);
     r.seti(tx + h.dir, ty - 3, INK);
     r.seti(tx + h.dir, ty - 2, INK);
