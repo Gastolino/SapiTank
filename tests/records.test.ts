@@ -129,10 +129,13 @@ describe('hourly history', () => {
 
   it('leaves fish readings empty before the egg hatches', () => {
     const s = createWorld(5, START, 0);
-    advance(s, 5 * 3600, { ownerPresent: false });
-    expect(s.history.length).toBeGreaterThan(3);
+    // An egg hatches within minutes; held back here, it stays an egg for some hours.
+    s.egg!.progress = -60;
+    advance(s, 4 * 3600, { ownerPresent: false });
+    expect(s.fish).toBeNull();
+    expect(s.history.length).toBeGreaterThan(2);
     expect(s.history.every((x) => x.health === null && x.growth === null)).toBe(true);
-    advance(s, 50 * 3600, { ownerPresent: false });
+    advance(s, 10 * 3600, { ownerPresent: false });
     expect(s.history[s.history.length - 1].health).not.toBeNull();
   });
 });

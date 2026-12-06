@@ -12,6 +12,8 @@ import {
   CHANNELS,
   CORPSE_MINUTES,
   EGG_HOURS,
+  GROWTH_PACE,
+  GROWTH_SLOWING,
   LIGHT_OFF_HOUR,
   LIGHT_ON_HOUR,
   MIND_CAP_BY_STAGE,
@@ -194,8 +196,9 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
       ammonia: 0,
       nitrite: 0,
       nitrate: 5,
-      aob: 0.03,
-      nob: 0.03,
+      // The filter comes seeded with some bacteria, so a fish that grows within days does not foul a new tank.
+      aob: 0.09,
+      nob: 0.09,
       detritus: 0,
       algae: 0.02,
       temperature: 25,
@@ -450,6 +453,8 @@ export interface GrowthBreakdown extends NutritionParts {
   /** How far the fish has outgrown its tank; 0 when it fits. */
   cramp: number;
   growFactor: number;
+  /** How fast a fish of this size changes: growth points a day at its best, falling exponentially with size. */
+  pace: number;
   /** Growth points lost per day to underfeeding. */
   shrink: number;
   /** Growth points gained per day; negative when the fish is shrinking. */
@@ -462,9 +467,11 @@ export const growthOf = (s: WorldState, fish: FishState): GrowthBreakdown => {
   const enrichment = enrichmentOf(s, comfort).total;
   const cramp = crampFor(fish.growth, tankTier(s).short);
   const growFactor = clamp01(1 - 2 * cramp);
-  const shrink = 2 * Math.max(0, 0.5 - parts.nutrition);
-  const ratePerDay = parts.nutrition * fish.health * (1 + enrichment) * growFactor - shrink;
-  return { ...parts, health: fish.health, comfort, enrichment, cramp, growFactor, shrink, ratePerDay };
+  // The bigger the fish, the slower it changes, growing and shrinking alike.
+  const pace = GROWTH_PACE * Math.exp(-fish.growth / GROWTH_SLOWING);
+  const shrink = pace * 2 * Math.max(0, 0.5 - parts.nutrition);
+  const ratePerDay = pace * parts.nutrition * fish.health * (1 + enrichment) * growFactor - shrink;
+  return { ...parts, health: fish.health, comfort, enrichment, cramp, growFactor, pace, shrink, ratePerDay };
 };
 
 export interface StressBreakdown {

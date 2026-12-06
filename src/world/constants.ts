@@ -30,7 +30,16 @@ export const STAGES: readonly Stage[] = ['fry', 'juvenile', 'adult', 'behemoth']
 /** Growth points at which each stage begins. */
 export const STAGE_START: Record<Stage, number> = { fry: 0, juvenile: 6, adult: 16, behemoth: 40 };
 
-export const EGG_HOURS = 48;
+/** The egg hatches five minutes after the tank begins. */
+export const EGG_HOURS = 5 / 60;
+/**
+ * Growth slows exponentially with size: a newly hatched fish grows GROWTH_PACE
+ * points a day at its best, and every GROWTH_SLOWING points it gains divide that
+ * by e. A well-kept fish is a juvenile within half a day, an adult in about
+ * three days, and a behemoth after about half a year.
+ */
+export const GROWTH_PACE = 24;
+export const GROWTH_SLOWING = 6;
 export const CORPSE_MINUTES = 10;
 export const LIGHT_ON_HOUR = 8;
 export const LIGHT_OFF_HOUR = 20;

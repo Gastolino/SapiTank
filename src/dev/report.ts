@@ -6,7 +6,14 @@
  * marks the numbers that testing distorted (sped-up time, DEV buttons).
  */
 import { clamp01 } from '../util/math';
-import { CHANNELS, COMFORT_WEIGHT, ENRICHMENT_CAP, MIND_CAP_BY_STAGE, MIND_STAGES, STAGES, STAGE_START, TANK_TIERS } from '../world/constants';
+import { CHANNELS, COMFORT_WEIGHT, ENRICHMENT_CAP, GROWTH_SLOWING, MIND_CAP_BY_STAGE, MIND_STAGES, STAGES, STAGE_START, TANK_TIERS } from '../world/constants';
+
+/**
+ * Days for a fish growing `rate` points a day now to gain `need` more points,
+ * under the same care: growth slows by e every GROWTH_SLOWING points, so the
+ * days add up exponentially, not in a straight line.
+ */
+const daysToGrow = (need: number, rate: number): number => (GROWTH_SLOWING / rate) * (Math.exp(need / GROWTH_SLOWING) - 1);
 import type { Channel, Stage } from '../world/constants';
 import { capacity, channelSum, feedingRegularity, hungerOf, lengthFor, massFor, mealSize, tankTier } from '../world/biology';
 import type { CareEntry, Sample, WorldState } from '../world/types';
@@ -296,7 +303,7 @@ const growthSection = (s: WorldState): RSection => {
   const charts: RChart[] = [];
   const fish = s.fish;
   if (!fish?.alive) {
-    lines.push({ label: 'NO LIVING FISH', note: s.egg ? `THE EGG IS ${pct(s.egg.progress)} DEVELOPED; IT HATCHES AFTER 48 HOURS IN CLEAN WATER.` : undefined });
+    lines.push({ label: 'NO LIVING FISH', note: s.egg ? `THE EGG IS ${pct(s.egg.progress)} DEVELOPED; IT HATCHES AFTER FIVE MINUTES IN CLEAN WATER.` : undefined });
     return { id: 'growth', title: 'GROWTH', lines, charts: [{ label: 'GROWTH PER DAY', values: s.daybook.map((r) => r.growthGained), span: `${s.daybook.length}D`, unit: 'PTS' }] };
   }
   const g = growthOf(s, fish);
@@ -309,13 +316,13 @@ const growthSection = (s: WorldState): RSection => {
   lines.push({
     label: 'RATE NOW',
     value: `${signed(g.ratePerDay)}/DAY`,
-    level: g.ratePerDay < 0 ? 'bad' : g.ratePerDay < 0.6 ? 'watch' : 'ok',
-    note: 'RATE = NUTRITION X HEALTH X (1 + ENRICHMENT) X SPACE - SHRINK. IT DIPS BEFORE EACH MEAL.',
+    level: g.ratePerDay < 0 ? 'bad' : g.ratePerDay < 0.6 * g.pace ? 'watch' : 'ok',
+    note: `RATE = PACE X (NUTRITION X HEALTH X (1 + ENRICHMENT) X SPACE - SHRINK). PACE FALLS BY E EVERY ${GROWTH_SLOWING} POINTS: ${f(g.pace)} A DAY AT THIS SIZE. IT DIPS BEFORE EACH MEAL.`,
   });
   lines.push({
     label: 'LAST 24H',
     value: measured === null ? 'TOO SOON' : `${signed(measured)}/DAY`,
-    note: `DESIGN: 1.00 WITH FEEDING AND CLEAN WATER ONLY, 1.80 WITH FULL ENRICHMENT. THIS BUILD ALLOWS AT MOST ${f(1 + BUILD_CEILING)}.`,
+    note: `DESIGN AT THIS SIZE: ${f(g.pace)} WITH FEEDING AND CLEAN WATER ONLY, ${f(1.8 * g.pace)} WITH FULL ENRICHMENT. THIS BUILD ALLOWS AT MOST ${f((1 + BUILD_CEILING) * g.pace)}.`,
   });
   lines.push({
     label: 'NUTRITION',
@@ -358,7 +365,7 @@ const growthSection = (s: WorldState): RSection => {
     });
 
   // What holds growth back most, measured against what this build can reach.
-  const rateWith = (n: number, h: number, e: number, sp: number) => n * h * (1 + e) * sp - 2 * Math.max(0, 0.5 - n);
+  const rateWith = (n: number, h: number, e: number, sp: number) => g.pace * (n * h * (1 + e) * sp - 2 * Math.max(0, 0.5 - n));
   const flow = healthFlowOf(s, fish, g.nutrition, g.cramp, effectiveStress(fish));
   const drains = drainsOf(flow);
   const presence = channelSum(s.ledger, 'presence');
@@ -396,17 +403,18 @@ const growthSection = (s: WorldState): RSection => {
   const basis = measured === null ? 'THE CURRENT RATE' : 'THE LAST 24 HOURS';
   if (next && next !== 'behemoth') {
     const need = STAGE_START[next] - fish.growth;
-    lines.push({ label: up(next), value: pace > 0.01 ? `IN ${f(need / pace, 1)} DAYS` : 'NOT GROWING', note: `${f(need, 1)} POINTS TO GO, AT THE PACE OF ${basis}.` });
+    lines.push({ label: up(next), value: pace > 0.01 ? `IN ${f(daysToGrow(need, pace), 1)} DAYS` : 'NOT GROWING', note: `${f(need, 1)} POINTS TO GO, FROM THE PACE OF ${basis}, SLOWING AS IT GROWS.` });
   }
   if (fish.stage !== 'behemoth') {
     const need = STAGE_START.behemoth - fish.growth;
-    const lifeDay = fish.eggDays + age + need / pace;
+    const days = daysToGrow(need, pace);
+    const lifeDay = fish.eggDays + age + days;
     lines.push({
       label: 'BEHEMOTH',
-      value: pace > 0.01 ? `IN ${f(need / pace, 1)} DAYS` : 'NOT GROWING',
+      value: pace > 0.01 ? `IN ${f(days, 1)} DAYS` : 'NOT GROWING',
       note:
         pace > 0.01
-          ? `ON DAY ${f(lifeDay, 0)} COUNTED FROM THE EGG, AT THE PACE OF ${basis}. THE DESIGN RECORD SAYS ABOUT DAY 24 WITH FULL ENRICHMENT AND DAY 42 WITH FEEDING AND CLEAN WATER ONLY.`
+          ? `ON DAY ${f(lifeDay, 0)} COUNTED FROM THE EGG, FROM THE PACE OF ${basis}, SLOWING AS IT GROWS. THE DESIGN RECORD SAYS ABOUT DAY 110 WITH FULL ENRICHMENT AND DAY 200 WITH FEEDING AND CLEAN WATER ONLY.`
           : undefined,
     });
   }
@@ -418,8 +426,8 @@ const growthSection = (s: WorldState): RSection => {
   const rate = pearlRate(s);
   lines.push({
     label: 'ROOM TO GROW',
-    value: runway <= 0 ? 'NONE' : pace > 0.01 ? `${f(runway / pace, 1)} DAYS` : `${f(runway, 1)} PTS`,
-    level: runway <= 0 ? 'bad' : pace > 0.01 && runway / pace < 3 ? 'watch' : 'ok',
+    value: runway <= 0 ? 'NONE' : pace > 0.01 ? `${f(daysToGrow(runway, pace), 1)} DAYS` : `${f(runway, 1)} PTS`,
+    level: runway <= 0 ? 'bad' : pace > 0.01 && daysToGrow(runway, pace) < 3 ? 'watch' : 'ok',
     note:
       price === null
         ? `THE ${tier.name} TANK IS THE LARGEST.`
@@ -1101,15 +1109,15 @@ const summarySection = (input: ReportInput, sections: Map<SectionId, RSection>):
     lines.push({
       label: 'GROWING',
       value: `${signed(pace)}/DAY`,
-      level: pace < 0 ? 'bad' : pace < 0.6 ? 'watch' : 'ok',
-      note: next && pace > 0.01 ? `${up(next)} IN ${f((STAGE_START[next] - fish.growth) / pace, 1)} DAYS, AT THE PACE OF ${measured === null ? 'THE CURRENT RATE' : 'THE LAST 24 HOURS'}.` : pace <= 0.01 ? 'NOT GROWING.' : undefined,
+      level: pace < 0 ? 'bad' : pace < 0.6 * g.pace ? 'watch' : 'ok',
+      note: next && pace > 0.01 ? `${up(next)} IN ${f(daysToGrow(STAGE_START[next] - fish.growth, pace), 1)} DAYS, FROM THE PACE OF ${measured === null ? 'THE CURRENT RATE' : 'THE LAST 24 HOURS'}, SLOWING AS IT GROWS.` : pace <= 0.01 ? 'NOT GROWING.' : undefined,
     });
     const brake = sections.get('growth')?.lines.find((l) => l.label === 'BIGGEST BRAKE');
     if (brake) lines.push({ label: 'HELD BACK BY', value: brake.value, note: brake.note });
   } else if (fish) {
     lines.push({ label: fish.name ? up(fish.name) : 'YOUR FISH', value: 'DIED', level: 'bad' });
   } else if (s.egg) {
-    lines.push({ label: 'EGG', value: pct(s.egg.progress), note: 'HATCHES AFTER 48 HOURS IN CLEAN WATER.' });
+    lines.push({ label: 'EGG', value: pct(s.egg.progress), note: 'HATCHES AFTER FIVE MINUTES IN CLEAN WATER.' });
   }
   // What needs attention, worst first, across every section.
   const problems: RLine[] = [];

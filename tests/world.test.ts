@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { advance, createWorld, dropFood, eatPellet, feedDirect, hourOfDay, waterChange } from '../src/world/world';
+import { advance, createWorld, dropFood, eatPellet, feedDirect, growthOf, hourOfDay, waterChange } from '../src/world/world';
+import { GROWTH_PACE } from '../src/world/constants';
 import { lengthFor, mealSize } from '../src/world/biology';
 import type { WorldState } from '../src/world/types';
 
@@ -26,24 +27,40 @@ const daysToStage = (override: number, stage: string, maxDays: number): number =
 };
 
 describe('growth timing matches the design record', () => {
-  it('hatches the egg after 48 hours', () => {
+  it('hatches the egg after five minutes', () => {
     const s = createWorld(1, START, 0);
-    run(s, 47);
+    advance(s, 4 * 60, { ownerPresent: false });
     expect(s.fish).toBeNull();
-    run(s, 2);
+    advance(s, 2 * 60, { ownerPresent: false });
     expect(s.fish?.stage).toBe('fry');
   });
 
-  it('reaches the behemoth in about 42 days with feeding and clean water only', () => {
-    const days = daysToStage(0, 'behemoth', 60);
-    expect(days).toBeGreaterThan(39);
-    expect(days).toBeLessThan(45);
+  it('grows exponentially slower as it grows: each six growth points divide the pace by e', () => {
+    const s = createWorld(2, START, 0);
+    advance(s, 600, { ownerPresent: false });
+    const fish = s.fish!;
+    const at = (g: number) => {
+      fish.growth = g;
+      return growthOf(s, fish).pace;
+    };
+    expect(at(0)).toBeCloseTo(GROWTH_PACE, 6);
+    for (const g of [0, 6, 12, 30]) expect(at(g + 6) / at(g)).toBeCloseTo(Math.exp(-1), 6);
   });
 
-  it('reaches the behemoth in about 24 days with full enrichment', () => {
-    const days = daysToStage(0.8, 'behemoth', 40);
-    expect(days).toBeGreaterThan(22);
-    expect(days).toBeLessThan(27);
+  it('becomes an adult in about three and a half days, and a behemoth after about half a year, with feeding and clean water only', () => {
+    expect(daysToStage(0, 'adult', 10)).toBeGreaterThan(3);
+    expect(daysToStage(0, 'adult', 10)).toBeLessThan(4.2);
+    const days = daysToStage(0, 'behemoth', 230);
+    expect(days).toBeGreaterThan(180);
+    expect(days).toBeLessThan(215);
+  });
+
+  it('becomes an adult in about two days, and a behemoth in under four months, with full enrichment', () => {
+    expect(daysToStage(0.8, 'adult', 10)).toBeGreaterThan(1.6);
+    expect(daysToStage(0.8, 'adult', 10)).toBeLessThan(2.5);
+    const days = daysToStage(0.8, 'behemoth', 140);
+    expect(days).toBeGreaterThan(95);
+    expect(days).toBeLessThan(125);
   });
 
   it('keeps ammonia and nitrite below harmful levels under weekly water changes', () => {
@@ -81,19 +98,18 @@ describe('neglect has consequences', () => {
     });
     const parent = s.fish!;
     parent.name = 'Nori';
-    // Its temperament drifts while it lives, so the egg inherits the one it died with.
+    const fedUntil = s.simTime;
+    // Its temperament drifts while it lives, so the egg inherits the one it died with. The egg hatches
+    // within minutes, so the world is stepped a minute at a time to see the egg before it hatches.
     let parentTraits = { ...parent.traits };
-    let diedAfterHours = -1;
-    for (let hr = 0; hr < 10 * 24; hr++) {
-      advance(s, 3600, { ownerPresent: false });
-      if (diedAfterHours < 0 && (!s.fish || !s.fish.alive)) {
-        diedAfterHours = hr;
-        parentTraits = { ...parent.traits };
-      }
-      if (s.egg) break;
+    for (let min = 0; min < 10 * 24 * 60 && !s.egg; min++) {
+      if (parent.alive) parentTraits = { ...parent.traits };
+      advance(s, 60, { ownerPresent: false });
     }
-    expect(diedAfterHours / 24).toBeGreaterThan(3.5);
-    expect(diedAfterHours / 24).toBeLessThan(7);
+    const death = s.events.find((e) => e.type === 'death');
+    expect(death).toBeDefined();
+    expect((death!.t - fedUntil) / 86_400_000).toBeGreaterThan(3.5);
+    expect((death!.t - fedUntil) / 86_400_000).toBeLessThan(7);
     expect(s.egg).not.toBeNull();
     expect(s.egg!.genes.generation).toBe(2);
     expect(s.egg!.genes.parentName).toBe('Nori');

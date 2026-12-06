@@ -114,16 +114,17 @@ Claude reads the owner's messages when the mind wakes and sorts them into kind w
 
 ### Stage thresholds
 
-| Stage | Growth points to leave the stage | Ideal care (1.8 a day) | Feeding and clean water only (1.0 a day) |
-| --- | --- | --- | --- |
-| Egg | Hatches after 48 hours in clean, warm water; dirty or cold water delays hatching | 2 days | 2 days |
-| Fry | 6 | 3.3 days | 6 days |
-| Juvenile | 10 more (16 in total) | 5.6 days | 10 days |
-| Adult | 24 more (40 in total) | 13.3 days | 24 days |
-| Behemoth | Keeps growing in length for as long as care and the tank allow | | |
-| Total time to the behemoth | | about 24 days | about 42 days |
+Growth slows exponentially with size. A newly hatched fish grows up to 24 growth points a day, and every 6 points it gains divide that pace by e, so a fish changes quickly while it is small and ever more slowly as it grows. Shrinking from underfeeding slows in the same way. On 6 December 2026 the owner set the egg to hatch in five minutes and asked for this curve, in place of a 48-hour egg and a pace that stayed the same at every size; the tank's filter now starts with three times the bacteria, so a fish that is grown within days does not foul a new tank.
 
-A neglected fish, fed irregularly in mediocre water with little enrichment, grows at around 0.4 a day and would need more than three months to reach the behemoth. Illness and starvation usually end that path first. A fish that receives less than half its need for several days shrinks, and prolonged starvation kills it.
+| Stage | Growth points to leave the stage | Full enrichment | Feeding and clean water only |
+| --- | --- | --- | --- |
+| Egg | Hatches after five minutes in clean water; dirty water slows it | 5 minutes | 5 minutes |
+| Fry | 6 | about 6 hours | about 11 hours |
+| Juvenile | 10 more (16 in total) | adult at about 2 days | adult at about 3.5 days |
+| Adult | 24 more (40 in total) | behemoth at about 110 days | behemoth at about 200 days |
+| Behemoth | Keeps growing in length, ever more slowly, for as long as care and the tank allow | | |
+
+A neglected fish, fed irregularly in mediocre water with little enrichment, grows at well under half these paces and seldom lives to be a behemoth: illness and starvation usually end that path first. A fish that receives less than half its need for several days shrinks, and prolonged starvation kills it.
 
 ### Too much and too little
 

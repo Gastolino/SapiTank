@@ -116,7 +116,7 @@ On a computer, F flags a moment, R opens the report, E exports it, and the arrow
 | `tests` | Checks that growth timing matches the design record, that neglect does harm, that the world is deterministic, that the report reads the tank correctly, that the fish does not circle, that the wish path keeps the owner's rules, and that saves from the previous build load and live on as before (`tests/fixtures`). |
 | `scripts` | Calibration runs that print how the world behaves over weeks of simulated care. |
 
-The tests confirm the numbers in the design record: a fish that is fed and kept in clean water reaches the behemoth in about 42 days, and one with full enrichment in about 24.
+The tests confirm the numbers in the design record: the egg hatches in five minutes; a fish that is fed and kept in clean water is an adult in about three and a half days and a behemoth after about 200, and one with full enrichment is an adult in about two days and a behemoth after about 110. Growth slows exponentially with size.
 
 The world saves to the browser's local storage every five seconds and when the page closes. On the next visit it simulates the time that passed, up to 30 days, and reports what happened.
 

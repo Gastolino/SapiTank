@@ -556,7 +556,7 @@ if (SANDBOX && loaded.fresh) {
   hud.toast(`SANDBOX: ${name} IS GROWN AND ITS MIND IS AWAKE. PRESS ? TO OFFER IT SOMETHING.`, 10);
   hud.toast('DEV > START A NEW TANK BRINGS ANOTHER GROWN FISH.', 10);
 } else if (loaded.fresh) {
-  hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN TWO DAYS.', 9);
+  hud.toast('AN EGG RESTS ON THE GRAVEL. IT HATCHES IN A FEW MINUTES.', 9);
   if (devTools) hud.toast('OPEN DEV TO SPEED UP TIME WHILE TESTING.', 9);
 } else if (loaded.awaySeconds > 600) {
   hud.away = { seconds: loaded.awaySeconds, events: [...loaded.awayEvents.map((e) => e.text), ...noticeLines(world)] };
