@@ -447,9 +447,9 @@ export class TankScene {
     // A snail crawling within a wished thing's drawing goes behind it.
     const snails = s.snails.filter((n) => n.z >= 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 1));
-    for (const { n, at } of hidden) this.drawSnail(sc, g, n, at);
+    for (const { n, at } of hidden) this.drawSnail(sc, g, n, at, s);
     for (const d of holesLast(s)) if (d.z > 0.5) this.drawDecor(sc, g, d, s);
-    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at, s);
     r.drawHazed(sc, BACK_HAZE);
   }
 
@@ -457,7 +457,7 @@ export class TankScene {
   drawFrontLayer(r: Raster, s: WorldState, g: TankGeom): void {
     const snails = s.snails.filter((n) => n.z < 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 0));
-    for (const { n, at } of hidden) this.drawSnail(r, g, n, at);
+    for (const { n, at } of hidden) this.drawSnail(r, g, n, at, s);
     for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
@@ -479,7 +479,7 @@ export class TankScene {
         r.seti(x + 1, y + 1, INK);
       }
     }
-    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at, s);
   }
 
   /** The corners where the back glass meets the side glass and the floor, dotted and faint. */
@@ -754,13 +754,23 @@ export class TankScene {
     r.set(f.x + 3 * s, f.y, INK);
   }
 
-  private drawSnail(into: Raster, g: TankGeom, n: Snail, at: SnailPlace): void {
+  private drawSnail(into: Raster, g: TankGeom, n: Snail, at: SnailPlace, s: WorldState): void {
     // Between the side glass of the depth it is at: a head nosing the glass stops there.
     const k = clamp01(n.z);
     const t = k * k * (3 - 2 * k);
     const r = new Between(into, Math.round(leftAt(g, t)), Math.round(rightAt(g, t)));
     const rad = shellRadius(n);
     const reach = rad + 1;
+    if (s.simTime < (n.retractedUntil ?? 0)) {
+      // Pulled into its shell after a nudge: only the shell shows, sat down on the surface it clung to.
+      const cx = at.x + at.nx * rad;
+      const cy = at.y + at.ny * rad;
+      r.fillCircle(cx, cy, rad, PAPER);
+      r.circle(cx, cy, rad, INK);
+      r.set(cx, cy, INK);
+      if (rad >= 2) r.set(cx + at.tx + at.nx, cy + at.ty + at.ny, INK);
+      return;
+    }
     // The foot lies along the surface; the shell sits on it; the head leads.
     r.line(at.x - at.tx * reach, at.y - at.ty * reach, at.x + at.tx * reach, at.y + at.ty * reach, INK);
     const cx = at.x + at.nx * (rad + 1);

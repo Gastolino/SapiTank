@@ -15,8 +15,10 @@ import {
   effectiveStress,
   hourOfDay,
   nightness,
+  nudgeSnail,
   recordBurst,
   reportFishPosition,
+  retracted,
   wantsFood,
   wishesOpen,
 } from '../world/world';
@@ -128,7 +130,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [] };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [] };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -161,6 +163,7 @@ export class Creature {
       this.telemetry.event('surfaced');
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
+    for (const id of out.nudges) if (nudgeSnail(s, id)) this.telemetry.event('nudged');
     for (const strength of out.bursts) {
       recordBurst(s, strength);
       this.telemetry.event('burst');
@@ -219,7 +222,7 @@ export class Creature {
     }
     for (const n of s.snails) {
       const at = snailPlace(g, n, s);
-      pois.push({ key: `snail:${n.id}`, x: at.x, y: at.y - 2, kind: 'snail', cover: false, z: n.z >= 0.5 ? 1 : 0 });
+      pois.push({ key: `snail:${n.id}`, x: at.x, y: at.y - 2, kind: 'snail', cover: false, z: n.z >= 0.5 ? 1 : 0, id: n.id, retracted: retracted(s, n) });
     }
     pois.push({ key: 'aerator', x: toX(g, scene.aeratorFx), y: g.gravelY - 12, kind: 'aerator', cover: false, z: 0 });
     this.lastPois = pois;

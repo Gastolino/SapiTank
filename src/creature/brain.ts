@@ -35,6 +35,7 @@ export type BehaviourId =
   | 'ask'
   | 'dash'
   | 'chase'
+  | 'snail'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -54,6 +55,7 @@ const CHOOSABLE: BehaviourId[] = [
   'ask',
   'dash',
   'chase',
+  'snail',
 ];
 
 export interface PelletView {
@@ -75,6 +77,9 @@ export interface Poi {
   hole?: Hole;
   /** Whether the fish is small enough to go in. */
   fits?: boolean;
+  /** For a snail: its id, and whether it is pulled into its shell now. */
+  id?: number;
+  retracted?: boolean;
 }
 
 export interface PointerView {
@@ -128,6 +133,8 @@ export interface BrainOutputs {
   ripples: number[];
   /** Bursts of energy the fish finished this frame, each by how full a burst it was, 0 to 1; they train its stamina. */
   bursts: number[];
+  /** Snails the fish nudged with its snout this frame, by id. */
+  nudges: number[];
 }
 
 /** Hints from the mind layer (Claude). Neutral until the mind exists. */
@@ -189,6 +196,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   ask: 'ONCE ITS MIND HAS WOKEN, WHEN IT WANTS SOMETHING BY ITSELF: THE ? BUTTON GETS A DOT.',
   dash: 'A LIVELY, PLAYFUL FISH NOW AND THEN, MOST OFTEN AFTER A MEAL OR WHEN YOU ARRIVE.',
   chase: 'ON A COMPUTER, REST THE MOUSE IN THE WATER: A BOLD FISH COMES TO LOOK, A PLAYFUL ONE CHASES IT MOVING, A SHY ONE KEEPS AWAY. IT TIRES OF IT.',
+  snail: 'A CURIOUS FISH WATCHES A SNAIL FROM CLOSE BY; A BOLD, PLAYFUL ONE NUDGES IT, AND THE SNAIL PULLS INTO ITS SHELL.',
 };
 
 export class Brain {
@@ -286,6 +294,8 @@ export class Brain {
   private chaseOffSince = 0;
   /** Bursts finished between frames, as a chase ends, waiting to be reported with the next frame's outputs. */
   private spent: number[] = [];
+  /** Whether this visit to a snail ends in a nudge. */
+  private willNudge = false;
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -426,7 +436,9 @@ export class Brain {
       this.currentScore = scores.find((x) => x.id === this.current)?.score ?? this.currentScore;
       const best = scores[0];
       // A burst of energy lasts seconds and is not cut short by a passing urge; only food or fear stops it.
-      const keep = this.current === 'dash' && best?.id !== 'eat' && best?.id !== 'hide';
+      // Nor is a snail it has begun to watch: food, fear or you coming draw it away.
+      const pressing = best?.id === 'eat' || best?.id === 'hide' || (this.current === 'snail' && best?.id === 'greet');
+      const keep = (this.current === 'dash' || (this.current === 'snail' && this.sub >= 1)) && !pressing;
       if (best && !keep && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
     }
     if (this.answer) this.showAnswer(body, s);
@@ -481,7 +493,8 @@ export class Brain {
         return 0.05 + 0.9 * this.fatigue + 0.7 * night + 0.15 * (1 - t.activity) + (s.health < 0.5 ? 0.3 : 0);
       case 'investigate': {
         let best = 0;
-        for (const p of s.pois) best = Math.max(best, this.noveltyOf(p));
+        // Snails are watched as they crawl, by the snail behaviour.
+        for (const p of s.pois) if (p.kind !== 'snail') best = Math.max(best, this.noveltyOf(p));
         return (0.1 + 0.6 * this.curiosity) * (0.5 + t.curiosity) * best * (1 - 0.6 * night) * ill;
       }
       case 'forage':
@@ -511,6 +524,12 @@ export class Brain {
         return (0.04 + 0.08 * t.curiosity) * (1 - night);
       case 'chase':
         return this.cursorDrive(body, s).score;
+      case 'snail': {
+        // A curious fish likes to watch a snail crawl, a snail it has not watched lately most.
+        const snail = this.pickSnail(body, s);
+        if (!snail) return 0;
+        return (0.1 + 0.4 * t.curiosity) * (0.4 + 0.6 * this.curiosity) * this.noveltyOf(snail) * (1 - 0.7 * night) * ill * (1 - this.fear);
+      }
       case 'dash': {
         // A lively, playful fish sometimes has a burst of energy: now and then, and most of all
         // after a meal or when you come. It needs breath between bursts, more if it has little stamina.
@@ -926,6 +945,18 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'snail': {
+        this.poi = this.pickSnail(body, s);
+        if (!this.poi) {
+          this.until = 0;
+          break;
+        }
+        this.until = now + rnd(9, 16);
+        this.depthGoal = this.poi.z;
+        // A bold, playful fish may go on to nudge it; a timid or staid one only watches.
+        this.willNudge = Math.random() < clamp01((t.boldness - 0.35) * t.playfulness * 2.4);
+        break;
+      }
       case 'chase': {
         this.chaseMode = this.cursorDrive(body, s).mode;
         this.chaseBursts = 0;
@@ -1024,6 +1055,22 @@ export class Brain {
     return { mode: best.mode, score: best.v * 0.9 * (1 - this.cursorTired) * (1 - 0.7 * s.night) * ill };
   }
 
+  /** The snail the fish would go to watch: one it has not watched lately, near it, in its own layer if it can. */
+  private pickSnail(body: FishBody, s: Senses): Poi | null {
+    let best: Poi | null = null;
+    let bestScore = 0;
+    for (const p of s.pois) {
+      if (p.kind !== 'snail') continue;
+      const d = dist(body.x, body.y, p.x, p.y) + 60 * Math.abs(p.z - clamp01(body.z));
+      const sc = this.noveltyOf(p) / (1 + d / 80);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = p;
+      }
+    }
+    return best;
+  }
+
   /** A burst of energy is over: the fish is a little tired and needs a while before the next, more if it has little stamina. */
   private leaveDash(s: Senses): void {
     this.dashing = false;
@@ -1036,6 +1083,7 @@ export class Brain {
     let best: Poi | null = null;
     let bestScore = 0;
     for (const p of s.pois) {
+      if (p.kind === 'snail') continue;
       const sc = this.noveltyOf(p) * rnd(0.5, 1.5);
       if (sc > bestScore) {
         bestScore = sc;
@@ -1370,6 +1418,61 @@ export class Brain {
         if (bestD < W + best.r + 2) out.pops.push(best.id);
         return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
       }
+      case 'snail': {
+        const key = this.poi?.key;
+        const p = key ? s.pois.find((q) => q.key === key) : undefined;
+        if (!p) {
+          // It crawled out of reach, or is gone.
+          this.until = 0;
+          return cmd(body.x, body.y, 0);
+        }
+        // Its head turned to the snail, it watches from a short distance as the snail crawls: from a spot
+        // just short of it on the side the fish comes from, so it arrives facing it and need not turn or back.
+        this.lookAt = { x: p.x, y: p.y };
+        const close = 5 + W + 0.1 * body.length;
+        const d = dist(body.x, body.y, p.x, p.y);
+        const side = body.x <= p.x ? -1 : 1;
+        const spot = { x: clamp(p.x + side * close, b.left + 2, b.right - 2), y: clamp(p.y - 1, b.top + 2, b.bottom) };
+        const done = () => {
+          this.novelty[p.key] = (this.novelty[p.key] ?? 1) * 0.35;
+          this.until = 0;
+        };
+        if (this.sub === 0) {
+          // Up to it on a gentle slant, slowing well before so it does not bump it.
+          if (here(spot, 5 + 0.5 * W)) {
+            this.sub = 1;
+            this.subUntil = now + rnd(2.5, 5.5);
+          }
+          return { ...cmd(spot.x, spot.y, cruise * 0.6, 14 + W, 0.05, false, 0.1), stop: true, near: 3 + 0.3 * W };
+        }
+        if (this.sub === 1) {
+          if (now > this.subUntil) {
+            if (this.willNudge && !p.retracted) this.sub = 2;
+            else {
+              done();
+              return cmd(body.x, body.y, 0);
+            }
+          }
+          // It keeps its distance as the snail creeps on, edging after it.
+          if (!here(spot, 6 + 0.5 * W)) return { ...cmd(spot.x, spot.y, cruise * 0.3, 12, 0, false, 0.05), stop: true, near: 3 + 0.3 * W };
+          return { ...cmd(spot.x, spot.y, 0, 6, 0, true, 0.05), near: 8 + 0.5 * W };
+        }
+        if (this.sub === 2) {
+          // A nudge with the snout; the snail pulls into its shell.
+          if (d < 2.5 + 0.3 * W || p.retracted) {
+            if (!p.retracted && p.id !== undefined) out.nudges.push(p.id);
+            this.sub = 3;
+            this.subUntil = now + rnd(2.5, 4);
+          }
+          return { ...cmd(p.x, p.y, cruise * 0.5, 8, 0.1, true, 0), stop: true, near: 1 };
+        }
+        // It holds still and looks at what it did a moment longer.
+        if (now > this.subUntil) {
+          done();
+          return cmd(body.x, body.y, 0);
+        }
+        return { ...cmd(body.x, body.y, 0, 6, 0, true, 0), hold: true };
+      }
       case 'chase': {
         const p = s.pointer?.hover ? s.pointer : null;
         // The cursor went: over the HUD, out of the water, or pressed. The game is over.
@@ -1406,12 +1509,19 @@ export class Brain {
           const ty = clamp(p.y + uy * (keep + 10), b.top + 4, floor - W - 3);
           return { ...cmd(tx, ty, cruise * 0.9, 10, 0.2, true, 0.05), stop: true, near: hold };
         }
-        // A bold fish comes up to a still cursor and looks at it, its snout just short of it.
+        // A bold fish comes up to a still cursor and looks at it, its snout just short of it, for a few seconds.
         if (p.idleFor < 0.5 && this.cursorSpeed > 12) this.until = Math.min(this.until, now + 1);
         const side = body.x < p.x ? -1 : 1;
-        const spot = { x: clamp(p.x + side * (3 + W), b.left + 2, b.right - 2), y: p.y };
-        if (dist(body.x, body.y, spot.x, spot.y) > hold) return { ...cmd(spot.x, spot.y, cruise * 0.8, 14, 0.05, true, 0.1), stop: true, near: hold };
-        return { ...cmd(p.x, p.y, cruise * 0.15, 30, 0, true, 0.05), stop: true, near: hold };
+        const spot = { x: clamp(p.x + side * (2 + 0.6 * W), b.left + 2, b.right - 2), y: clamp(p.y, b.top, b.bottom) };
+        if (this.sub === 0) {
+          if (here(spot, 3 + 0.5 * W)) {
+            this.sub = 1;
+            this.until = Math.max(this.until, now + rnd(2.5, 5));
+          }
+          return { ...cmd(spot.x, spot.y, cruise, 12, 0.05, true, 0.05), stop: true, near: 3 };
+        }
+        if (!here(spot, 7 + W)) this.sub = 0;
+        return { ...cmd(p.x, p.y, 0, 6, 0, true, 0.05), near: 8 + W };
       }
       case 'dash': {
         const ab = s.abilities;

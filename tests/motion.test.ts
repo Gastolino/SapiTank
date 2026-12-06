@@ -556,7 +556,8 @@ describe('a mouse cursor in the water, on a computer', () => {
       was = b.flipping;
     }
     gaps.sort((a, b) => a - b);
-    return { chasing: chasing / frames, near: near / frames, gap: gaps[Math.floor(gaps.length / 2)] ?? Infinity, folds, inPlace, minutes };
+    const at = (q: number) => gaps[Math.floor(q * (gaps.length - 1))] ?? Infinity;
+    return { chasing: chasing / frames, near: near / frames, gap: at(0.5), closest: at(0.1), folds, inPlace, minutes };
   };
 
   it('is chased in short bursts by a playful fish, which tires of it, without folding or twirling', () => {
@@ -576,7 +577,9 @@ describe('a mouse cursor in the water, on a computer', () => {
     const bold = withCursor({ boldness: 0.85, playfulness: 0.3, curiosity: 0.8 }, 'still');
     const shy = withCursor({ boldness: 0.1, playfulness: 0.3, curiosity: 0.8 }, 'still');
     expect(bold.chasing).toBeGreaterThan(0.05);
-    expect(bold.gap).toBeLessThan(25);
+    // The bold fish comes right up to it; the shy one keeps well away.
+    expect(bold.closest).toBeLessThan(16);
+    expect(bold.closest).toBeLessThan(shy.closest);
     expect(shy.gap).toBeGreaterThan(30);
     expect(shy.near).toBeLessThan(bold.near);
   });
@@ -585,5 +588,46 @@ describe('a mouse cursor in the water, on a computer', () => {
     Math.random = seeded(11);
     const m = withCursor({ boldness: 0.85, playfulness: 0.9 }, 'touch');
     expect(m.chasing).toBe(0);
+  });
+});
+
+describe('a snail', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('is watched from close by, facing it, and nudged by a bold, playful fish, which sends it into its shell', () => {
+    Math.random = seeded(13);
+    const { s, g, scene, c, step } = tank(23, 10, 9);
+    Object.assign(s.fish!.traits, { boldness: 0.9, playfulness: 0.95, curiosity: 0.9 });
+    // The creature makes the fish's brain on its first frame.
+    step(1);
+    const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; sub: number; novelty: Record<string, number>; poi: { key: string } | null; lastCheck: number };
+    let watching = 0;
+    let facing = 0;
+    const folds: number[] = [];
+    for (let k = 0; k < 8 && !s.fish!.habits.nudges; k++) {
+      step(1);
+      for (const key of Object.keys(br.novelty)) br.novelty[key] = 1;
+      br.force('snail', 'done', c.body!, c.senses(s, g, scene, null, null));
+      // Nothing better comes along on its way.
+      br.lastCheck = 1e9;
+      for (let f = 0; f < 1800 && c.brain.current === 'snail'; f++) {
+        step(1 / 60);
+        const b = c.body!;
+        const p = br.poi ? c.senses(s, g, scene, null, null).pois.find((q) => q.key === br.poi!.key) : undefined;
+        if (!b.flipping) folds.push(foldOf(b));
+        if (br.sub === 1 && p) {
+          watching++;
+          if ((p.x - b.x) * b.facing > 0) facing++;
+        }
+      }
+    }
+    expect(s.fish!.habits.nudges).toBeGreaterThan(0);
+    expect(s.snails.some((n) => (n.retractedUntil ?? 0) > s.simTime)).toBe(true);
+    // While it watches, its head is turned to the snail.
+    expect(facing / watching).toBeGreaterThan(0.8);
+    expect(Math.max(...folds)).toBeLessThan((5 * Math.PI) / 6);
   });
 });

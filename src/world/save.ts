@@ -1,5 +1,5 @@
 import { genomeOf } from './genome';
-import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from './world';
+import { SCHEMA, advance, createWorld, freshDay, freshSeed, noHabits, wishHasHole } from './world';
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import { noAbilities } from './abilities';
@@ -99,6 +99,8 @@ export const migrate = (state: WorldState): WorldState => {
     // A fish from before abilities has practised nothing yet; a level that is not a number starts again from nothing.
     const a = (f.abilities ??= noAbilities());
     for (const k of ['speed', 'stamina', 'agility'] as const) a[k] = Number.isFinite(a[k]) ? clamp01(a[k]) : 0;
+    const hb = (f.habits ??= noHabits()) as unknown as Record<string, number>;
+    for (const [k, v] of Object.entries(noHabits())) hb[k] = Number.isFinite(hb[k]) ? Math.max(0, hb[k]) : v;
   }
   // A genome an older build gave an egg lacks the parts that came later; the egg's seed gives them.
   for (const genes of [s.egg?.genes, s.fish?.genes]) if (genes?.genome) genes.genome = { ...genomeOf(genes) };

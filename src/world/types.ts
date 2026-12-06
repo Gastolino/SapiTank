@@ -65,6 +65,12 @@ export interface Abilities {
   agility: number;
 }
 
+/** What the fish has taken to doing, counted; the developer report shows them. */
+export interface Habits {
+  /** Snails it has nudged with its snout. */
+  nudges: number;
+}
+
 export interface FishState {
   name: string;
   genes: Genes;
@@ -100,6 +106,8 @@ export interface FishState {
   torn?: number;
   /** What it has practised; older saves gain it, at nothing, when they load. */
   abilities: Abilities;
+  /** What it has taken to doing; older saves gain it, at nothing, when they load. */
+  habits: Habits;
 }
 
 export interface Pellet {
@@ -142,6 +150,8 @@ export interface Snail {
   /** Depth from the front glass (0) to the back layer (1); a snail moves between them to pass another. */
   z: number;
   zTarget: number;
+  /** Until then, by the tank clock, the snail is pulled into its shell after a fish nudged it, and does not move. */
+  retractedUntil?: number;
 }
 
 export type DecorKind = 'rock' | 'cave' | 'wish';
@@ -448,6 +458,11 @@ export interface WorldState {
   want?: Want | null;
   /** When the fish last began to want something, so wants come days apart. */
   wantAt?: number;
+  /**
+   * How wary the snails are of a fish that nudges them, 0 to 1: it rises with each nudge and fades
+   * over a couple of days; wary snails keep to the far glass at the back.
+   */
+  snailWary?: number;
   debug: {
     enrichmentOverride: number | null;
     autoCare: AutoCare | null;

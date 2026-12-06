@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, recordBurst, recordGame } from '../src/world/world';
+import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, nudgeSnail, recordBurst, recordGame, retracted } from '../src/world/world';
 import { ABILITY_HALF_LIFE_DAYS, STAMINA_PER_DAY, effectiveAbilities } from '../src/world/abilities';
 import { recordWish } from '../src/world/wishes';
 import { migrate } from '../src/world/save';
@@ -176,5 +176,55 @@ describe('curiosity grows with what the fish meets', () => {
     advance(s, 10 * 86_400, { ownerPresent: false });
     expect(s.fish!.traits.curiosity).toBeLessThan(born - 0.02);
     expect(s.fish!.traits.curiosity).toBeGreaterThan(born - 0.1);
+  });
+});
+
+describe('snails and a fish that nudges them', () => {
+  it('pull into their shell and stop for some seconds, then crawl on, unharmed', () => {
+    const s = hatched();
+    const n = s.snails[0];
+    n.pauseUntil = 0;
+    const before = { size: n.size, starving: n.starving };
+    expect(nudgeSnail(s, n.id)).toBe(true);
+    expect(retracted(s, n)).toBe(true);
+    const at = n.p;
+    // A snail already in its shell is left alone.
+    expect(nudgeSnail(s, n.id)).toBe(false);
+    advance(s, 6, { ownerPresent: true });
+    expect(n.p).toBe(at);
+    expect(retracted(s, n)).toBe(true);
+    advance(s, 20, { ownerPresent: true });
+    expect(retracted(s, n)).toBe(false);
+    n.pauseUntil = 0;
+    advance(s, 20, { ownerPresent: true });
+    expect(n.p).not.toBe(at);
+    expect(n.size).toBeGreaterThanOrEqual(before.size);
+    expect(n.starving).toBe(before.starving);
+    expect(s.fish!.habits.nudges).toBe(1);
+  });
+
+  it('grow wary of a fish that nudges them often, keep to the far glass, and forget it over days', () => {
+    const s = hatched();
+    const front = s.snails.find((n) => n.zTarget === 0)!;
+    for (let i = 0; i < 4; i++) {
+      front.retractedUntil = 0;
+      nudgeSnail(s, front.id);
+    }
+    expect(s.snailWary).toBeGreaterThan(0.5);
+    expect(front.zTarget).toBe(1);
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 3 };
+    advance(s, 5 * 86_400, { ownerPresent: false });
+    expect(s.snailWary ?? 0).toBeLessThan(0.1);
+  });
+
+  it('keep the retraction in a save, and older saves gain the fish’s habits at nothing', () => {
+    const s = hatched();
+    nudgeSnail(s, s.snails[0].id);
+    const back = migrate(JSON.parse(JSON.stringify(s)) as WorldState);
+    expect(back.snails[0].retractedUntil).toBe(s.snails[0].retractedUntil);
+    expect(back.fish!.habits.nudges).toBe(1);
+    const FIX = JSON.parse(readFileSync(new URL('./fixtures/saves-f4fddf8.json', import.meta.url), 'utf8')) as Record<string, WorldState>;
+    const old = migrate(JSON.parse(JSON.stringify(FIX.juvenile)) as WorldState);
+    expect(old.fish!.habits.nudges).toBe(0);
   });
 });

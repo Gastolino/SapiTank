@@ -303,7 +303,10 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   eggDays: (s.simTime - egg.laidAt) / 86_400_000,
   unwell: false,
   abilities: noAbilities(),
+  habits: noHabits(),
 });
+
+export const noHabits = (): FishState['habits'] => ({ nudges: 0 });
 
 // ---------------------------------------------------------------- derived values
 
@@ -1205,6 +1208,26 @@ const SNAIL_Z_RATE = 0.017;
 /** How far ahead along its path a snail looks for another: far enough to change layer before they meet. */
 const SNAIL_AHEAD = 0.09;
 
+/** Whether a snail is pulled into its shell now. */
+export const retracted = (s: WorldState, n: Snail): boolean => s.simTime < (n.retractedUntil ?? 0);
+
+/**
+ * A fish nudged a snail with its snout. The snail pulls into its shell and stays put for some
+ * seconds, by its id and the clock rather than the dice; it comes to no harm. A fish that nudges
+ * often makes the snails wary, and wary snails keep to the far glass at the back. Returns
+ * whether the nudge landed: a snail already in its shell is left alone.
+ */
+export const nudgeSnail = (s: WorldState, id: number): boolean => {
+  const n = s.snails.find((x) => x.id === id);
+  const fish = s.fish;
+  if (!n || !fish?.alive || retracted(s, n)) return false;
+  n.retractedUntil = s.simTime + (8 + 10 * hashUnit(`${n.id}|tuck|${Math.floor(s.simTime / 1000)}`)) * 1000;
+  fish.habits.nudges += 1;
+  s.snailWary = Math.min(1, (s.snailWary ?? 0) + 0.2);
+  if (s.snailWary > 0.5 && n.zTarget < 0.5 && laneFree(s, n, 1)) n.zTarget = 1;
+  return true;
+};
+
 /** Each snail keeps its own pace, from its id rather than the dice, so snails crawling together drift apart. */
 const snailSpeed = (n: Snail): number => SNAIL_SPEED * (0.85 + 0.3 * ((n.id * 0.6180339887) % 1));
 const laneOf = (n: Snail): Layer => (n.zTarget > 0.5 ? 1 : 0);
@@ -1229,8 +1252,8 @@ const passSnails = (s: WorldState): void => {
       if (Math.abs(a.z - a.zTarget) > 0.05 || Math.abs(b.z - b.zTarget) > 0.05) continue;
       const gap = b.p - a.p;
       if (Math.abs(gap) > SNAIL_AHEAD) continue;
-      const va = s.simTime < a.pauseUntil ? 0 : a.dir * snailSpeed(a);
-      const vb = s.simTime < b.pauseUntil ? 0 : b.dir * snailSpeed(b);
+      const va = s.simTime < a.pauseUntil || retracted(s, a) ? 0 : a.dir * snailSpeed(a);
+      const vb = s.simTime < b.pauseUntil || retracted(s, b) ? 0 : b.dir * snailSpeed(b);
       // Closing in, or already on top of each other.
       if (gap * (va - vb) <= 0 && Math.abs(gap) > 0.006) continue;
       const first = va === 0 ? b : vb === 0 ? a : Math.sign(va) !== Math.sign(vb) ? (a.size <= b.size ? a : b) : Math.abs(va) > Math.abs(vb) ? a : b;
@@ -1246,6 +1269,7 @@ const passSnails = (s: WorldState): void => {
 
 const stepSnails = (s: WorldState, dt: number, h: number): void => {
   const w = s.water;
+  if (s.snailWary) s.snailWary = s.snailWary < 1e-4 ? 0 : s.snailWary * Math.exp(-h / 48);
   const tier = tankTier(s);
   const total = s.snails.reduce((a, n) => a + n.size, 0) || 1;
   const algaeEaten = w.algae * 0.0006 * total * h;
@@ -1266,6 +1290,8 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
       n.food -= 0.25;
       babies.push(n.p);
     }
+    // Pulled into its shell after a nudge, it stays where it is until it dares come out.
+    if (retracted(s, n)) continue;
     // A snail changing layer glides across in a few minutes.
     if (n.z !== n.zTarget) n.z = n.zTarget > n.z ? Math.min(n.zTarget, n.z + SNAIL_Z_RATE * dt) : Math.max(n.zTarget, n.z - SNAIL_Z_RATE * dt);
     if (s.simTime < n.pauseUntil) continue;
@@ -1281,7 +1307,9 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
       n.pauseUntil = s.simTime + range(s.rng, 30, 300) * 1000;
       if (chance(s.rng, 0.5)) n.dir = n.dir === 1 ? -1 : 1;
       // Now and then a resting snail wanders to the other layer; the hour and its id decide, not the dice.
-      if ((n.id + Math.floor(s.simTime / 3_600_000)) % 5 === 0) n.zTarget = n.zTarget > 0.5 ? 0 : 1;
+      // Snails grown wary of a fish that nudges them stay on the far glass at the back.
+      const wary = (s.snailWary ?? 0) > 0.5;
+      if ((n.id + Math.floor(s.simTime / 3_600_000)) % 5 === 0 && !(wary && n.zTarget > 0.5)) n.zTarget = n.zTarget > 0.5 ? 0 : 1;
     }
   }
   passSnails(s);

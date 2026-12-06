@@ -910,6 +910,7 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
   });
   if (e.surfaced) lines.push({ label: 'SURFACED', value: String(e.surfaced) });
   if (e.burst) lines.push({ label: 'BURSTS OF ENERGY', value: String(e.burst) });
+  if (e.nudged) lines.push({ label: 'SNAILS NUDGED', value: String(e.nudged) });
   return lines;
 };
 
