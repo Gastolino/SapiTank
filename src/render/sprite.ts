@@ -55,6 +55,23 @@ export const drawRows = (r: Raster, rows: string[], ox: number, oy: number, px: 
   }
 };
 
+/**
+ * A dark rim one pixel wide round a sprite drawn one pixel a cell: the clear
+ * pixels beside its drawn ones, inside and out, go dark, so a fine drawing's
+ * light outline stands clear of busy gravel, plants and light behind it.
+ */
+export const drawHalo = (r: Raster, rows: string[], ox: number, oy: number, dark: Pixel = PAPER): void => {
+  const x0 = Math.round(ox);
+  const y0 = Math.round(oy);
+  const filled = (i: number, j: number) => solidCell(rows[j]?.[i]);
+  const { w, h } = rowsSize(rows);
+  for (let j = -1; j <= h; j++)
+    for (let i = -1; i <= w; i++) {
+      if (filled(i, j)) continue;
+      if (filled(i + 1, j) || filled(i - 1, j) || filled(i, j + 1) || filled(i, j - 1)) r.seti(x0 + i, y0 + j, dark);
+    }
+};
+
 /** A sprite's size in cells. */
 export const rowsSize = (rows: string[]): { w: number; h: number } => ({ w: rows.reduce((m, row) => Math.max(m, row.length), 0), h: rows.length });
 

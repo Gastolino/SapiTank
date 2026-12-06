@@ -4,7 +4,7 @@ import type { Drawing, Shape } from '../src/art/shapes';
 import { ART_BY_ID, LIBRARY } from '../src/art/library';
 import { ART_SIZE, drawingRows, fitLook, rowsWithin } from '../src/art/look';
 import { artId, artNamed, carveDoor, carveScreen, examplesFor, fallbackArt, plainWords, withoutDoors } from '../src/art/choose';
-import { codePixel, drawRows, fitRows, solidCell } from '../src/render/sprite';
+import { codePixel, drawHalo, drawRows, fitRows, solidCell } from '../src/render/sprite';
 import { CLEAR, INK, PAPER, Raster } from '../src/render/raster';
 import { validOpening } from '../src/world/wishes';
 import { screenCells } from '../src/smart/picture';
@@ -271,6 +271,15 @@ describe('drawing the sprite codes', () => {
     expect([t.get(0, 0), t.get(1, 1), t.get(2, 0), t.get(3, 1)]).toEqual([PAPER, PAPER, INK, INK]);
     expect(codePixel('?', 0, 0)).toBeNull();
     expect(['#', '-', ':', '+', 'o'].every(solidCell) && !solidCell('.') && !solidCell(undefined)).toBe(true);
+  });
+
+  it('rims a fine drawing with dark, beside its drawn cells only', () => {
+    const r = new Raster(6, 5);
+    r.clear(INK);
+    drawHalo(r, ['.#.', '#-#'], 1, 1);
+    // Clear cells beside the drawing, inside and out, go dark; a clear cell touching it only at a corner keeps what is behind it.
+    expect([r.get(1, 1), r.get(3, 1), r.get(2, 0), r.get(0, 2), r.get(1, 3), r.get(4, 2)]).toEqual([PAPER, PAPER, PAPER, PAPER, PAPER, PAPER]);
+    expect([r.get(0, 0), r.get(4, 0), r.get(2, 1), r.get(5, 4)]).toEqual([INK, INK, INK, INK]);
   });
 
   it('shrinks a sprite too big for a place, keeping its light', () => {

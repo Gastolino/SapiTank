@@ -19,7 +19,7 @@ import type { Drawing } from './shapes';
  * plain, as an icon says a whole thing in a dozen pixels; things that stand
  * in the tank or hang on its glass big enough for detail and texture.
  */
-export const ART_SIZE: Record<WishKind, number> = { food: 16, game: 16, decor: 24, thing: 24 };
+export const ART_SIZE: Record<WishKind, number> = { food: 16, game: 16, decor: 28, thing: 28 };
 
 /**
  * The biggest a sprite drawn as rows was before shapes, in cells. Such a

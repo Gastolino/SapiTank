@@ -13,6 +13,8 @@ import { makeGeom } from '../src/tank/geom';
 import { openingCells, openingNeed, wishShape } from '../src/tank/shapes';
 import { screenCells } from '../src/smart/picture';
 import { screenRect } from '../src/smart/host';
+import { TankScene } from '../src/tank/scene';
+import { INK, PAPER, Raster } from '../src/render/raster';
 
 const START = Date.UTC(2026, 0, 1, 10);
 
@@ -162,6 +164,36 @@ describe('a home drawn in shapes grows with the fish, crisply', () => {
     expect(wishShape(g, d, old, null).rows).toBe(old.sprite);
     s.fish!.growth = 20;
     expect(wishShape(g, d, old, openingNeed(s.fish)).px).toBeGreaterThan(2);
+  });
+});
+
+describe('drawn in the tank', () => {
+  it('draws a fine thing at the back with a body, its lines whole through the haze, and a dark rim', () => {
+    const s = open();
+    const r = recordWish(s, 'a crab', answer({ kind: 'decor', name: 'CRAB', art: 'crab' }), 'claude');
+    s.pearls = 100;
+    s.decor = [];
+    expect(buyWish(s, r.item!.id, 0.5, 1).ok).toBe(true);
+    const g = makeGeom(225, 160, 22, 7);
+    const d = s.decor[0];
+    const sh = wishShape(g, d, r.item!, null);
+    const ras = new Raster(g.w, g.h);
+    new TankScene().drawBackLayer(ras, s, g);
+    const at = (i: number, j: number) => ras.get(sh.x0 + i, sh.y0 + j);
+    const lit = (i: number, j: number) => sh.rows[j]?.[i] === '#';
+    let lines = 0;
+    sh.rows.forEach((row, j) =>
+      [...row].forEach((c, i) => {
+        if (c === '-') expect(at(i, j)).toBe(PAPER);
+        const n = [lit(i + 1, j), lit(i - 1, j), lit(i, j + 1), lit(i, j - 1)].filter(Boolean).length;
+        if (c === '#' && n <= 2) {
+          expect(at(i, j)).toBe(INK);
+          lines++;
+        }
+        if (c === '.' && (lit(i + 1, j) || lit(i - 1, j) || lit(i, j + 1) || lit(i, j - 1))) expect(at(i, j)).toBe(PAPER);
+      }),
+    );
+    expect(lines).toBeGreaterThan(30);
   });
 });
 

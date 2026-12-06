@@ -17,7 +17,7 @@ import type { TankGeom } from './geom';
 import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
 import { drawBottle } from './bottle';
-import { drawRows, rowsSize, solidCell } from '../render/sprite';
+import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
@@ -375,6 +375,13 @@ export class TankScene {
   private bubbleTimer = 0;
   /** The back layer is drawn here first, then shaded onto the tank. */
   private scratch = new Raster(1, 1);
+  /**
+   * The pixels of the back layer that are lines of a wished thing drawn one
+   * pixel a cell: the haze thins the light areas of such a thing as it does
+   * everything at the back, but leaves its one-pixel lines whole, which
+   * thinning would break into dots.
+   */
+  private lines = new Uint8Array(0);
 
   /** Horizontal position of the air stone, as a fraction of the width. */
   readonly aeratorFx = 0.88;
@@ -517,6 +524,8 @@ export class TankScene {
     this.drawBackEdges(r, g);
     if (this.scratch.w !== r.w || this.scratch.h !== r.h) this.scratch.resize(r.w, r.h);
     const sc = this.scratch;
+    if (this.lines.length !== sc.w * sc.h) this.lines = new Uint8Array(sc.w * sc.h);
+    this.lines.fill(0);
     sc.clear(CLEAR);
     for (const m of s.mounds ?? []) if (m.z > 0.5) drawMound(sc, g, m);
     for (const p of s.plants) if (p.z > 0.5 && !p.front) this.drawPlant(sc, g, p);
@@ -526,7 +535,8 @@ export class TankScene {
     for (const { n, at } of hidden) this.drawSnail(sc, g, n, at, s);
     for (const d of holesLast(s)) if (d.z > 0.5) this.drawDecor(sc, g, d, s);
     for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at, s);
-    r.drawHazed(sc, BACK_HAZE);
+    const lines = this.lines;
+    r.drawHazed(sc, BACK_HAZE, undefined, (x, y) => lines[y * sc.w + x] === 1);
   }
 
   /** What stands in the front layer, behind a fish that swims there. */
@@ -546,6 +556,11 @@ export class TankScene {
       const y = Math.round(toY(g, p.fy));
       const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
       if (item) {
+        if (item.drawing) {
+          // A drawn food has a dark rim, so it reads against the light in the water.
+          const { w, h } = rowsSize(item.sprite);
+          drawHalo(r, item.sprite, Math.round(x - w / 2), Math.round(y - h / 2));
+        }
         this.drawSprite(r, item.sprite, x, y, 1, true);
         continue;
       }
@@ -665,7 +680,21 @@ export class TankScene {
     const shape = wishShape(g, d, item, openingNeed(s.fish));
     // A thing drawn as rows with a second frame moves between them; one drawn in shapes stands as it is.
     const frame = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : shape.rows;
+    // A thing drawn in shapes has a dark rim, so its light outline reads against the gravel and the plants.
+    if (item.drawing) drawHalo(r, frame, shape.x0, shape.y0);
     this.drawSprite(r, frame, shape.x0, shape.y0, shape.px, false);
+    // At the back, the one-pixel lines of a fine drawing are kept whole through the haze: a light cell with dark or clear on two sides or more.
+    if (r === this.scratch && shape.px === 1) {
+      const lit = (i: number, j: number) => frame[j]?.[i] === '#';
+      for (let j = 0; j < frame.length; j++)
+        for (let i = 0; i < frame[j].length; i++) {
+          if (!lit(i, j)) continue;
+          const n = (lit(i + 1, j) ? 1 : 0) + (lit(i - 1, j) ? 1 : 0) + (lit(i, j + 1) ? 1 : 0) + (lit(i, j - 1) ? 1 : 0);
+          const x = shape.x0 + i;
+          const y = shape.y0 + j;
+          if (n <= 2 && x >= 0 && y >= 0 && x < r.w && y < r.h) this.lines[y * r.w + x] = 1;
+        }
+    }
   }
 
   /**

@@ -274,9 +274,10 @@ export class Raster {
    * Copies a raster of the same size on top of this one and turns a share of
    * its ink into paper in a fixed ordered pattern, so that it reads as further
    * back and in shade. `keep`, when given, hides the pixels it rejects, as for
-   * a body seen through a hole.
+   * a body seen through a hole; `spare`, when given, leaves the ink of the
+   * pixels it picks whole, as for the one-pixel lines of a fine drawing.
    */
-  drawHazed(src: Raster, haze: number, keep?: (x: number, y: number) => boolean): void {
+  drawHazed(src: Raster, haze: number, keep?: (x: number, y: number) => boolean, spare?: (x: number, y: number) => boolean): void {
     const t = Math.round(Math.min(1, Math.max(0, haze)) * 16);
     const w = Math.min(this.w, src.w);
     const h = Math.min(this.h, src.h);
@@ -285,7 +286,7 @@ export class Raster {
         let v = src.px[y * src.w + x];
         if (!v) continue;
         if (keep && !keep(x, y)) continue;
-        if (v === INK && hazeDrops(x, y, t)) v = PAPER;
+        if (v === INK && hazeDrops(x, y, t) && !spare?.(x, y)) v = PAPER;
         this.px[y * this.w + x] = v;
       }
   }

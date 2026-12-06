@@ -67,7 +67,7 @@ const libraryLines = (): string[] => LIBRARY.map((e) => `  ${e.id} (${e.kind}): 
 
 /** The style guide for drawing in shapes, and examples from the library chosen by code as nearest to the offer. */
 const styleLines = (ask: WishAsk): string[] => [
-  'DRAWING IN SHAPES. The tank draws everything in two colours, light on dark, about 16 pixels across for food and games and 24 for other things, so every pixel counts. Draw in a box 100 wide and h tall (h from 20 to 100; leave it out for 100) as a list of at most 30 shapes, painted in order, later ones on top:',
+  'DRAWING IN SHAPES. The tank draws everything in two colours, light on dark, about 16 pixels across for food and games and 28 for other things, so every pixel counts. Draw in a box 100 wide and h tall (h from 20 to 100; leave it out for 100) as a list of at most 30 shapes, painted in order, later ones on top:',
   '  {"e": [cx, cy, rx, ry, turn]} an ellipse, turned by turn degrees if given; {"r": [x, y, w, h]} a rectangle; {"p": [[x, y], ...]} a polygon; {"l": [[x, y], ...]} a line one pixel wide, or with "w": a width, a thick stroke filled like a shape, for a tentacle, a branch or a worm; {"d": [x, y]} a single dot.',
   '  "f" is the fill: "light"; "dark"; a pattern, "hatch" (diagonal lines), "checker", "dots" or "lines" (across); "door", a home\'s doorway; or "clear", a screen or a picture. Lines and dots are "light", or "dark" to cut into what lies beneath.',
   '  Every filled shape gets a one-pixel light outline of its own ("edge": false leaves it off), so parts that overlap read as separate pieces: a shrimp\'s segments, a chest\'s lid and bands.',
