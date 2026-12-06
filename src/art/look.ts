@@ -7,6 +7,7 @@
  * from its sprite, shrunk where a place is smaller than it.
  */
 import type { WishKind } from '../world/types';
+import { lengthFor } from '../world/biology';
 import { drawRows, fitRows, rowsSize } from '../render/sprite';
 import { INK, PAPER } from '../render/raster';
 import type { Pixel, Raster } from '../render/raster';
@@ -20,6 +21,13 @@ import type { Drawing } from './shapes';
  * in the tank or hang on its glass big enough for detail and texture.
  */
 export const ART_SIZE: Record<WishKind, number> = { food: 16, game: 16, decor: 28, thing: 28 };
+
+/**
+ * The size a drawn food falls at, in tank pixels: about a third of the fish's
+ * length and some, from 11 beside a fry of 10 to the kind's 16 once the fish
+ * is a juvenile of 26; below 11 a drawing stops reading as the thing.
+ */
+export const foodArtSize = (growth: number): number => Math.round(Math.max(11, Math.min(ART_SIZE.food, lengthFor(growth) * 0.35 + 7)));
 
 /**
  * The biggest a sprite drawn as rows was before shapes, in cells. Such a

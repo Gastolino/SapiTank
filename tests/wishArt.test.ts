@@ -7,7 +7,7 @@ import { buildWishPrompt } from '../src/mind/wish';
 import type { WishAsk } from '../src/mind/wish';
 import { stubJudge } from '../src/mind/stub';
 import { ART_BY_ID, LIBRARY } from '../src/art/library';
-import { ART_SIZE } from '../src/art/look';
+import { ART_SIZE, foodArtSize } from '../src/art/look';
 import { hasClear, hasDoor, rasterise } from '../src/art/shapes';
 import { makeGeom } from '../src/tank/geom';
 import { openingCells, openingNeed, wishShape } from '../src/tank/shapes';
@@ -266,5 +266,18 @@ describe('saves', () => {
     expect(m.wishes[1].drawing).toBeUndefined();
     expect(m.wishes[1].art).toBeUndefined();
     expect(m.wishes[1].sprite).toEqual(['###', '#-#', '###']);
+  });
+});
+
+describe('a drawn food beside the fish', () => {
+  it('falls at 11 pixels beside a fry and grows to the kind\'s size as the fish grows', () => {
+    expect(foodArtSize(0)).toBe(11);
+    expect(foodArtSize(16)).toBe(ART_SIZE.food);
+    expect(foodArtSize(60)).toBe(ART_SIZE.food);
+    let last = 0;
+    for (let g = 0; g <= 20; g += 0.5) {
+      expect(foodArtSize(g)).toBeGreaterThanOrEqual(last);
+      last = foodArtSize(g);
+    }
   });
 });

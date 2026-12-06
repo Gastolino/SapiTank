@@ -19,6 +19,7 @@ import type { Hole, RockShape } from './shapes';
 import { drawBottle } from './bottle';
 import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
+import { drawingRows, foodArtSize } from '../art/look';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
 class Between extends Raster {
@@ -556,12 +557,14 @@ export class TankScene {
       const y = Math.round(toY(g, p.fy));
       const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
       if (item) {
+        // A drawn food is sized to the fish, so a fry is not fed a sushi longer than itself.
+        const rows = item.drawing ? drawingRows(item.drawing, foodArtSize(s.fish?.growth ?? 0), false) : item.sprite;
         if (item.drawing) {
           // A drawn food has a dark rim, so it reads against the light in the water.
-          const { w, h } = rowsSize(item.sprite);
-          drawHalo(r, item.sprite, Math.round(x - w / 2), Math.round(y - h / 2));
+          const { w, h } = rowsSize(rows);
+          drawHalo(r, rows, Math.round(x - w / 2), Math.round(y - h / 2));
         }
-        this.drawSprite(r, item.sprite, x, y, 1, true);
+        this.drawSprite(r, rows, x, y, 1, true);
         continue;
       }
       const floating = s.simTime < p.floatUntil;
