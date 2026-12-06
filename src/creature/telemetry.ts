@@ -24,7 +24,7 @@ export const REPERTOIRE: readonly BehaviourId[] = [
   'surface',
 ];
 
-export type TelemetryEventKind = 'startled' | 'curious' | 'ignored' | 'ate' | 'refused' | 'surfaced' | 'popped' | 'burst' | 'nudged' | 'rode';
+export type TelemetryEventKind = 'startled' | 'curious' | 'ignored' | 'ate' | 'refused' | 'surfaced' | 'popped' | 'burst' | 'nudged' | 'rode' | 'built';
 
 /** Posture of a still fish: 0 moving, 1 level, 2 tilted, 3 nose up, 4 nose down. */
 type Pose = 0 | 1 | 2 | 3 | 4;
@@ -466,7 +466,7 @@ export class Telemetry {
     const nightRestShare = nights.length ? nights.filter((x) => x.b === 'rest').length / nights.length : null;
     const bursts = this.bursts.filter((t) => t >= from).length;
 
-    const events = { startled: 0, curious: 0, ignored: 0, ate: 0, refused: 0, surfaced: 0, popped: 0, burst: 0, nudged: 0, rode: 0 } as Record<TelemetryEventKind, number>;
+    const events = { startled: 0, curious: 0, ignored: 0, ate: 0, refused: 0, surfaced: 0, popped: 0, burst: 0, nudged: 0, rode: 0, built: 0 } as Record<TelemetryEventKind, number>;
     for (const e of this.events) if (e.t >= from) events[e.kind] += 1;
 
     const median = (v: number[]): number | null => {

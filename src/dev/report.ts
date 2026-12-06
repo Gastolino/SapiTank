@@ -41,7 +41,7 @@ import {
   STAMINA_PER_DAY,
   effectiveAbilities,
 } from '../world/abilities';
-import { CURIOSITY_STALE_DAYS } from '../world/world';
+import { CURIOSITY_STALE_DAYS, MAX_MOUNDS, MOUND_PER_DAY, SPECK } from '../world/world';
 import { anticipationOf } from '../creature/creature';
 import { BEHAVIOUR_GATES, RIDES_LEARNED } from '../creature/brain';
 import type { Brain } from '../creature/brain';
@@ -912,6 +912,7 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
   if (e.burst) lines.push({ label: 'BURSTS OF ENERGY', value: String(e.burst) });
   if (e.nudged) lines.push({ label: 'SNAILS NUDGED', value: String(e.nudged) });
   if (e.rode) lines.push({ label: 'RODE THE BUBBLES', value: String(e.rode) });
+  if (e.built) lines.push({ label: 'SPECKS CARRIED', value: String(e.built) });
   return lines;
 };
 
@@ -1044,6 +1045,12 @@ const abilitiesSection = (s: WorldState): RSection => {
     value: String(hb.rides),
     bar: Math.min(1, hb.rides / RIDES_LEARNED),
     note: `A PLAYFUL FISH LEARNS TO LET THE STREAM FROM THE AIR STONE CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY, UP TO ${RIDES_LEARNED} RIDES.`,
+  });
+  const mounds = s.mounds.map((m) => `${m.z ? 'BACK' : 'FRONT'} ${pct(m.fx)} ${f(m.size)}`).join(', ');
+  lines.push({
+    label: '  SPECKS CARRIED',
+    value: String(hb.specks),
+    note: `A CURIOUS OR GREEDY FISH FORAGING PICKS UP A SPECK OF GRAVEL NOW AND THEN AND DROPS IT ON ITS FAVOURITE MOUND (${f(SPECK)} A SPECK, UP TO ${MAX_MOUNDS} MOUNDS; WHILE NOBODY WATCHES IT ADDS UP TO ${f(MOUND_PER_DAY)} A DAY). VACUUMING LEVELS THEM. MOUNDS NOW: ${mounds || 'NONE'}.`,
   });
   lines.push({
     label: '  SNAILS NUDGED',

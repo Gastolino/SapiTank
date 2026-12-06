@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, nudgeSnail, recordBurst, recordGame, recordRide, retracted } from '../src/world/world';
+import {
+  CURIOSITY_BUMP,
+  MAX_MOUNDS,
+  MOUND_PER_DAY,
+  SPECK,
+  TRAIT_DRIFT_REACH,
+  advance,
+  buy,
+  createWorld,
+  dropSpeck,
+  nudgeSnail,
+  recordBurst,
+  recordGame,
+  recordRide,
+  retracted,
+  vacuumGravel,
+} from '../src/world/world';
 import { ABILITY_HALF_LIFE_DAYS, STAMINA_PER_DAY, effectiveAbilities } from '../src/world/abilities';
 import { recordWish } from '../src/world/wishes';
 import { migrate } from '../src/world/save';
@@ -243,5 +259,53 @@ describe('rides up the bubble stream', () => {
     expect(migrate(partial).fish!.habits).toEqual({ ...s.fish!.habits, rides: 0 });
     const r = buildReport({ world: s, brain: null, body: null, telemetry: null, flags: [], build: 't', realNow: START, speed: 1, fps: 60, windowSec: 600 });
     expect(r.sections.find((x) => x.id === 'abilities')!.lines.find((l) => l.label.trim() === 'RIDES UP THE BUBBLES')!.value).toBe('2');
+  });
+});
+
+describe('mounds of gravel', () => {
+  it('grow speck by speck at a few spots, a few at most, and persist in a save', () => {
+    const s = hatched();
+    expect(s.mounds).toEqual([]);
+    dropSpeck(s, 0.3, 0);
+    dropSpeck(s, 0.31, 0);
+    expect(s.mounds).toHaveLength(1);
+    expect(s.mounds[0].size).toBeCloseTo(2 * SPECK, 9);
+    // Elsewhere, or in the other layer, a speck starts another; past the most, it goes on the nearest.
+    dropSpeck(s, 0.7, 0);
+    dropSpeck(s, 0.3, 1);
+    dropSpeck(s, 0.9, 0);
+    expect(s.mounds).toHaveLength(MAX_MOUNDS);
+    expect(s.mounds.find((m) => m.fx === 0.7)!.size).toBeCloseTo(2 * SPECK, 9);
+    expect(s.fish!.habits.specks).toBe(5);
+    // Growth over days: a mound takes fifty specks to grow full.
+    for (let i = 0; i < 200; i++) dropSpeck(s, 0.3, 0);
+    expect(s.mounds[0].size).toBe(1);
+    const back = migrate(JSON.parse(JSON.stringify(s)) as WorldState);
+    expect(back.mounds).toEqual(s.mounds);
+  });
+
+  it('grow a little while nobody watches, by day, over days not minutes', () => {
+    const s = hatched();
+    s.debug.autoCare = { feed: true, waterChangeEveryDays: 0 };
+    Object.assign(s.fish!.traits, { curiosity: 0.8, greed: 0.8 });
+    dropSpeck(s, 0.5, 0);
+    const start = s.mounds[0].size;
+    advance(s, 3600, { ownerPresent: false });
+    expect(s.mounds[0].size - start).toBeLessThan(0.01);
+    advance(s, 2 * 86_400, { ownerPresent: false });
+    expect(s.mounds[0].size - start).toBeGreaterThan(0.05);
+    expect(s.mounds[0].size - start).toBeLessThan(2 * MOUND_PER_DAY + 0.01);
+  });
+
+  it('are levelled by the gravel vacuum, and a tank from before them has none', () => {
+    const s = hatched();
+    dropSpeck(s, 0.4, 0);
+    expect(vacuumGravel(s)).toContain('LEVELLED THE MOUNDS');
+    expect(s.mounds).toEqual([]);
+    expect(vacuumGravel(s)).not.toContain('MOUNDS');
+    const FIX = JSON.parse(readFileSync(new URL('./fixtures/saves-f4fddf8.json', import.meta.url), 'utf8')) as Record<string, WorldState>;
+    const old = migrate(JSON.parse(JSON.stringify(FIX.juvenile)) as WorldState);
+    expect(old.mounds).toEqual([]);
+    expect(old.fish!.habits.specks).toBe(0);
   });
 });

@@ -71,6 +71,8 @@ export interface Habits {
   nudges: number;
   /** Times it rode the bubble stream from the air stone to the surface; each makes the next more likely. */
   rides: number;
+  /** Specks of gravel it carried to a mound. */
+  specks: number;
 }
 
 export interface FishState {
@@ -154,6 +156,16 @@ export interface Snail {
   zTarget: number;
   /** Until then, by the tank clock, the snail is pulled into its shell after a fish nudged it, and does not move. */
   retractedUntil?: number;
+}
+
+/** A little hump of gravel the fish has built by carrying specks to a favourite spot. */
+export interface Mound {
+  /** Where across the tank, as a fraction of the width of its layer. */
+  fx: number;
+  /** Layer: 0 the front of the tank, 1 the shaded layer behind it. */
+  z: number;
+  /** 0 a few specks, 1 as big as a mound gets. */
+  size: number;
 }
 
 export type DecorKind = 'rock' | 'cave' | 'wish';
@@ -427,6 +439,8 @@ export interface WorldState {
   plants: Plant[];
   snails: Snail[];
   decor: Decor[];
+  /** Humps of gravel the fish has built, a few at most; vacuuming the gravel levels them. */
+  mounds: Mound[];
   pellets: Pellet[];
   pearls: number;
   nextId: number;

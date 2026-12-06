@@ -66,6 +66,13 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
+  // A tank from before mounds has none; a mound that is not whole is dropped.
+  s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
+  for (const m of s.mounds) {
+    m.z = (m.z ?? 0) > 0.5 ? 1 : 0;
+    m.fx = clamp01(m.fx);
+    m.size = clamp01(m.size);
+  }
   const from = s.schema ?? 1;
   // Every load: layers are whole, a snail's depth is a number, holes stand at the back,
   // and a wished thing whose wish is gone leaves the tank. A save that passed through an

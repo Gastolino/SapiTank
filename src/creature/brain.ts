@@ -37,6 +37,7 @@ export type BehaviourId =
   | 'chase'
   | 'snail'
   | 'ride'
+  | 'carry'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -126,6 +127,8 @@ export interface Senses {
   abilities: EffectiveAbilities;
   /** Times it has ridden the bubble stream; a fish that has learned to likes to do it again. */
   rides: number;
+  /** The mounds of gravel the fish has built: where each is, the floor row it rises from, its layer and size. */
+  mounds: { x: number; y: number; z: number; size: number }[];
 }
 
 export interface BrainOutputs {
@@ -141,6 +144,8 @@ export interface BrainOutputs {
   nudges: number[];
   /** Rides up the bubble stream the fish finished this frame. */
   rides: number;
+  /** Specks of gravel the fish dropped this frame, where across the tank and in which layer. */
+  drops: { x: number; z: number }[];
 }
 
 /** Hints from the mind layer (Claude). Neutral until the mind exists. */
@@ -175,7 +180,7 @@ const nudgeDip = (t: number, W: number): number => {
 };
 
 /** Why the fish started a behaviour: the end of the last one, a better option, or an event. */
-export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish';
+export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish' | 'speck';
 
 export interface Decision {
   t: number;
@@ -207,6 +212,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   chase: 'ON A COMPUTER, REST THE MOUSE IN THE WATER: A BOLD FISH COMES TO LOOK, A PLAYFUL ONE CHASES IT MOVING, A SHY ONE KEEPS AWAY. IT TIRES OF IT.',
   snail: 'A CURIOUS FISH WATCHES A SNAIL FROM CLOSE BY; A BOLD, PLAYFUL ONE NUDGES IT, AND THE SNAIL PULLS INTO ITS SHELL.',
   ride: 'A PLAYFUL FISH NOW AND THEN LETS THE STREAM OF BUBBLES CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY.',
+  carry: 'A CURIOUS OR GREEDY FISH FORAGING NOW AND THEN PICKS UP A SPECK OF GRAVEL AND CARRIES IT TO ITS FAVOURITE SPOT.',
 };
 
 export class Brain {
@@ -306,6 +312,9 @@ export class Brain {
   private spent: number[] = [];
   /** Whether this visit to a snail ends in a nudge. */
   private willNudge = false;
+  /** A speck of gravel held in its mouth, drawn as a dot at its snout, and the layer it is taking it to. */
+  carrying = false;
+  private carryZ = 0;
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -804,6 +813,8 @@ export class Brain {
       }
     } else if (this.den) this.den = null;
     if (this.dashing) this.leaveDash(s);
+    // Off to do something else, it lets the speck it carried fall where it is.
+    this.carrying = false;
     // A chase of the cursor with a few dashes in it was a burst of its own making, too.
     if (this.current === 'chase' && this.chaseBursts >= 2) this.spent.push(0.5);
     this.chaseBursts = 0;
@@ -960,6 +971,25 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'carry': {
+        // To its favourite mound, the biggest it has built; with none yet, to a spot by a plant or a
+        // rock in the layer it forages in, or failing that by the glass.
+        const fav = s.mounds.reduce<Senses['mounds'][number] | null>((a, m) => (!a || m.size > a.size ? m : a), null);
+        let spot: { x: number; z: number };
+        if (fav) spot = { x: fav.x, z: fav.z };
+        else {
+          const layer = clamp01(body.z) >= 0.5 ? 1 : 0;
+          const by = s.pois.filter((p) => (p.kind === 'plant' || p.kind === 'rock') && p.z === layer);
+          const near = by.sort((a, c) => Math.abs(a.x - body.x) - Math.abs(c.x - body.x))[0];
+          spot = near ? { x: clamp(near.x + (near.x < s.width / 2 ? 9 : -9), b.left + 6, b.right - 6), z: layer } : { x: body.x < s.width / 2 ? b.left + 10 : b.right - 10, z: layer };
+        }
+        this.carrying = true;
+        this.carryZ = spot.z;
+        this.depthGoal = spot.z;
+        this.target = { x: spot.x, y: floorFor(spot.z) - W - 2 };
+        this.until = now + 25;
+        break;
+      }
       case 'ride':
         // One ride, or a few in a row for a fish that has learned to love it.
         this.count = 1 + (Math.random() < Math.min(1, s.rides / RIDES_LEARNED) * 0.6 ? 1 + Math.floor(Math.random() * 2) : 0);
@@ -1244,9 +1274,14 @@ export class Brain {
           const peck = Math.random() < 0.6;
           this.target = { x: this.forageX, y: peck ? floor - 1 - W * 0.3 : floor - W - 3 };
           this.subUntil = now + (peck ? rnd(0.8, 2) : rnd(0.6, 1.2));
-          // Pecks that find nothing wear its hope down; a hungrier fish keeps at it longer.
+          // Pecks that find nothing wear its hope down; a hungrier fish keeps at it longer. Now and
+          // then a curious or greedy fish picks up a speck of gravel instead, to take to its favourite spot.
           if (peck) {
             this.patchValue *= 0.85;
+            if (Math.random() < 0.2 * ((t.curiosity + t.greed) / 2) * (1 - 0.6 * s.hunger)) {
+              this.force('carry', 'speck', body, s);
+              return cmd(body.x, body.y, 0);
+            }
             if (this.patchValue < 0.35 + 0.3 * (1 - s.hunger)) this.until = 0;
           }
         }
@@ -1443,6 +1478,17 @@ export class Brain {
         this.lookAt = { x: best.x, y: best.y };
         if (bestD < W + best.r + 2) out.pops.push(best.id);
         return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
+      }
+      case 'carry': {
+        // It takes the speck in its mouth to its spot and drops it there, on the mound.
+        this.lookAt = { x: this.target.x, y: this.target.y + W };
+        if (here(this.target, 4 + 0.6 * W) && Math.abs(clamp01(body.z) - this.carryZ) < 0.25) {
+          out.drops.push({ x: body.x, z: this.carryZ });
+          this.carrying = false;
+          this.until = 0;
+          return cmd(body.x, body.y, 0);
+        }
+        return { ...cmd(this.target.x, this.target.y, cruise * 0.7, 12, 0.05, false, 0.1), stop: true, near: 3 };
       }
       case 'ride': {
         const ax = s.aerator.x;

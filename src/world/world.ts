@@ -45,6 +45,7 @@ import { genomeOf, inheritGenome } from './genome';
 import { fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import type {
   Layer,
+  Mound,
   Snail,
   AdultForm,
   CareEntry,
@@ -209,6 +210,7 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
     plants: [],
     snails: [],
     decor: [],
+    mounds: [],
     pellets: [],
     pearls: 10,
     nextId: 0,
@@ -306,7 +308,7 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   habits: noHabits(),
 });
 
-export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0 });
+export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0, specks: 0 });
 
 // ---------------------------------------------------------------- derived values
 
@@ -842,6 +844,8 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
   driftTraits(s, fish, h, nutrition);
   // What it practised fades without practice, by half in about three weeks.
   fadeAbilities(fish.abilities, h);
+  // While nobody watches, a fish that builds goes on adding to its favourite mound, slowly, by day.
+  if (!ctx.ownerPresent) growMoundAway(s, fish, h);
 
   // The juvenile's care decides the adult form.
   if (fish.stage === 'juvenile') {
@@ -1438,11 +1442,15 @@ export const vacuumGravel = (s: WorldState, auto = false): string => {
   s.pellets = s.pellets.filter((p) => p.settledAt === null);
   const worth = w.detritus + removed > 0.5;
   w.detritus *= 0.25;
+  // The vacuum levels the fish's mounds; it will start again.
+  const levelled = s.mounds.length > 0;
+  s.mounds = [];
+  const and = levelled ? ' AND LEVELLED THE MOUNDS' : '';
   if (worth) {
     grantPearls(s, 1, 'vacuum');
-    return 'VACUUMED THE GRAVEL. +1 PEARL.';
+    return `VACUUMED THE GRAVEL${and}. +1 PEARL.`;
   }
-  return 'VACUUMED THE GRAVEL.';
+  return `VACUUMED THE GRAVEL${and}.`;
 };
 
 export const wipeGlass = (s: WorldState, auto = false): string => {
@@ -1673,6 +1681,42 @@ export const recordGame = (s: WorldState, score: number, fishScore = 0): number 
   logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
+};
+
+/** The most mounds the fish keeps at once, and what one speck of gravel adds to a mound. */
+export const MAX_MOUNDS = 3;
+export const SPECK = 0.02;
+/** What a building fish adds to its favourite mound in a day of daylight while nobody watches, at most. */
+export const MOUND_PER_DAY = 0.06;
+/** How near, as a share of the width, a dropped speck must land to a mound to add to it. */
+const MOUND_REACH = 0.05;
+
+/**
+ * The fish dropped a speck of gravel it carried at fx in layer z: it adds to the mound there, or
+ * starts a new one if the tank has fewer than MAX_MOUNDS, or else goes on the nearest in that layer.
+ * A mound grows over days, not minutes.
+ */
+export const dropSpeck = (s: WorldState, fx: number, z: number): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  const layer = layerOf(z);
+  fx = clamp(fx, 0.04, 0.96);
+  const same = s.mounds.filter((m) => m.z === layer);
+  const nearest = same.reduce<Mound | null>((a, m) => (!a || Math.abs(m.fx - fx) < Math.abs(a.fx - fx) ? m : a), null);
+  if (nearest && (Math.abs(nearest.fx - fx) < MOUND_REACH || s.mounds.length >= MAX_MOUNDS)) nearest.size = Math.min(1, nearest.size + SPECK);
+  else if (s.mounds.length < MAX_MOUNDS) s.mounds.push({ fx, z: layer, size: SPECK });
+  fish.habits.specks += 1;
+};
+
+/** The fish's favourite mound: the biggest it has built. */
+export const favouriteMound = (s: WorldState): Mound | null => s.mounds.reduce<Mound | null>((a, m) => (!a || m.size > a.size ? m : a), null);
+
+/** Away from the owner, a fish given to building adds to its favourite mound a little, by day. */
+const growMoundAway = (s: WorldState, fish: FishState, h: number): void => {
+  const fav = favouriteMound(s);
+  if (!fav || !isLightOn(s)) return;
+  const builder = clamp01((fish.traits.curiosity + fish.traits.greed) / 2);
+  fav.size = Math.min(1, fav.size + (MOUND_PER_DAY * builder * h) / 12);
 };
 
 /** The fish rode the bubble stream up to the surface; it learns to, and each ride makes the next more likely. */

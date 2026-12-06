@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
 import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt, toX } from '../src/tank/geom';
-import { TankScene } from '../src/tank/scene';
+import { TankScene, moundShape, snailPlace } from '../src/tank/scene';
 import { Creature, streamLift } from '../src/creature/creature';
 import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
 import type { Bounds, MoveCommand } from '../src/creature/body';
@@ -685,5 +685,40 @@ describe('the stream of bubbles from the air stone', () => {
       expect(folds[Math.floor(folds.length / 2)]).toBeLessThan(0.2);
       expect(c.body!.y).toBeLessThan(g.surfaceY + 12);
     }
+  });
+});
+
+describe('a speck of gravel', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('is carried in the mouth to a spot and dropped there, where a mound grows that snails climb over', () => {
+    Math.random = seeded(19);
+    const { s, g, scene, c, step } = tank(11, 10, 9);
+    step(1);
+    const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
+    let carried = 0;
+    for (let k = 0; k < 3; k++) {
+      br.force('carry', 'speck', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      expect(step(30, () => {
+        if (c.brain.carrying) carried++;
+        return c.brain.current !== 'carry';
+      })).toBe(true);
+    }
+    expect(carried).toBeGreaterThan(0);
+    // All three went to the same favourite spot.
+    expect(s.mounds).toHaveLength(1);
+    expect(s.fish!.habits.specks).toBe(3);
+    // A snail crawling where a mound stands goes over it.
+    const m = s.mounds[0];
+    m.size = 1;
+    const sh = moundShape(g, m);
+    const n = { ...s.snails[0], z: m.z, zTarget: m.z };
+    const left = leftAt(g, m.z);
+    n.p = 0.25 + (0.5 * (sh.x - left)) / (rightAt(g, m.z) - left);
+    expect(snailPlace(g, n, s).y).toBeLessThan(floorAt(g, m.z) - 1 - sh.h * 0.8);
   });
 });

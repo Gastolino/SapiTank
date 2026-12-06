@@ -10,7 +10,7 @@ import { clamp, clamp01, hash2 } from '../util/math';
 import { noise1, noise2 } from '../util/noise';
 import { CLEAR, INK, PAPER, Raster, dither } from '../render/raster';
 import type { Pixel, Pt } from '../render/raster';
-import type { Decor, EggState, Plant, Snail, WishItem, WorldState } from '../world/types';
+import type { Decor, EggState, Mound, Plant, Snail, WishItem, WorldState } from '../world/types';
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
@@ -58,9 +58,46 @@ export interface SnailPlace {
   ny: number;
 }
 
+/** A mound of gravel as drawn: its middle, the floor row it rises from, its half-width and its height. */
+export const moundShape = (g: TankGeom, m: Mound): { x: number; base: number; half: number; h: number } => {
+  const k = m.z > 0.5 ? 1 : 0;
+  const sc = scaleAt(k);
+  return { x: toXAt(g, m.fx, k), base: floorAt(g, k), half: (3 + 6 * m.size) * sc, h: (1 + 3 * m.size) * sc };
+};
+
+/** The top of a mound at column x, or null beside it. */
+const moundTopAt = (sh: ReturnType<typeof moundShape>, x: number): number | null => {
+  const u = (x - sh.x) / sh.half;
+  return Math.abs(u) >= 1 ? null : sh.base - sh.h * (1 - u * u);
+};
+
+/**
+ * A small hump of gravel the fish has built, rising from the floor of its layer: pebbles like
+ * the gravel's, lit along the top and dark below, so it reads as part of the bed.
+ */
+const drawMound = (r: Raster, g: TankGeom, m: Mound): void => {
+  const sh = moundShape(g, m);
+  for (let x = Math.floor(sh.x - sh.half); x <= Math.ceil(sh.x + sh.half); x++) {
+    const top = moundTopAt(sh, x);
+    if (top === null) continue;
+    const y0 = Math.round(top);
+    for (let y = y0; y < Math.round(sh.base); y++) {
+      const edge = y === y0;
+      const pebble = hash2(x >> 1, y, 29) < 0.5;
+      r.seti(x, y, edge ? (hash2(x, 31) < 0.8 ? INK : PAPER) : pebble && dither(x, y, 6) ? INK : PAPER);
+    }
+  }
+};
+
 /** What a snail stands on in one layer: the floor, raised by the rocks, caves and wished things standing there. */
-const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>, layer: 0 | 1): ((x: number) => number) => {
+const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'> & Partial<Pick<WorldState, 'mounds'>>, layer: 0 | 1): ((x: number) => number) => {
   const tops: ((x: number) => number | null)[] = [];
+  // It climbs over the fish's mounds of gravel too.
+  for (const m of s.mounds ?? []) {
+    if ((m.z > 0.5 ? 1 : 0) !== layer) continue;
+    const sh = moundShape(g, m);
+    tops.push((x) => moundTopAt(sh, x));
+  }
   for (const d of s.decor) {
     if ((d.z > 0.5 ? 1 : 0) !== layer) continue;
     if (d.kind !== 'wish') {
@@ -443,6 +480,7 @@ export class TankScene {
     if (this.scratch.w !== r.w || this.scratch.h !== r.h) this.scratch.resize(r.w, r.h);
     const sc = this.scratch;
     sc.clear(CLEAR);
+    for (const m of s.mounds ?? []) if (m.z > 0.5) drawMound(sc, g, m);
     for (const p of s.plants) if (p.z > 0.5 && !p.front) this.drawPlant(sc, g, p);
     // A snail crawling within a wished thing's drawing goes behind it.
     const snails = s.snails.filter((n) => n.z >= 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
@@ -455,6 +493,7 @@ export class TankScene {
 
   /** What stands in the front layer, behind a fish that swims there. */
   drawFrontLayer(r: Raster, s: WorldState, g: TankGeom): void {
+    for (const m of s.mounds ?? []) if (m.z <= 0.5) drawMound(r, g, m);
     const snails = s.snails.filter((n) => n.z < 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 0));
     for (const { n, at } of hidden) this.drawSnail(r, g, n, at, s);

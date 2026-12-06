@@ -12,6 +12,7 @@ import { hungerOf, lengthFor } from '../world/biology';
 import type { WorldState } from '../world/types';
 import {
   conditionOf,
+  dropSpeck,
   eatPellet,
   effectiveStress,
   hourOfDay,
@@ -26,7 +27,7 @@ import {
 } from '../world/world';
 import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
-import { BACK_HAZE, snailPlace } from '../tank/scene';
+import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
 import type { Hole } from '../tank/shapes';
@@ -151,7 +152,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0 };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0, drops: [] };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -186,6 +187,10 @@ export class Creature {
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
     for (const id of out.nudges) if (nudgeSnail(s, id)) this.telemetry.event('nudged');
+    for (const d of out.drops) {
+      dropSpeck(s, fromXAt(g, d.x, d.z), d.z);
+      this.telemetry.event('built');
+    }
     for (let i = 0; i < out.rides; i++) {
       recordRide(s);
       this.telemetry.event('rode');
@@ -289,6 +294,10 @@ export class Creature {
       askX: this.askX,
       abilities: effectiveAbilities(fish, s.ledger),
       rides: fish.habits.rides,
+      mounds: s.mounds.map((m) => {
+        const sh = moundShape(g, m);
+        return { x: sh.x, y: sh.base, z: m.z, size: m.size };
+      }),
     };
   }
 
@@ -435,6 +444,11 @@ export class Creature {
     const hole = inside > 0 && den ? this.lastPois.find((p) => p.key === den.key)?.hole ?? null : null;
     if (!hole) {
       drawFish(r, view, look, lookAt, this.time);
+      // A speck of gravel it carries shows as a dot just in front of its snout.
+      if (this.brain.carrying && fish.alive) {
+        const snout = view.joints[0];
+        r.seti(Math.round(snout.x + Math.cos(body.heading) * 1.5 * scale), Math.round(snout.y + Math.sin(body.heading) * 1.5 * scale), INK);
+      }
       return;
     }
     // Inside a hole, only what the opening shows is drawn.
