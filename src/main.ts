@@ -71,8 +71,30 @@ import type { WishResult } from './world/wishes';
 import type { WishKind } from './world/types';
 import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
+import { recordTaughtGame } from './world/teach';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
+import { ToyPlay } from './games/toys';
+import {
+  NAME_MAX,
+  SUGGESTED_NAME,
+  TREATS_PER_LESSON,
+  endLesson,
+  forgetTaughtGame,
+  lessonLines,
+  lookSprite,
+  makeTaughtGame,
+  noteLessonEvent,
+  partsKey,
+  playable,
+  rewardHint,
+  rewardLesson,
+  roleHint,
+  startLesson,
+  tickLesson,
+} from './world/teach';
+import type { Lesson } from './world/teach';
+import type { GameParts } from './world/types';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -176,6 +198,10 @@ let safeTop = 0;
 let safeBottom = 0;
 let speed = devTools ? Number(storage.getItem(SPEED_KEY) || '1') || 1 : 1;
 let game: MiniGame | null = null;
+/** The lesson under way, with the toy in `game`; it lives with the page, not the save. */
+let lesson: Lesson | null = null;
+/** When the taught game under way began, by the HUD's clock, so its role is told for the first seconds. */
+let toyStartedAt = 0;
 let lastSeq = world.eventSeq;
 let fps = 60;
 let pendingArrival: number | null = loaded.fresh ? null : loaded.awaySeconds / 3600;
@@ -867,7 +893,99 @@ function handleCommand(c: HudCommand): void {
       save(storage, world);
       location.href = '/account';
       return;
+    case 'teach-lesson':
+      startToy(c.id, true);
+      return;
+    case 'teach-play':
+      startToy(c.id, false);
+      return;
+    case 'reward':
+      giveTreat();
+      return;
+    case 'end-lesson':
+      if (game instanceof ToyPlay) game.stop();
+      return;
+    case 'name-game':
+      nameGame(c.parts);
+      return;
+    case 'describe-game':
+    case 'stop-describing':
+      return;
+    case 'forget-game': {
+      const res = forgetTaughtGame(world, c.id);
+      if (!res.ok) hud.toast(res.text);
+      return;
+    }
   }
+}
+
+const fishCalled = (): string => (world.fish?.name ? world.fish.name.toUpperCase() : 'YOUR FISH');
+
+/**
+ * Starts a lesson in a taught game, or the game itself once the fish is getting it. The toy is set
+ * out in the front of the tank, away from the fish, and sized to it.
+ */
+function startToy(id: number, asLesson: boolean): void {
+  const tg = world.taught.find((g) => g.id === id);
+  const sn = creature.snout();
+  if (!tg || !world.fish?.alive || !sn || game) return;
+  if (!asLesson && !playable(tg)) return;
+  hud.clearModes();
+  hud.panel = 'none';
+  if (asLesson) {
+    const r = startLesson(world, id);
+    if (!r.ok) {
+      hud.toast(r.text);
+      return;
+    }
+    lesson = r.lesson;
+    if (!lesson.fresh) hud.toast(`${fishCalled()} HAS HAD ITS LESSONS TODAY. THIS ONE WILL STRESS IT.`, 6);
+  }
+  game = new ToyPlay({ gameId: id, title: tg.name, parts: tg.parts, lesson: asLesson, skill: tg.skill, look: lookSprite(world, tg.parts), fishHalf: sn.half, fishX: sn.x, fishY: sn.y });
+  toyStartedAt = hudTime();
+}
+
+/** REWARD: a treat drops just ahead of the fish's snout, where it meets it, and the world judges whether it came at the right moment. */
+function giveTreat(): void {
+  const sn = creature.snout();
+  if (!lesson || !(game instanceof ToyPlay) || !sn) return;
+  const lead = 3 + 0.15 * sn.length;
+  const tx = sn.x + Math.cos(sn.heading) * lead;
+  const ty = sn.y + Math.sin(sn.heading) * lead - 3;
+  const r = rewardLesson(world, lesson, fromX(geom, tx), clamp01((ty - geom.surfaceY - 2) / Math.max(1, geom.gravelY - geom.surfaceY - 3)));
+  if (!r.ok) hud.toast(r.text);
+  else game.rewarded();
+}
+
+/** The parts are picked: the owner names the game in the sheet, in their own words. */
+function nameGame(parts: GameParts): void {
+  if (sheet.isOpen) return;
+  const suggest = SUGGESTED_NAME[partsKey(parts)] ?? 'MY GAME';
+  const fishName = world.fish?.name || 'your fish';
+  sheet.open({
+    title: 'Name the game',
+    input: { placeholder: `For example: ${suggest.toLowerCase()}` },
+    primary: {
+      label: 'Make it',
+      onClick: (value, sh) => {
+        const res = makeTaughtGame(world, parts, value.trim() || suggest, 'parts');
+        if (!res.ok) {
+          sh.hint(res.text);
+          return;
+        }
+        sh.close();
+        hud.openTeach();
+      },
+    },
+    secondary: {
+      label: 'Back',
+      onClick: (sh) => {
+        sh.close();
+        hud.panel = 'parts';
+      },
+    },
+    hint: `Up to ${NAME_MAX} letters. ${fishName} learns it in short lessons with treats.`,
+  });
 }
 
 function devAction(action: string): void {
@@ -915,6 +1033,7 @@ function devAction(action: string): void {
       world = SANDBOX ? sandboxWorld(freshSeed(), Date.now(), tzNow()) : createWorld(freshSeed(), Date.now(), tzNow());
       creature = new Creature();
       game = null;
+      lesson = null;
       lastSeq = world.eventSeq;
       hud.panel = 'none';
       hud.toast(SANDBOX ? `A NEW TANK WITH ANOTHER GROWN FISH, ${world.fish?.name?.toUpperCase() ?? 'UNNAMED'}.` : 'A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
@@ -961,10 +1080,34 @@ window.addEventListener('keydown', (e) => {
 function finishGame(): void {
   if (!game) return;
   const result = game.result();
+  if (game instanceof ToyPlay) {
+    const toy = game;
+    game = null;
+    if (lesson) {
+      const sum = endLesson(world, lesson);
+      lesson = null;
+      hud.result = { ...result, title: 'LESSON', lines: lessonLines(world, sum), pearls: null, after: 'teach' };
+      hud.panel = 'result';
+      return;
+    }
+    const pearls = world.fish?.alive ? recordTaughtGame(world, toy.gameId, { fishPoints: toy.fishScore, ownerPoints: toy.score, seconds: toy.clock }) : 0;
+    hud.result = { ...result, pearls };
+    hud.panel = 'result';
+    return;
+  }
   const pearls = recordGame(world, result.score, result.fishScore);
   hud.result = { ...result, pearls };
   hud.panel = 'result';
   game = null;
+}
+
+/** The line at the top during a lesson (what to reward now) and the first seconds of a taught game (what the owner does). */
+function teachHint(): string | null {
+  if (!(game instanceof ToyPlay)) return null;
+  const tg = world.taught.find((g) => g.id === (game as ToyPlay).gameId);
+  if (!tg) return null;
+  if (lesson) return rewardHint(tg.parts, tg.skill, fishCalled());
+  return hudTime() - toyStartedAt < 8 ? roleHint(tg.parts) : null;
 }
 
 // ------------------------------------------------------------ naming
@@ -1063,8 +1206,21 @@ const frame = (now: number): void => {
   }
   if (world.fish?.alive && !world.fish.name && !namePromptOpen && !sheet.isOpen) openNamePrompt();
 
+  if (game instanceof ToyPlay && !world.fish?.alive) {
+    // A lesson or a taught game ends, uncounted, if the fish dies during it.
+    game = null;
+    lesson = null;
+  }
   if (game) {
     game.update(dt, geom);
+    if (game instanceof ToyPlay) {
+      const tg = world.taught.find((g) => g.id === (game as ToyPlay).gameId);
+      if (!tg) game.stop();
+      else game.skill = tg.skill;
+      if (lesson) tickLesson(lesson, dt);
+      // A finger held and dragged in the water moves a hoop the owner moves.
+      if (game.drag && pointer.down && pointer.dragging && !pointer.ui) game.drag(pointer.x, pointer.y);
+    }
     if (game.over) finishGame();
   }
   const pv = pointerView();
@@ -1073,8 +1229,12 @@ const frame = (now: number): void => {
   creature.askable = mind.gate === 'open' && !resting;
   const q = hud.hitAt('?');
   creature.askX = q ? (q.x * uiScale) / tankScale : null;
-  const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
+  const toyTask = game?.task?.() ?? null;
+  const out = creature.update(dt, world, geom, scene, pv, game && !toyTask ? game.targets() : null, sheet.isOpen ? 0 : speed, toyTask);
   if (game) for (const id of out.pops) game.fishPop(id);
+  const sn = creature.snout();
+  if (game?.feel && sn) game.feel(sn);
+  if (game instanceof ToyPlay) for (const e of game.drainEvents()) if (lesson) noteLessonEvent(lesson, e);
   scene.update(dt, world, geom);
 
   // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
@@ -1086,6 +1246,8 @@ const frame = (now: number): void => {
   scene.drawBackLayer(tankRaster, world, geom);
   if (atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawFrontLayer(tankRaster, world, geom);
+  // What lies behind a fish in the front layer, such as the far side of a hoop; in front of one at the back.
+  if (game?.drawBack) game.drawBack(tankRaster, geom);
   if (!atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawForeground(tankRaster, world, geom);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
@@ -1132,6 +1294,12 @@ const frame = (now: number): void => {
         want: mind.gate === 'open' && wishesOpen(world) ? world.want?.kind ?? null : null,
         resting,
         full: world.wishes.length >= WISH_LIMIT,
+      },
+      teach: {
+        pending: false,
+        treatsLeft: lesson ? TREATS_PER_LESSON - lesson.treats : null,
+        hint: teachHint(),
+        canDescribe: false,
       },
     },
     dt,
@@ -1243,5 +1411,39 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     },
     shortText: () => reportToShortText(makeReport(), flags.list),
     exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
+    /** Taught games: make one, set its skill, start a lesson or a game, reward, ring the bell, and look at the toy. */
+    teach: {
+      get games() {
+        return world.taught;
+      },
+      get lesson() {
+        return lesson ? { ...lesson, events: [...lesson.events] } : null;
+      },
+      get toy() {
+        return game instanceof ToyPlay ? game : null;
+      },
+      make: (parts: GameParts, name: string) => makeTaughtGame(world, parts, name, 'parts'),
+      setSkill: (id: number, v: number) => {
+        const g = world.taught.find((x) => x.id === id);
+        if (g) g.skill = clamp01(v);
+        return g?.skill ?? null;
+      },
+      startLesson: (id: number) => handleCommand({ kind: 'teach-lesson', id }),
+      startGame: (id: number) => handleCommand({ kind: 'teach-play', id }),
+      reward: () => handleCommand({ kind: 'reward' }),
+      end: () => handleCommand({ kind: 'end-lesson' }),
+      cue: () => (game instanceof ToyPlay ? game.cue() : undefined),
+      tap: (x: number, y: number) => (game ? game.tap(x, y) : false),
+      openTeach: () => hud.openTeach(),
+      openParts: (step = 0, draft: Partial<{ toy: string; role: string; end: string; look: number | null }> = {}) => {
+        hud.clearModes();
+        hud.draft = { step, ...(draft as object) };
+        hud.panel = 'parts';
+      },
+      openMake: () => {
+        hud.clearModes();
+        hud.panel = 'make';
+      },
+    },
   };
 }

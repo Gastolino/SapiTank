@@ -2,8 +2,9 @@ import { BubbleTap } from './bubbleTap';
 import type { GameInfo } from './types';
 
 /**
- * The games the owner can start. Taught games will join this list once the
- * fish's mind can learn them; their entries are shown as locked until then.
+ * What the PLAY page offers besides the games taught to the fish: Bubble Tap, and the page where
+ * the owner makes games and teaches them (src/world/teach.ts, src/games/toys.ts). A taught game
+ * joins the PLAY page itself once the fish is getting it.
  */
 export const GAMES: GameInfo[] = [
   {
@@ -16,10 +17,8 @@ export const GAMES: GameInfo[] = [
   {
     id: 'taught',
     title: 'TEACH A GAME',
-    blurb: 'LATER, YOU WILL TEACH YOUR FISH GAMES OF YOUR OWN.',
-    available: false,
-    create: () => {
-      throw new Error('Taught games arrive with the mind layer.');
-    },
+    blurb: 'MAKE A GAME WITH A BALL, A HOOP OR A BELL, AND TEACH IT TO YOUR FISH WITH TREATS IN SHORT LESSONS.',
+    available: true,
+    page: true,
   },
 ];

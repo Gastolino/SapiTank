@@ -36,6 +36,7 @@ import {
 } from '../src/world/teach';
 import type { Lesson } from '../src/world/teach';
 import type { GameParts, TaughtGame, WorldState } from '../src/world/types';
+import { buildReport } from '../src/dev/report';
 
 const START = Date.UTC(2026, 0, 1, 10);
 
@@ -495,5 +496,26 @@ describe('what the fish is like changes how fast it learns', () => {
       return n;
     };
     expect(lessonsTo(0.95)).toBeLessThan(lessonsTo(0.05));
+  });
+});
+
+describe('the developer report', () => {
+  it('shows testers a TEACHING section with the numbers the owner never sees', () => {
+    const s = hatched();
+    const g = made(s);
+    g.skill = 0.42;
+    const l = lessonFor(s, g);
+    doAndReward(s, l, 2);
+    endLesson(s, l);
+    const r = buildReport({ world: s, brain: null, body: null, telemetry: null, flags: [], build: 't', realNow: START, speed: 1, fps: 60, windowSec: 600 });
+    const sec = r.sections.find((x) => x.id === 'teaching')!;
+    expect(sec.title).toBe('TEACHING');
+    const line = sec.lines.find((x) => x.label === 'PASS IT')!;
+    expect(line.value).toBe(`${g.skill.toFixed(2)} GETTING IT`);
+    expect(line.note).toContain('1 LESSONS');
+    expect(line.note).toContain('IN A WEEK');
+    expect(sec.lines.find((x) => x.label === 'LESSONS TODAY')!.value).toBe('1 OF 3');
+    // The growth section counts lessons on the TEACHING channel.
+    expect(r.sections.find((x) => x.id === 'growth')!.lines.some((x) => x.label === 'TEACHING' && (x.note ?? '').includes('1 LESSONS IN 24H'))).toBe(true);
   });
 });

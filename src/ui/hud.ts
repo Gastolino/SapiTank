@@ -10,7 +10,8 @@ import type { Pixel, Raster } from '../render/raster';
 import { MIND_STAGES, SHOP_ITEMS, TANK_TIERS } from '../world/constants';
 import type { ShopId } from '../world/constants';
 import { capacity, enrichmentOf, feedingRegularity, hungerOf, lengthFor, nutritionOf, tankTier } from '../world/biology';
-import type { WishItem, WishKind, WorldState } from '../world/types';
+import type { GameEnd, GameParts, TeachRole, ToyKind, WishItem, WishKind, WorldState } from '../world/types';
+import { END_WORDS, ENDS, FRESH_LESSONS, ROLES, ROLE_WORDS, TAUGHT_LIMIT, TOYS, TOY_WORDS, TREATS_PER_LESSON, playable, stageSentence, stageWords } from '../world/teach';
 import { comfortOf, effectiveStress, hourOfDay, itemLabel, mindStageOf, nextTankPrice, plantCover } from '../world/world';
 import type { Brain } from '../creature/brain';
 import type { FishBody } from '../creature/body';
@@ -32,7 +33,15 @@ export type HudCommand =
   | { kind: 'buy'; id: ShopId }
   | { kind: 'speed'; value: number }
   | { kind: 'dev'; action: DevAction }
-  | { kind: 'account' };
+  | { kind: 'account' }
+  | { kind: 'teach-lesson'; id: number }
+  | { kind: 'teach-play'; id: number }
+  | { kind: 'reward' }
+  | { kind: 'end-lesson' }
+  | { kind: 'name-game'; parts: GameParts }
+  | { kind: 'describe-game' }
+  | { kind: 'stop-describing' }
+  | { kind: 'forget-game'; id: number };
 
 export type DevAction =
   | 'hatch'
@@ -51,7 +60,17 @@ export type DevAction =
   | 'export-save'
   | 'wishes-early';
 
-type PanelId = 'none' | 'feed' | 'clean' | 'play' | 'shop' | 'kit' | 'wish' | 'dev' | 'report' | 'result' | 'away';
+export type PanelId = 'none' | 'feed' | 'clean' | 'play' | 'shop' | 'kit' | 'wish' | 'dev' | 'report' | 'result' | 'away' | 'teach' | 'make' | 'parts';
+
+/** The game being made from the parts menus: the page it is on and what has been picked. */
+export interface Draft {
+  step: number;
+  toy?: ToyKind;
+  /** A wished game thing whose look the toy takes; null for its own look. */
+  look?: number | null;
+  role?: TeachRole;
+  end?: GameEnd;
+}
 
 interface Hit {
   x: number;
@@ -74,6 +93,8 @@ interface Row {
   grid?: Cell[];
   /** Starts a new page here. */
   pageBreak?: boolean;
+  /** A name for checks to find the action by, where its text is not unique. */
+  label?: string;
   /** The page that starts here is a "?" page. */
   wishPage?: boolean;
 }
@@ -132,6 +153,13 @@ export interface HudContext {
     resting: boolean;
     full: boolean;
   };
+  /**
+   * Teaching: whether the fish is thinking over a game described in words, the treats left in the
+   * lesson under way (null outside one), the line of guidance shown at the top during a lesson or
+   * the start of a taught game, and whether a game can be described in words here (only where the
+   * fish's mind can answer, as for wishes).
+   */
+  teach: { pending: boolean; treatsLeft: number | null; hint: string | null; canDescribe: boolean };
 }
 
 /** Something drawn in the report panel, with its height known before drawing. */
@@ -192,7 +220,12 @@ export class Hud {
   /** The body of the compact developer report, where a toast that fits nowhere else goes; null otherwise. */
   private panelBody: { top: number; bottom: number } | null = null;
   toasts: { text: string; until: number }[] = [];
-  result: (GameResult & { pearls: number }) | null = null;
+  /** What a finished game or lesson showed, the pearls it earned (none for a lesson), and the panel its OK opens. */
+  result: (GameResult & { pearls: number | null; after?: PanelId }) | null = null;
+  /** The game being made from the parts menus. */
+  draft: Draft = { step: 0 };
+  /** Taps on the TEACH page forget games. */
+  forgettingGames = false;
   away: { seconds: number; events: string[] } | null = null;
   private hits: Hit[] = [];
   private time = 0;
@@ -383,9 +416,11 @@ export class Hud {
     // A "?" tab opened before asking showed lights once what it kept has nothing left to act on, or the fish wants something.
     if (this.panel === 'wish' && !this.openedLive && c.mind.live && (!c.world.wishes.length || c.mind.want)) this.openedLive = true;
     this.drawTop(r, c);
-    if (c.game) this.drawGameBar(r, c.game, c);
+    if (c.game?.lesson) this.drawLessonBar(r, c.game, c);
+    else if (c.game) this.drawGameBar(r, c.game, c);
     else this.drawToolbar(r, c);
     this.drawBanner(r, c);
+    if (c.teach.hint && c.game) this.drawHint(r, c, c.teach.hint);
     // Over an open panel, toasts are drawn last and inverted, so a panel never hides them.
     if (this.panel !== 'none') {
       // A panel opened before asking showed does not grow a "?" page under the owner's finger when it lights.
@@ -619,34 +654,31 @@ export class Hud {
   private drawGameBar(r: Raster, g: MiniGame, c: HudContext): void {
     const left = Math.ceil(g.timeLeft);
     // Each part keeps room for its widest likely number, so the box keeps its size as the scores climb.
-    const parts = [
-      { label: 'TIME', value: left, digits: 2 },
-      { label: 'YOU', value: g.score, digits: Math.max(2, String(g.score).length) },
-      { label: 'FISH', value: g.fishScore, digits: Math.max(2, String(g.fishScore).length) },
-    ];
-    const slots = parts.map((p) => textWidth(`${p.label} ${'0'.repeat(p.digits)}`));
+    // A taught game names its own parts (GOALS, HOOPS, TOGETHER); a target of points shows as 2/5 where it fits.
+    const fit = (full: boolean) =>
+      (g.board?.() ?? [
+        { label: 'TIME', value: String(left), digits: 2 },
+        { label: 'YOU', value: String(g.score), digits: Math.max(2, String(g.score).length) },
+        { label: 'FISH', value: String(g.fishScore), digits: Math.max(2, String(g.fishScore).length) },
+      ]).map((p) => {
+        const value = full ? p.value : p.value.replace(/\/\d+$/, '');
+        return { label: p.label, value, digits: full ? Math.max(p.digits ?? 2, value.length) : Math.max(2, value.length) };
+      });
     const GAP = 11;
     const PAD = 8;
+    const measure = (ps: { label: string; digits: number }[]) => ps.map((p) => textWidth(`${p.label} ${'0'.repeat(p.digits)}`));
+    let parts = fit(true);
+    let slots = measure(parts);
+    if (slots.reduce((a, b) => a + b, 0) + GAP * (parts.length - 1) + PAD * 2 > r.w - 4) {
+      parts = fit(false);
+      slots = measure(parts);
+    }
     const inner = slots.reduce((a, b) => a + b, 0) + GAP * (parts.length - 1);
     const w = Math.min(r.w - 4, inner + PAD * 2);
     const h = 22;
     const x0 = Math.floor((r.w - w) / 2);
     const y0 = r.h - c.safeBottom - h - 3;
-
-    // A dark margin keeps the frame apart from the gravel round it.
-    r.fillRect(x0 - 1, y0 - 1, w + 2, h + 2, PAPER);
-    // The frame, with its corners cut so it reads as a rounded box.
-    r.rect(x0, y0, w, h, INK);
-    for (const [cx, cy, dx, dy] of [
-      [x0, y0, 1, 1],
-      [x0 + w - 1, y0, -1, 1],
-      [x0, y0 + h - 1, 1, -1],
-      [x0 + w - 1, y0 + h - 1, -1, -1],
-    ]) {
-      r.seti(cx, cy, PAPER);
-      r.seti(cx + dx, cy + dy, INK);
-    }
-    this.drawMarquee(r, x0 + 2, y0 + 2, w - 4, h - 4, left <= 5 && left > 0);
+    this.drawScoreFrame(r, x0, y0, w, h, left <= 5 && left > 0);
 
     const ty = y0 + Math.floor((h - 5) / 2);
     let x = x0 + Math.floor((w - inner) / 2);
@@ -661,6 +693,81 @@ export class Hud {
         x += GAP;
       }
     });
+  }
+
+  /** The dark box of the score and of the lesson bar: a margin, a frame with cut corners, and the marquee lights. */
+  private drawScoreFrame(r: Raster, x0: number, y0: number, w: number, h: number, hurry: boolean): void {
+    // A dark margin keeps the frame apart from the gravel round it.
+    r.fillRect(x0 - 1, y0 - 1, w + 2, h + 2, PAPER);
+    // The frame, with its corners cut so it reads as a rounded box.
+    r.rect(x0, y0, w, h, INK);
+    for (const [cx, cy, dx, dy] of [
+      [x0, y0, 1, 1],
+      [x0 + w - 1, y0, -1, 1],
+      [x0, y0 + h - 1, 1, -1],
+      [x0 + w - 1, y0 + h - 1, -1, -1],
+    ]) {
+      r.seti(cx, cy, PAPER);
+      r.seti(cx + dx, cy + dy, INK);
+    }
+    this.drawMarquee(r, x0 + 2, y0 + 2, w - 4, h - 4, hurry);
+  }
+
+  /**
+   * The lesson bar, where the toolbar sits, in the score box's style: the time left, a large
+   * REWARD button with a pip for each treat left, and END. REWARD takes presses over the whole
+   * height of the bar, so it is easy to hit on a phone.
+   */
+  private drawLessonBar(r: Raster, g: MiniGame, c: HudContext): void {
+    const left = Math.ceil(g.timeLeft);
+    const h = 22;
+    const w = Math.min(r.w - 4, 150);
+    const x0 = Math.floor((r.w - w) / 2);
+    const y0 = r.h - c.safeBottom - h - 3;
+    this.drawScoreFrame(r, x0, y0, w, h, left <= 5 && left > 0);
+    // The time, stacked: TIME over its number.
+    const tx = x0 + 6;
+    drawText(r, 'TIME', tx, y0 + 5, INK);
+    const num = String(left);
+    drawText(r, num, tx + Math.floor((textWidth('TIME') - textWidth(num)) / 2), y0 + 12, INK);
+    // END on the right.
+    const ew = textWidth('END') + 6;
+    const ex = x0 + w - ew - 5;
+    this.button(r, ex, y0 + 4, ew, h - 8, () => this.onCommand({ kind: 'end-lesson' }), false, (bx, by, inv) => drawText(r, 'END', bx + 3, by + Math.floor((h - 8 - 5) / 2), inv ? PAPER : INK), false, 'END');
+    // REWARD between them: dark, and light while pressed.
+    const rx = tx + textWidth('TIME') + 5;
+    const rw = ex - 4 - rx;
+    const ry = y0 + 3;
+    const rh = h - 6;
+    const treats = c.teach.treatsLeft ?? 0;
+    const pressed = this.isPressed(rx, y0);
+    const bg = pressed ? PAPER : INK;
+    const fg = pressed ? INK : PAPER;
+    r.fillRect(rx, ry, rw, rh, bg);
+    r.rect(rx, ry, rw, rh, INK);
+    const label = treats > 0 ? 'REWARD' : 'NO TREATS';
+    drawText(r, label, rx + Math.floor((rw - textWidth(label)) / 2), ry + 3, fg);
+    // A pip for each treat: filled while it is left.
+    const pip = 4;
+    const pips = TREATS_PER_LESSON * pip - 2;
+    const px = rx + Math.floor((rw - pips) / 2);
+    for (let i = 0; i < TREATS_PER_LESSON; i++) {
+      if (i < treats) r.fillRect(px + i * pip, ry + 11, 2, 2, fg);
+      else r.seti(px + i * pip, ry + 12, fg);
+    }
+    this.hit(rx, y0, rw, h, () => this.onCommand({ kind: 'reward' }), 'REWARD');
+  }
+
+  /** A line of guidance at the top while a lesson or a taught game runs, in the banner's style. */
+  private drawHint(r: Raster, c: HudContext, text: string): void {
+    let y = this.bannerBottom ?? c.safeTop + 22;
+    for (const line of wrap(text, r.w - 16)) {
+      const x = Math.floor((r.w - textWidth(line)) / 2);
+      r.fillRect(x - 2, y - 2, textWidth(line) + 4, CHAR_H + 3, INK);
+      drawText(r, line, x, y, PAPER);
+      y += CHAR_H + 3;
+    }
+    this.bannerBottom = y + 2;
   }
 
   /** Bulbs every other pixel round a rectangle, two lit in three, chasing clockwise, or all flashing at once when `hurry`, with a bubble in each corner. */
@@ -880,19 +987,44 @@ export class Hud {
           },
         ];
         break;
-      case 'play':
+      case 'play': {
         title = 'PLAY';
-        for (const g of GAMES) {
+        const alive = !!s.fish?.alive;
+        const name = s.fish?.name ? s.fish.name.toUpperCase() : 'YOUR FISH';
+        const page = GAMES.filter((g) => g.page);
+        for (const g of GAMES.filter((x) => !x.page)) {
           rows.push({
             text: g.title,
             value: g.available ? '' : 'SOON',
-            disabled: !g.available || !s.fish?.alive,
+            disabled: !g.available || !alive,
             onClick: g.available ? () => this.command({ kind: 'start-game', id: g.id }) : undefined,
           });
           rows.push({ text: g.blurb, gap: true });
         }
-        if (!s.fish?.alive) rows.push({ text: 'GAMES NEED A LIVING FISH.', gap: true });
+        // The games taught to the fish, once it is getting them.
+        for (const tg of s.taught.filter(playable)) {
+          rows.push({ text: tg.name, disabled: !alive, onClick: () => this.command({ kind: 'teach-play', id: tg.id }), label: `play:${tg.name}` });
+          rows.push({ text: `A GAME YOU TAUGHT ${name}. ${stageSentence(name, tg.skill)}`, gap: true });
+        }
+        for (const g of page) {
+          rows.push({ text: g.title, disabled: !g.available || !alive, onClick: g.available ? () => this.openTeach() : undefined });
+          rows.push({ text: g.blurb, gap: true });
+        }
+        if (!alive) rows.push({ text: 'GAMES NEED A LIVING FISH.', gap: true });
         this.wishPage(rows, c, 'game');
+        break;
+      }
+      case 'teach':
+        title = 'TEACH A GAME';
+        rows = this.teachRows(c);
+        break;
+      case 'make':
+        title = 'MAKE A GAME';
+        rows = this.makeRows(c);
+        break;
+      case 'parts':
+        rows = this.partsRows(c);
+        title = this.partsTitle(c);
         break;
       case 'shop':
         title = `SHOP - ${s.pearls} PEARLS`;
@@ -955,11 +1087,12 @@ export class Hud {
         this.drawReport(r, c);
         return;
       case 'result':
-        title = 'BUBBLE TAP';
+        title = this.result?.title ?? 'BUBBLE TAP';
         if (this.result) {
-          rows = this.result.lines.map((l) => ({ text: l }));
-          rows.push({ text: `+${this.result.pearls} PEARLS` });
-          rows.push({ text: 'OK', onClick: () => (this.panel = 'none') });
+          const res = this.result;
+          rows = res.lines.map((l) => ({ text: l, gap: res.pearls === null }));
+          if (res.pearls !== null) rows.push({ text: `+${res.pearls} PEARLS` });
+          rows.push({ text: 'OK', onClick: () => (this.panel = res.after ?? 'none') });
         }
         break;
       case 'away':
@@ -975,8 +1108,205 @@ export class Hud {
   }
 
   private command(cmd: HudCommand): void {
-    this.panel = cmd.kind === 'start-game' ? 'none' : this.panel;
+    this.panel = cmd.kind === 'start-game' || cmd.kind === 'teach-lesson' || cmd.kind === 'teach-play' ? 'none' : this.panel;
     this.onCommand(cmd);
+  }
+
+  /** Opens the TEACH page, from the PLAY page or after a lesson. */
+  openTeach(): void {
+    this.clearModes();
+    this.forgettingGames = false;
+    this.panel = 'teach';
+  }
+
+  /**
+   * The TEACH page: each game with its stage in words, a LESSON for each and PLAY once the fish is
+   * getting it, then MAKE A GAME; FORGET A GAME makes room. It ends with how many lessons suit a day.
+   */
+  private teachRows(c: HudContext): Row[] {
+    const s = c.world;
+    const rows: Row[] = [];
+    const alive = !!s.fish?.alive;
+    const name = s.fish?.name ? s.fish.name.toUpperCase() : 'YOUR FISH';
+    if (!s.taught.length) this.forgettingGames = false;
+    if (!s.taught.length)
+      rows.push({ text: `MAKE A GAME, THEN TEACH IT TO ${name} IN SHORT LESSONS: TAP REWARD WHEN IT DOES THE RIGHT THING OR COMES CLOSE.`, gap: true });
+    for (const tg of s.taught) {
+      rows.push({ text: `${tg.name}: ${stageWords(tg.skill)}` });
+      if (this.forgettingGames) {
+        rows.push({ text: 'FORGET IT', onClick: () => this.onCommand({ kind: 'forget-game', id: tg.id }), label: `forget:${tg.name}` });
+        continue;
+      }
+      rows.push({ text: 'LESSON', disabled: !alive, onClick: () => this.command({ kind: 'teach-lesson', id: tg.id }), label: `lesson:${tg.name}` });
+      if (playable(tg)) rows.push({ text: 'PLAY', disabled: !alive, onClick: () => this.command({ kind: 'teach-play', id: tg.id }), label: `play:${tg.name}` });
+    }
+    const toggle = () => {
+      this.forgettingGames = !this.forgettingGames;
+      this.setPage(0);
+    };
+    if (this.forgettingGames) rows.push({ text: 'DONE FORGETTING', onClick: toggle });
+    else {
+      const full = s.taught.length >= TAUGHT_LIMIT;
+      rows.push({
+        text: 'MAKE A GAME',
+        disabled: full || !alive,
+        onClick: () => {
+          this.panel = 'make';
+        },
+      });
+      if (full) rows.push({ text: `${name} KEEPS ${TAUGHT_LIMIT} GAMES. FORGET ONE TO MAKE ANOTHER.`, gap: true });
+      if (s.taught.length) rows.push({ text: 'FORGET A GAME', onClick: toggle });
+    }
+    if (!alive) rows.push({ text: 'TEACHING NEEDS A LIVING FISH.', gap: true });
+    else if (s.taught.length)
+      rows.push({
+        text: (s.ledger.lessonsToday ?? 0) >= FRESH_LESSONS ? `${name} HAS HAD ITS LESSONS TODAY. ANOTHER WOULD STRESS IT.` : 'A LESSON LASTS A MINUTE AND A HALF. UP TO THREE A DAY TEACH BEST.',
+        gap: true,
+      });
+    return rows;
+  }
+
+  /** MAKE A GAME: from the parts menus always, and in words where the fish's mind can answer. */
+  private makeRows(c: HudContext): Row[] {
+    const s = c.world;
+    const rows: Row[] = [];
+    const name = s.fish?.name ? s.fish.name.toUpperCase() : 'YOUR FISH';
+    rows.push({
+      text: 'PICK THE PARTS',
+      onClick: () => {
+        this.draft = { step: 0 };
+        this.setPage(0);
+        this.panel = 'parts';
+      },
+    });
+    rows.push({ text: 'CHOOSE A TOY, WHAT YOU DO AND HOW IT ENDS, THEN NAME IT.', gap: true });
+    if (c.teach.pending) {
+      rows.push({ text: `${name} IS THINKING IT OVER.`, gap: true });
+      rows.push({ text: 'STOP ASKING', onClick: () => this.onCommand({ kind: 'stop-describing' }) });
+    } else if (c.teach.canDescribe && c.mind.live && c.mind.canAsk) {
+      rows.push({ text: 'DESCRIBE IT', onClick: () => this.onCommand({ kind: 'describe-game' }) });
+      rows.push({ text: `TELL ${name} THE GAME IN YOUR OWN WORDS. IT DECIDES WHETHER IT WANTS TO LEARN IT.`, gap: true });
+    }
+    rows.push({ text: 'BACK', onClick: () => (this.panel = 'teach') });
+    return rows;
+  }
+
+  /** The steps of the parts menus: the look only where the fish has wished for something to play with. */
+  private partsSteps(c: HudContext): ('toy' | 'look' | 'role' | 'end')[] {
+    return c.world.wishes.some((w) => w.kind === 'game') ? ['toy', 'look', 'role', 'end'] : ['toy', 'role', 'end'];
+  }
+
+  private partsTitle(c: HudContext): string {
+    const steps = this.partsSteps(c);
+    return `MAKE A GAME ${Math.min(this.draft.step, steps.length - 1) + 1}/${steps.length}`;
+  }
+
+  /**
+   * One page of the parts menus: the toy, its look, what the owner does, how it ends. The last
+   * choice asks for a name, in the sheet. BACK steps back. The parts chosen so far head the page.
+   */
+  private partsRows(c: HudContext): Row[] {
+    const s = c.world;
+    const rows: Row[] = [];
+    const d = this.draft;
+    const steps = this.partsSteps(c);
+    const at = Math.max(0, Math.min(d.step, steps.length - 1));
+    const step = steps[at];
+    const name = s.fish?.name ? s.fish.name.toUpperCase() : 'YOUR FISH';
+    const looks = s.wishes.filter((w) => w.kind === 'game');
+    const next = () => {
+      this.setPage(0);
+      if (at + 1 < steps.length) d.step = at + 1;
+      else if (d.toy && d.role && d.end) {
+        const parts: GameParts = { toy: d.toy, role: d.role, end: d.end, ...(d.look !== undefined && d.look !== null ? { look: d.look } : {}) };
+        this.onCommand({ kind: 'name-game', parts });
+      }
+    };
+    const back = () => {
+      this.setPage(0);
+      if (at === 0) this.panel = 'make';
+      else d.step = at - 1;
+    };
+    const so = [
+      at > 0 && d.toy ? TOY_WORDS[d.toy].title : null,
+      at > steps.indexOf('look') && steps.includes('look') ? (d.look ? `LOOKS LIKE THE ${looks.find((w) => w.id === d.look)?.name ?? 'TOY'}` : null) : null,
+      at > steps.indexOf('role') && d.toy && d.role ? ROLE_WORDS[d.toy][d.role]?.title ?? null : null,
+    ].filter((x): x is string => !!x);
+    if (so.length) rows.push({ text: `${so.join(', ')}.`, gap: true });
+    switch (step) {
+      case 'toy':
+        rows.push({ text: `WHAT ${name} PLAYS WITH` });
+        for (const toy of TOYS) {
+          rows.push({
+            text: TOY_WORDS[toy].title,
+            label: `toy:${toy}`,
+            onClick: () => {
+              if (d.toy !== toy) d.role = undefined;
+              d.toy = toy;
+              next();
+            },
+          });
+          rows.push({ text: TOY_WORDS[toy].does, gap: true });
+        }
+        break;
+      case 'look':
+        rows.push({ text: 'HOW THE TOY LOOKS' });
+        rows.push({
+          text: 'AS IT IS',
+          label: 'look:none',
+          onClick: () => {
+            d.look = null;
+            next();
+          },
+        });
+        rows.push({
+          text: '',
+          grid: looks.map((w) => ({
+            sprite: w.sprite,
+            frame2: w.frame2,
+            locked: false,
+            label: `look:${w.name}`,
+            onClick: () => {
+              d.look = w.id;
+              next();
+            },
+          })),
+        });
+        rows.push({ text: 'OR LIKE SOMETHING IT WISHED TO PLAY WITH.', gap: true });
+        break;
+      case 'role': {
+        const toy = d.toy ?? 'ball';
+        rows.push({ text: 'WHAT YOU DO' });
+        for (const role of ROLES[toy]) {
+          const words = ROLE_WORDS[toy][role];
+          rows.push({
+            text: words?.title ?? role.toUpperCase(),
+            label: `role:${role}`,
+            onClick: () => {
+              d.role = role;
+              next();
+            },
+          });
+          if (words) rows.push({ text: words.does, gap: true });
+        }
+        break;
+      }
+      case 'end':
+        rows.push({ text: 'HOW IT ENDS' });
+        for (const end of ENDS)
+          rows.push({
+            text: END_WORDS[end],
+            label: `end:${end}`,
+            onClick: () => {
+              d.end = end;
+              next();
+            },
+          });
+        rows.push({ text: 'THEN YOU NAME IT.', gap: true });
+        break;
+    }
+    rows.push({ text: 'BACK', onClick: back });
+    return rows;
   }
 
   private kitRows(s: WorldState): Row[] {
@@ -1186,7 +1516,7 @@ export class Hud {
           if (inv) r.fillRect(x - 1, y - 2, inner, rowH * n, INK);
           drawText(r, '>', x, y, inv ? PAPER : INK);
           if (row.value) drawText(r, row.value, valueX, y, inv ? PAPER : INK);
-          this.hit(x - 1, y - 2, inner, rowH * n, row.onClick, row.text);
+          this.hit(x - 1, y - 2, inner, rowH * n, row.onClick, row.label ?? row.text);
         }
         drawText(r, line.text, x + indent, y, pressedRow === row ? PAPER : INK);
       } else {

@@ -189,6 +189,24 @@ export const playable = (g: TaughtGame): boolean => g.skill >= PLAYABLE;
 export type TeachLevel = 0 | 1 | 2;
 export const LEVEL_WORDS = ['COMING TO THE TOY', 'NOSING THE TOY', 'DOING THE TASK'] as const;
 
+const TOY_NOUN: Record<ToyKind, string> = { ball: 'THE BALL', hoop: 'THE HOOP', bell: 'THE BELL' };
+
+/**
+ * What to reward now, in words, for the lesson's banner: it follows what earns a treat at the
+ * fish's stage, so the owner shapes the game as a trainer would, without seeing a number.
+ */
+export const rewardHint = (parts: GameParts, skill: number, fishName: string): string => {
+  const c = criterionOf(skill);
+  if (c === 0) return `REWARD ${fishName} WHEN IT COMES TO ${TOY_NOUN[parts.toy]}.`;
+  if (c === 1) return `REWARD ${fishName} WHEN IT NOSES ${TOY_NOUN[parts.toy]}.`;
+  if (parts.toy === 'ball') return `REWARD ${fishName} WHEN IT PUSHES THE BALL TOWARD THE GOAL.`;
+  if (parts.toy === 'hoop') return `REWARD ${fishName} WHEN IT SWIMS THROUGH THE HOOP THE WAY THE FLAG POINTS.`;
+  return parts.role === 'ring' ? `RING THE BELL, AND REWARD ${fishName} WHEN IT TOUCHES IT IN TIME.` : `MOVE THE BELL, AND REWARD ${fishName} WHEN IT TOUCHES IT IN TIME.`;
+};
+
+/** What the owner does in the game, in words. */
+export const roleHint = (parts: GameParts): string => ROLE_WORDS[parts.toy][parts.role]?.does ?? '';
+
 /**
  * Shaping: what earns a treat rises with skill. New to a game, coming to the toy is enough;
  * curious about it, the fish must nose it; from GETTING IT, only the task itself counts.
