@@ -42,6 +42,9 @@ import type { FishView } from './fishRender';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
 import { effectiveAbilities } from '../world/abilities';
+import { bottleOf, outboxReady } from '../world/bottle';
+import { bottleShape } from '../tank/bottle';
+import type { BottleSense } from './bottleVisit';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
 export const anticipationOf = (s: WorldState): number => {
@@ -85,6 +88,10 @@ export class Creature {
   askable = true;
   /** Where the "?" button sits across the tank, in tank pixels, so the fish asks beside it; null when unknown. */
   askX: number | null = null;
+  /** Whether the fish may go to read the owner's message now: its mind is free to answer it. */
+  bottleOpen = true;
+  /** What there was to go to the bottle for, and since when, so the fish notices it after a while. */
+  private bottleSeen: { task: BottleSense['task']; at: number } = { task: null, at: 0 };
   private identity = '';
   private reportTimer = 0;
   /** Pellets this full fish has already turned away from. */
@@ -313,7 +320,17 @@ export class Creature {
         return { x: sh.x, y: sh.base, z: m.z, size: m.size };
       }),
       leapReady: leapReady(s),
+      bottle: this.bottleSense(s, g),
     };
+  }
+
+  /** Where the bottle's mouth is, and whether there is something to read or to put in. */
+  private bottleSense(s: WorldState, g: TankGeom): BottleSense {
+    const b = bottleOf(s);
+    const sh = bottleShape(g, b);
+    const task = b.message?.from === 'owner' ? (this.bottleOpen ? 'read' : null) : outboxReady(s) ? 'write' : null;
+    if (task !== this.bottleSeen.task) this.bottleSeen = { task, at: this.time };
+    return { x: sh.mouth.x, y: sh.mouth.y, dir: sh.dir, task, since: this.time - this.bottleSeen.at };
   }
 
   /** Which of three depth looks the fish is drawn with: front, between, back. Steps, not a slide, with a margin so it does not flicker. */
