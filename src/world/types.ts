@@ -1,5 +1,6 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
+import type { WishSound } from '../audio/presets';
 import type { Genome } from './genome';
 
 /** Personality traits, each in [0, 1]. */
@@ -230,6 +231,8 @@ export interface WishItem {
   lastUsed?: number;
   /** The fish had shown it wanted this kind of thing before the owner offered it. */
   wanted?: boolean;
+  /** How it sounds in the water: a preset from a fixed list, chosen by the mind and checked by code, or given by code from its name. */
+  sound?: WishSound;
 }
 
 /** A wish the owner made and how the fish answered it. */

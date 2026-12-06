@@ -32,7 +32,8 @@ export type HudCommand =
   | { kind: 'buy'; id: ShopId }
   | { kind: 'speed'; value: number }
   | { kind: 'dev'; action: DevAction }
-  | { kind: 'account' };
+  | { kind: 'account' }
+  | { kind: 'sound' };
 
 export type DevAction =
   | 'hatch'
@@ -112,6 +113,8 @@ export interface HudContext {
   dev: boolean;
   /** Whether the ME button to the owner's account page shows: on the site only. */
   account: boolean;
+  /** Whether sound is on, for the KIT panel's SOUND row; the row shows only where the page gives it. */
+  sound?: boolean;
   /**
    * Who answers wishes; whether asking shows at all in this view (`live`: only
    * where Claude can answer, so elsewhere the "?" pages hold only what the fish
@@ -945,7 +948,7 @@ export class Hud {
         break;
       case 'kit':
         title = 'WATER TEST';
-        rows = this.kitRows(s);
+        rows = this.kitRows(s, c);
         break;
       case 'dev':
         title = 'DEVELOPER';
@@ -979,10 +982,11 @@ export class Hud {
     this.onCommand(cmd);
   }
 
-  private kitRows(s: WorldState): Row[] {
+  private kitRows(s: WorldState, c: HudContext): Row[] {
     const w = s.water;
     const tier = tankTier(s);
     const h = hourOfDay(s);
+    const sound: Row[] = c.sound === undefined ? [] : [{ text: 'SOUND', value: c.sound ? 'ON' : 'OFF', onClick: () => this.onCommand({ kind: 'sound' }) }];
     return [
       { text: 'AMMONIA', value: `${fmtNum(w.ammonia)} ${level(w.ammonia, 0.15, 0.25)}`, bar: clamp01(w.ammonia / 1) },
       { text: 'NITRITE', value: `${fmtNum(w.nitrite)} ${level(w.nitrite, 0.3, 0.5)}`, bar: clamp01(w.nitrite / 1.5) },
@@ -993,6 +997,7 @@ export class Hud {
       { text: 'LIGHT', value: h >= 8 && h < 20 ? 'ON 08-20' : 'OFF 20-08' },
       { text: 'TANK', value: `${tier.name} ${tier.volume}L` },
       { text: 'PLANT COVER', value: `${Math.round(plantCover(s) * 100)}%` },
+      ...sound,
     ];
   }
 

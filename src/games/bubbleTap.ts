@@ -7,6 +7,7 @@ import { INK, PAPER, dither } from '../render/raster';
 import type { Raster } from '../render/raster';
 import type { TankGeom } from '../tank/geom';
 import type { GameResult, GameTarget, MiniGame } from './types';
+import { sound } from '../audio/sound';
 
 interface GameBubble {
   id: number;
@@ -157,6 +158,7 @@ export class BubbleTap implements MiniGame {
   private pop(b: GameBubble, byFish: boolean): void {
     this.bubbles = this.bubbles.filter((q) => q.id !== b.id);
     this.bursts.push({ x: b.x, y: b.y, age: 0, byFish });
+    sound.play(b.golden ? 'golden' : 'pop', { x: b.x, strength: byFish ? 0.6 : 0.9 });
     const value = b.golden ? 5 : 1;
     if (byFish) {
       this.fishScore += value;

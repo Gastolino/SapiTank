@@ -73,6 +73,8 @@ import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
+import { sound } from './audio/sound';
+import { SoundFeed } from './audio/feed';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -191,6 +193,9 @@ const STATUS_UI_HEIGHT = 18;
 
 const hud = new Hud(handleCommand);
 const sheet = new Sheet();
+// Sound starts at the owner's first tap or click, and stops while the page is hidden.
+sound.attach();
+const soundFeed = new SoundFeed();
 const flags = new FlagStore(storage);
 const QUICK_FLAG_KEY = 'sapitank.dev.quickflag';
 let quickFlag = storage.getItem(QUICK_FLAG_KEY) !== 'off';
@@ -804,6 +809,9 @@ function tankTap(x: number, y: number): void {
     hud.toast(best ? trimPlant(world, best.id) ?? 'TRIMMED.' : 'THERE IS NO PLANT THERE.');
     return;
   }
+  // A thing that sounds answers a tap as well as the glass does.
+  const hit = thingAt(x, y);
+  if (hit?.kind === 'decor') soundFeed.tapThing(hit.id);
   scene.tap(x, y);
   const reaction = creature.tap({ x, y }, world, geom, scene, pointerView());
   if (reaction) recordTap(world, reaction === 'startled');
@@ -866,6 +874,9 @@ function handleCommand(c: HudCommand): void {
     case 'account':
       save(storage, world);
       location.href = '/account';
+      return;
+    case 'sound':
+      sound.setEnabled(!sound.enabled);
       return;
   }
 }
@@ -1076,6 +1087,7 @@ const frame = (now: number): void => {
   const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
   if (game) for (const id of out.pops) game.fishPop(id);
   scene.update(dt, world, geom);
+  soundFeed.frame({ world, scene, creature, geom, game, out });
 
   // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
   // It changes slot only clear of front-layer things, so it never jumps in front of a rock in plain view.
@@ -1116,6 +1128,7 @@ const frame = (now: number): void => {
       quickFlag,
       dev: devTools,
       account: !!server,
+      sound: sound.enabled,
       mind: {
         label: mind.label,
         // Asking shows only where Claude can answer: hidden while the page waits to know, and for good where it cannot.
@@ -1242,6 +1255,8 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
       return forecast;
     },
     shortText: () => reportToShortText(makeReport(), flags.list),
+    sound,
+    soundFeed,
     exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
   };
 }
