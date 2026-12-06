@@ -2035,7 +2035,9 @@ export class Brain {
     const behind = ahead < -(k.r + sr);
     const near = k.r + sr + 8;
     // A turn carries the snout most of a body length on, so the fish turns far back, at the height of the line near the ball.
-    const back = near + 0.8 * body.length;
+    // In a narrow tank it turns where the glass lets it: a turn toward a near point lands the snout on it.
+    const roomBehind = ux >= 0 ? k.x - (b.left + 4) : b.right - 4 - k.x;
+    const back = near + Math.max(0, Math.min(0.8 * body.length, roomBehind - near - 4));
     const lineUp = inWater(k.x - Math.sign(ux || 1) * back, k.y - uy * near);
     const clear = k.r + W + 8;
     const roundY = k.y - clear > b.top + 4 ? Math.min(lineUp.y, k.y - clear) : Math.max(lineUp.y, k.y + clear);
@@ -2056,7 +2058,8 @@ export class Brain {
         } else return steer(inWater(k.x + ux * (k.r + 0.5 * body.length), roundY), cruise * 0.8);
       } else if (behind) {
         // Facing away from the goal: on to the line-up point, then round toward the ball.
-        if (dist(body.x, body.y, lineUp.x, lineUp.y) < 8 + W) return { ...cmd2(k.x, k.y, cruise * 0.6, 8, 0.1, true, 0), free: true };
+        if (dist(body.x, body.y, lineUp.x, lineUp.y) < 8 + W)
+          return { ...cmd2(k.x - ux * (k.r + sr), k.y - uy * (k.r + sr), cruise * 0.6, 8, 0.1, true, 0), free: true };
         return steer(lineUp, cruise * 0.9);
       } else return steer(inWater(lineUp.x, roundY), cruise * 0.9);
     }

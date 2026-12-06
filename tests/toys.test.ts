@@ -121,11 +121,11 @@ describe('the ball', () => {
     expect(events).toContain(0);
     expect(events).toContain(1);
     expect(events.filter((e) => e === 2).length).toBeGreaterThanOrEqual(1);
-    // The ball comes back from the surface, out in the field, and drifts down to mid-water.
-    expect(game.ball!.y).toBeLessThan(w.top + 20);
+    // The ball comes back out in the field, away from the goal, and drifts down to the goal's height, under its crossbar.
+    expect(Math.abs(game.ball!.x - game.goal!.x)).toBeGreaterThan(20);
     for (let f = 0; f < 60 * 6; f++) game.update(1 / 60, g);
-    expect(game.ball!.y).toBeGreaterThan(w.top + 0.3 * (w.floor - w.top));
-    expect(game.ball!.y).toBeLessThan(w.top + 0.6 * (w.floor - w.top));
+    expect(game.ball!.y).toBeGreaterThan(w.floor - game.goal!.h);
+    expect(game.ball!.y).toBeLessThan(w.floor - game.ball!.r);
   });
 
   it('takes the owner’s role: a pass goes to the fish, a kick in defence goes away from the goal and counts a save near it', () => {

@@ -117,6 +117,12 @@ export const goalAim = (goal: GoalState, w: WaterBox, r: number): { x: number; y
   y: w.floor - Math.max(r + 2, goal.h * 0.5),
 });
 
+/**
+ * Where a ball set out comes to rest: a little above the middle of the goal's mouth, so the way to
+ * the goal is nearly level however tall the tank is, and the fish swims easily at that height.
+ */
+export const ballHome = (goal: GoalState, w: WaterBox, r: number): number => Math.max(w.top + r + 2, w.floor - Math.max(r + 4, goal.h * 0.7));
+
 /** Whether the ball went in this frame: it crossed the mouth from the field into the net, under the crossbar. */
 export const goalScored = (goal: GoalState, w: WaterBox, prev: { x: number; y: number }, now: BallState): boolean => {
   const before = (prev.x - goal.x) * goal.side;
@@ -339,7 +345,7 @@ export class ToyPlay implements MiniGame {
     if (this.kind === 'ball') {
       const r = ballRadius(o.fishHalf);
       this.goal = placeGoal(away > 0 ? w.right : w.left, r, w);
-      this.ball = { x: clamp(mid - away * 0.05 * (w.right - w.left), w.left + r, w.right - r), y: w.top + depth * 0.45, vx: 0, vy: 0, r };
+      this.ball = { x: clamp(mid - away * 0.05 * (w.right - w.left), w.left + r, w.right - r), y: ballHome(this.goal, w, r), vx: 0, vy: 0, r };
     } else if (this.kind === 'hoop') {
       const r = hoopRadius(o.fishHalf, depth);
       const x = clamp(mid + away * 0.08 * (w.right - w.left), w.left + r + 12, w.right - r - 12);
@@ -402,12 +408,13 @@ export class ToyPlay implements MiniGame {
     this.fishScore += 1;
     this.events.push(2);
     this.placeReady = true;
-    // The ball comes back from the surface, out in the field away from the goal, and drifts down to mid-water.
+    // The ball comes back out in the field away from the goal, and drifts down to the goal's height.
     const mid = (w.left + w.right) / 2;
     b.x = clamp(mid - goal.side * 0.12 * (w.right - w.left), w.left + b.r, w.right - b.r);
-    b.y = w.top + b.r + 2;
+    const home = ballHome(goal, w, b.r);
+    b.y = Math.max(w.top + b.r + 2, home - 24);
     b.vx = 0;
-    b.vy = BALL_DRAG * Math.max(0, 0.45 * (w.floor - w.top) - b.r - 2);
+    b.vy = BALL_DRAG * (home - b.y);
   }
 
   /** Rings the bell, which the fish must touch within CUE_WINDOW_S. */
