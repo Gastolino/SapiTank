@@ -22,7 +22,7 @@
 import { clamp01 } from '../util/math';
 import { practiseFromGame } from './abilities';
 import type { Stage } from './constants';
-import type { FishState, GameEnd, GameParts, TaughtGame, TeachRecord, TeachRole, ToyKind, WorldState } from './types';
+import type { FishState, GameEnd, GameParts, TaughtGame, TeachRecord, TeachRole, ToyKind, WishItem, WorldState } from './types';
 import { addToChannel, dropTreat, effectiveStress, emit, grantPearls, logCare, newId, settleWant, wantsFood } from './world';
 
 // ------------------------------------------------------------ the parts
@@ -499,8 +499,8 @@ export const forgetTaughtGame = (s: WorldState, id: number): { ok: boolean; text
 };
 
 /** The wished game thing a toy looks like, if it still exists. */
-export const lookSprite = (s: WorldState, parts: GameParts): string[] | null =>
-  parts.look === undefined ? null : s.wishes.find((w) => w.id === parts.look && w.kind === 'game')?.sprite ?? null;
+export const lookThing = (s: WorldState, parts: GameParts): WishItem | null =>
+  parts.look === undefined ? null : (s.wishes.find((w) => w.id === parts.look && w.kind === 'game') ?? null);
 
 // ------------------------------------------------------------ the words path
 

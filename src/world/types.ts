@@ -1,6 +1,7 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
 import type { WishSound } from '../audio/presets';
+import type { Drawing } from '../art/shapes';
 import type { SmartState } from '../smart/ids';
 import type { Genome } from './genome';
 import type { Bottle } from './bottle';
@@ -216,8 +217,20 @@ export interface WishItem {
   id: number;
   kind: WishKind;
   name: string;
-  /** Rows of '#' (ink) and '.' (clear); 'o' marks an opening the fish can enter in a home. */
+  /**
+   * Rows of sprite codes at the kind's size: '#' light, '-' dark, ':' a checker, '+' dots, '.' clear,
+   * and 'o' an opening the fish can enter in a home. Things from before drawings were richer hold
+   * only '#', '.' and 'o'.
+   */
   sprite: string[];
+  /**
+   * The thing drawn in shapes (see art/shapes.ts), rasterised afresh at each size it is shown,
+   * where it has one; its sprite is the same drawing at the kind's size. Things from before
+   * drawings in shapes have none.
+   */
+  drawing?: Drawing;
+  /** The library entry the drawing came from, where it came from the tank's own library. */
+  art?: string;
   /** A second frame for things that move, such as a screen. */
   frame2?: string[];
   /** Pearls to buy a decoration or thing; foods and games are free. */

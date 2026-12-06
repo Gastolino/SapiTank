@@ -6,6 +6,8 @@
 import { INK, PAPER, dither } from '../render/raster';
 import type { Raster } from '../render/raster';
 import type { TankGeom } from '../tank/geom';
+import { drawLook } from '../art/look';
+import type { Look } from '../art/look';
 import type { GameResult, GameTarget, MiniGame } from './types';
 import { sound } from '../audio/sound';
 
@@ -44,10 +46,10 @@ export class BubbleTap implements MiniGame {
   private missed = 0;
   private countdown = 2.2;
 
-  /** A wished thing drawn in place of the bubbles, as rows of '#' and '.'. */
+  /** A wished thing drawn in place of the bubbles: its drawing, or its sprite. */
   constructor(
     private playfulness: number,
-    private skin: string[] | null = null,
+    private skin: Look | null = null,
   ) {}
 
   get over(): boolean {
@@ -123,17 +125,14 @@ export class BubbleTap implements MiniGame {
     }
   }
 
-  /** The wished thing, fitted to a bubble's size; a golden one is ringed. */
+  /**
+   * The wished thing, fitted to a bubble's size; a golden one is ringed. A
+   * drawing is drawn a little bigger than the bubble, so it still reads.
+   */
   private drawSkin(r: Raster, cx: number, cy: number, rad: number, golden: boolean): void {
-    const rows = this.skin!;
-    const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
-    const h = rows.length;
-    const px = Math.max(1, Math.round((rad * 2) / Math.max(w, h)));
-    const ox = Math.round(cx - (w * px) / 2);
-    const oy = Math.round(cy - (h * px) / 2);
-    for (let j = 0; j < h * px; j++)
-      for (let i = 0; i < w * px; i++) if (rows[Math.floor(j / px)]?.[Math.floor(i / px)] === '#') r.seti(ox + i, oy + j, INK);
-    if (golden) r.circle(cx, cy, rad + 2, INK);
+    const skin = this.skin!;
+    drawLook(r, skin, cx, cy, skin.drawing ? Math.max(9, rad * 2 + 5) : rad * 2, { round: true });
+    if (golden) r.circle(cx, cy, rad + 2 + (skin.drawing ? 2 : 0), INK);
   }
 
   tap(x: number, y: number): boolean {

@@ -17,6 +17,7 @@ import type { TankGeom } from './geom';
 import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
 import { drawBottle } from './bottle';
+import { drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
@@ -110,7 +111,7 @@ const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>
     // A wished thing standing on the floor is climbed by its outline; one hung on the glass is not.
     const item = s.wishes.find((w) => w.id === d.wishId);
     if (!item || (d.lift ?? 0) > 0) continue;
-    const top = wishTop(g, d, wishShape(g, d, item, openingNeed(s.fish)), item.sprite);
+    const top = wishTop(g, d, wishShape(g, d, item, openingNeed(s.fish)));
     tops.push((x) => outlineTopAt(top, x));
   }
   const floor = floorAt(g, layer) - 1;
@@ -146,7 +147,7 @@ const behindWish = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'
     const c = Math.floor((x - sh.x0) / sh.px);
     if (c < 0 || c >= sh.w) continue;
     let r = 0;
-    while (r < sh.h && item.sprite[r]?.[c] !== '#' && item.sprite[r]?.[c] !== 'o') r++;
+    while (r < sh.h && !solidCell(sh.rows[r]?.[c])) r++;
     if (r < sh.h && y > sh.y0 + r * sh.px) return true;
   }
   return false;
@@ -662,28 +663,23 @@ export class TankScene {
 
   private drawWishDecor(r: Raster, g: TankGeom, d: Decor, item: WishItem, s: WorldState): void {
     const shape = wishShape(g, d, item, openingNeed(s.fish));
-    const frame = item.frame2 && Math.floor(this.time * 1.5) % 2 ? item.frame2 : item.sprite;
+    // A thing drawn as rows with a second frame moves between them; one drawn in shapes stands as it is.
+    const frame = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : shape.rows;
     this.drawSprite(r, frame, shape.x0, shape.y0, shape.px, false);
   }
 
   /**
-   * Draws a sprite of '#' (ink), 'o' (a dark opening) and '.' (clear) with its
-   * top left at (x0, y0), each cell `px` pixels wide; when `centre` is set, x0
-   * and y0 give the sprite's middle instead.
+   * Draws a sprite in the sprite codes with its top left at (x0, y0), each
+   * cell `px` pixels wide: light cells ink, dark cells and a doorway paper, so
+   * the thing has a body, and the checker and dots counted from its corner;
+   * clear cells are left as they are. When `centre` is set, x0 and y0 give
+   * the sprite's middle instead. A thing at the back takes the layer's haze.
    */
   drawSprite(r: Raster, rows: string[], x0: number, y0: number, px: number, centre: boolean): void {
-    const h = rows.length;
-    const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
+    const { w, h } = rowsSize(rows);
     const ox = centre ? Math.round(x0 - (w * px) / 2) : Math.round(x0);
     const oy = centre ? Math.round(y0 - (h * px) / 2) : Math.round(y0);
-    const W = Math.ceil(w * px);
-    const Hh = Math.ceil(h * px);
-    for (let y = 0; y < Hh; y++)
-      for (let x = 0; x < W; x++) {
-        const c = rows[Math.floor(y / px)]?.[Math.floor(x / px)];
-        if (c === '#') r.seti(ox + x, oy + y, INK);
-        else if (c === 'o') r.seti(ox + x, oy + y, PAPER);
-      }
+    drawRows(r, rows, ox, oy, px);
   }
 
   drawPlant(r: Raster, g: TankGeom, p: Plant): void {

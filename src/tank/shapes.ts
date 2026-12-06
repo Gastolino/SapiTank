@@ -4,7 +4,10 @@
  */
 import { clamp, clamp01, hash2 } from '../util/math';
 import type { Pt } from '../render/raster';
-import type { Decor, FishState } from '../world/types';
+import type { Decor, FishState, WishKind } from '../world/types';
+import { ART_SIZE, OLD_SPRITE, drawingRows } from '../art/look';
+import type { Drawing } from '../art/shapes';
+import { rowsSize, solidCell } from '../render/sprite';
 import { lengthFor } from '../world/biology';
 import { maxHalfWidth } from '../creature/fishRender';
 import { floorAt, leftAt, rightAt, scaleAt, toXAt } from './geom';
@@ -97,6 +100,8 @@ export interface WishShape {
   h: number;
   /** The opening of a home, from its 'o' cells, in pixels. */
   hole: Hole | null;
+  /** The rows drawn there, `px` pixels a cell: the sprite, or the drawing at the size it stands at. */
+  rows: string[];
 }
 
 /**
@@ -110,6 +115,9 @@ export const openingNeed = (fish: Pick<FishState, 'growth' | 'stage' | 'form'> |
   const fins = 1 + 0.45 * (fish.form?.finScale ?? 1);
   return { ry: maxHalfWidth(L, fish.stage) * scaleAt(1) * fins + 1, rx: scaleAt(1) * 0.075 * L + 1 };
 };
+
+/** How many pixels a cell of a sprite drawn as rows takes: two at the old sizes, one for a finer sprite. */
+export const spritePx = (rows: string[]): number => (Math.max(rows.length, ...rows.map((r) => r.length)) > OLD_SPRITE ? 1 : 2);
 
 /** The block of 'o' cells in a home's sprite, in cells; null when it has none. */
 export const openingCells = (rows: string[]): { x0: number; y0: number; w: number; h: number } | null => {
@@ -134,20 +142,44 @@ export const openingCells = (rows: string[]): { x0: number; y0: number; w: numbe
  * both layers so its lines stay even; the raised floor and the haze show the
  * back. A home is drawn just big enough for the fish to go in, `need` being
  * the opening the fish needs now, so it grows with the fish within the room
- * the tank has.
+ * the tank has. A thing drawn in shapes is rasterised afresh at the size it
+ * stands at, one cell a pixel, so a home that grows stays crisp; a thing drawn
+ * as rows only takes two pixels a cell at the old sizes, and one when finer.
  */
-export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[] }, need: { rx: number; ry: number } | null = null): WishShape => {
+export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[]; drawing?: Drawing; kind?: WishKind }, need: { rx: number; ry: number } | null = null): WishShape => {
   const k = d.z > 0.5 ? 1 : 0;
-  const rows = item.sprite;
-  const h = rows.length;
-  const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
-  const open = openingCells(rows);
-  let px = 2;
-  if (open && need) {
-    const fit = Math.ceil(Math.max((2 * need.ry) / open.h, (2 * need.rx) / open.w));
-    const room = Math.floor(Math.min(((rightAt(g, k) - leftAt(g, k)) * 0.45) / w, ((floorAt(g, k) - g.surfaceY) * 0.6) / h));
-    px = clamp(fit, 2, Math.max(2, room));
+  // Room for a home: under half the layer's width, and under three fifths of the water's depth.
+  const room = (w: number, h: number) => Math.min(((rightAt(g, k) - leftAt(g, k)) * 0.45) / w, ((floorAt(g, k) - g.surfaceY) * 0.6) / h);
+  let rows = item.sprite;
+  let px = spritePx(rows);
+  if (item.drawing) {
+    const kind = item.kind ?? 'decor';
+    const doors = kind === 'decor';
+    const base = ART_SIZE[kind];
+    rows = drawingRows(item.drawing, base, doors);
+    px = 1;
+    const open = openingCells(rows);
+    if (open && need) {
+      const size0 = rowsSize(rows);
+      const most = Math.max(1, room(size0.w, size0.h));
+      const scale = clamp(Math.max((2 * need.ry) / open.h, (2 * need.rx) / open.w), 1, most);
+      // The doorway grows with the drawing, near enough: a pixel more at a time until the fish fits or the room runs out.
+      for (let size = Math.ceil(base * scale), i = 0; scale > 1 && i < 12; size++, i++) {
+        rows = drawingRows(item.drawing, size, doors);
+        const o = openingCells(rows);
+        if (!o || (o.h >= 2 * need.ry && o.w >= 2 * need.rx) || size + 1 > base * most) break;
+      }
+    }
+  } else {
+    const open = openingCells(rows);
+    if (open && need) {
+      const { w, h } = rowsSize(rows);
+      const fit = Math.ceil(Math.max((2 * need.ry) / open.h, (2 * need.rx) / open.w));
+      px = clamp(fit, px, Math.max(px, Math.floor(room(w, h))));
+    }
   }
+  const { w, h } = rowsSize(rows);
+  const open = openingCells(rows);
   const floor = floorAt(g, k) + 1;
   const lift = clamp01(d.lift ?? 0) * Math.max(0, floor - g.surfaceY - h * px - 2);
   // Within the walls of its layer, so a home placed near a side keeps its opening where the fish can reach it.
@@ -156,7 +188,7 @@ export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[] }, nee
   const hole: Hole | null = open
     ? { x: x0 + (open.x0 + open.w / 2) * px, y: y0 + (open.y0 + open.h / 2) * px, rx: Math.max(2, (open.w * px) / 2), ry: Math.max(2, (open.h * px) / 2) }
     : null;
-  return { x0, y0, px, w, h, hole };
+  return { x0, y0, px, w, h, hole, rows };
 };
 
 /**
@@ -180,7 +212,7 @@ export const SNAIL_ROOM = 6;
  * down between them, its top runs to the glass, so a snail coming down the
  * glass steps onto it rather than crawling down over its face.
  */
-export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[]): Pt[] => {
+export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[] = shape.rows): Pt[] => {
   const k = d.z > 0.5 ? 1 : 0;
   const ground = floorAt(g, k);
   const { x0, y0, px, w, h } = shape;
@@ -190,7 +222,7 @@ export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[])
   const hi = rightAt(g, k);
   const glassL = x0 - lo < SNAIL_ROOM;
   const glassR = hi - x1 < SNAIL_ROOM;
-  const ink = (c: number, r: number): boolean => r >= 0 && r < h && (rows[r][c] === '#' || rows[r][c] === 'o');
+  const ink = (c: number, r: number): boolean => r >= 0 && r < h && solidCell(rows[r][c]);
   // The row a snail stands on in each column: the top of its ink, or h for the floor.
   const level: number[] = [];
   for (let c = 0; c < w; c++) {

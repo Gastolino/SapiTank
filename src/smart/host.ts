@@ -47,7 +47,8 @@ export const screenRect = (g: TankGeom, s: WorldState, decorId: number): Rect | 
   const item = d && s.wishes.find((w) => w.id === d.wishId);
   if (!d || !item) return null;
   const sh = wishShape(g, d, item, openingNeed(s.fish));
-  const c = screenCells(item.sprite, item.frame2);
+  // The screen in the rows as they stand: a drawing's own clear screen at its size, or the sprite's.
+  const c = screenCells(sh.rows, item.drawing ? undefined : item.frame2);
   return c ? { x: sh.x0 + c.x * sh.px, y: sh.y0 + c.y * sh.px, w: c.w * sh.px, h: c.h * sh.px } : null;
 };
 

@@ -1,6 +1,7 @@
 import type { Raster } from '../render/raster';
 import type { TankGeom } from '../tank/geom';
 import type { ToyKind } from '../world/types';
+import type { Look } from '../art/look';
 
 /** A target in the tank that the fish may chase during a game. */
 export interface GameTarget {
@@ -110,5 +111,5 @@ export interface GameInfo {
   available: boolean;
   /** Opens a page instead of starting a game, as TEACH A GAME does. */
   page?: boolean;
-  create?: (g: TankGeom, playfulness: number, skin?: string[] | null) => MiniGame;
+  create?: (g: TankGeom, playfulness: number, skin?: Look | null) => MiniGame;
 }

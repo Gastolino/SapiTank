@@ -13,6 +13,8 @@ import { clamp, clamp01 } from '../util/math';
 import { INK, PAPER, dither } from '../render/raster';
 import type { Pixel, Raster } from '../render/raster';
 import type { TankGeom } from '../tank/geom';
+import { drawLook } from '../art/look';
+import type { Look } from '../art/look';
 import type { GameParts, TeachRole, ToyKind } from '../world/types';
 import type { TeachLevel } from '../world/teach';
 import { LESSON_SECONDS, endOf } from '../world/teach';
@@ -203,16 +205,8 @@ export const bellCued = (b: BellState, now: number): boolean => b.cueAt !== null
 
 // ------------------------------------------------------------ drawing
 
-/** A wished thing's drawing fitted to a square of `size` pixels round (cx, cy). */
-const drawFitted = (r: Raster, rows: string[], cx: number, cy: number, size: number): void => {
-  const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
-  const h = rows.length;
-  const px = Math.max(1, Math.round(size / Math.max(w, h)));
-  const ox = Math.round(cx - (w * px) / 2);
-  const oy = Math.round(cy - (h * px) / 2);
-  for (let j = 0; j < h * px; j++)
-    for (let i = 0; i < w * px; i++) if (rows[Math.floor(j / px)]?.[Math.floor(i / px)] === '#') r.seti(ox + i, oy + j, INK);
-};
+/** A wished thing fitted to a square of `size` pixels round (cx, cy): its drawing rasterised to fit, or its sprite. */
+const drawFitted = (r: Raster, look: Look, cx: number, cy: number, size: number): void => drawLook(r, look, cx, cy, size, { round: true });
 
 /** An ellipse's outline, or the half of it on one side (-1 left, 1 right, 0 all). */
 const ring = (r: Raster, cx: number, cy: number, rx: number, ry: number, half: -1 | 0 | 1, v: Pixel = INK): void => {
@@ -242,8 +236,8 @@ export interface ToyOptions {
   parts: GameParts;
   lesson: boolean;
   skill: number;
-  /** The drawing of a wished game thing the toy takes, or null for its own look. */
-  look: string[] | null;
+  /** The wished game thing whose look the toy takes, or null for its own look. */
+  look: Look | null;
   /** The fish's half-height with fins and where it is as the game starts. */
   fishHalf: number;
   fishX: number;
@@ -273,7 +267,7 @@ export class ToyPlay implements MiniGame {
   private stopped = false;
   private readonly seconds: number;
   private readonly points: number | null;
-  private readonly look: string[] | null;
+  private readonly look: Look | null;
   private readonly sr: number;
   private water: WaterBox | null = null;
   private readonly opts: ToyOptions;

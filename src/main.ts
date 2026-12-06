@@ -87,7 +87,7 @@ import {
   endLesson,
   forgetTaughtGame,
   lessonLines,
-  lookSprite,
+  lookThing,
   makeTaughtGame,
   noteLessonEvent,
   partsKey,
@@ -1021,7 +1021,7 @@ function handleCommand(c: HudCommand): void {
       if (!info?.available || !info.create || !world.fish?.alive) return;
       hud.clearModes();
       hud.panel = 'none';
-      const skin = c.skin !== undefined ? world.wishes.find((w) => w.id === c.skin)?.sprite ?? null : null;
+      const skin = c.skin !== undefined ? (world.wishes.find((w) => w.id === c.skin) ?? null) : null;
       game = info.create(geom, world.fish.traits.playfulness, skin);
       return;
     }
@@ -1107,7 +1107,7 @@ function startToy(id: number, asLesson: boolean): void {
     lesson = r.lesson;
     if (!lesson.fresh) hud.toast(`${fishCalled()} HAS HAD ITS LESSONS TODAY. THIS ONE WILL STRESS IT.`, 6);
   }
-  game = new ToyPlay({ gameId: id, title: tg.name, parts: tg.parts, lesson: asLesson, skill: tg.skill, look: lookSprite(world, tg.parts), fishHalf: sn.half, fishX: sn.x, fishY: sn.y });
+  game = new ToyPlay({ gameId: id, title: tg.name, parts: tg.parts, lesson: asLesson, skill: tg.skill, look: lookThing(world, tg.parts), fishHalf: sn.half, fishX: sn.x, fishY: sn.y });
   toyStartedAt = hudTime();
 }
 

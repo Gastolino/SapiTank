@@ -19,6 +19,9 @@ import type { FishBody } from '../creature/body';
 import { GAMES } from '../games/registry';
 import type { GameResult, MiniGame } from '../games/types';
 import { dither } from '../render/raster';
+import { drawRows, rowsSize } from '../render/sprite';
+import { fitLook } from '../art/look';
+import type { Look } from '../art/look';
 import type { DevReport, RChart, RLine, RSection } from '../dev/report';
 
 export type HudCommand =
@@ -103,8 +106,8 @@ interface Row {
 
 /** A cell of a "?" grid: a question mark until it holds a wished thing. */
 interface Cell {
-  sprite?: string[];
-  frame2?: string[];
+  /** A wished thing, drawn as its drawing or its sprite. */
+  look?: Look;
   /** Dotted, with a faint "?": the fish cannot wish yet. */
   locked: boolean;
   /** The mark of something the fish wants by itself. */
@@ -343,7 +346,7 @@ export class Hud {
     if (m.want === kind && m.canAsk && !m.pending && !m.full) cells.push({ mark: kind, locked: m.resting, onClick: ask, label: `want:${kind}` });
     if (m.pending && (m.pending.page ?? 'thing') === kind) cells.push({ thinking: true, locked: false });
     const items = c.world.wishes.filter((w) => w.kind === kind).sort((a, b) => (b.lastUsed ?? b.t) - (a.lastUsed ?? a.t));
-    for (const w of items) cells.push({ sprite: w.sprite, frame2: w.frame2, locked: false, onClick: () => this.useWish(w, c.world), label: `wish:${w.name}` });
+    for (const w of items) cells.push({ look: w, locked: false, onClick: () => this.useWish(w, c.world), label: `wish:${w.name}` });
     if (!m.live) return cells;
     const total = Math.max(5, cells.length + 2);
     const open = m.canAsk && !m.full;
@@ -591,9 +594,9 @@ export class Hud {
       .filter((w) => w.kind === 'food')
       .sort((a, b) => (b.lastUsed ?? b.t) - (a.lastUsed ?? a.t))
       .slice(0, 5);
-    const chips: { look: number | null; sprite?: string[]; label: string; page?: boolean; blank?: boolean }[] = [
+    const chips: { look: number | null; thing?: Look; label: string; page?: boolean; blank?: boolean }[] = [
       { look: null, label: 'chip:flakes' },
-      ...foods.map((w) => ({ look: w.id, sprite: w.sprite, label: `chip:${w.name}` })),
+      ...foods.map((w) => ({ look: w.id, thing: w, label: `chip:${w.name}` })),
     ];
     // The "?" chip opens the FEED "?" page, which shows where asking does or the fish has wished foods;
     // like the toolbar's "?", its place is kept once it has had one.
@@ -635,7 +638,7 @@ export class Hud {
         (bx, by, inv) => {
           const fg = inv ? PAPER : INK;
           if (chip.page) drawText(r, '?', bx + Math.floor((S - textWidth('?')) / 2), by + 4, fg);
-          else if (chip.sprite) this.drawMini(r, chip.sprite, bx, by, S, fg);
+          else if (chip.thing) this.drawMini(r, chip.thing, bx, by, S, fg, inv ? INK : PAPER);
           else
             for (const [dx, dy] of [
               [4, 4],
@@ -833,15 +836,15 @@ export class Hud {
     this.panel = this.panel === p ? 'none' : p;
   }
 
-  /** A small sprite centred in a square, at twice its size when it fits. */
-  private drawMini(r: Raster, rows: string[], x: number, y: number, size: number, fg: Pixel): void {
-    const w = rows.reduce((m, row) => Math.max(m, row.length), 0);
-    const h = rows.length;
-    const px = Math.max(1, Math.min(2, Math.floor((size - 3) / Math.max(w, h))));
-    const ox = x + Math.floor((size - w * px) / 2);
-    const oy = y + Math.floor((size - h * px) / 2);
-    for (let j = 0; j < h * px; j++)
-      for (let i = 0; i < w * px; i++) if (rows[Math.floor(j / px)]?.[Math.floor(i / px)] === '#') r.seti(ox + i, oy + j, fg);
+  /**
+   * A wished thing small, centred in a square: a drawing rasterised to fit, a
+   * sprite at twice its size when it fits, shrunk when it is too big. Its
+   * light shows in `fg` and its dark in `bg`, which swap on a pressed button.
+   */
+  private drawMini(r: Raster, look: Look, x: number, y: number, size: number, fg: Pixel, bg: Pixel, frame = 0): void {
+    const { rows, px } = fitLook(look, size - 3, 2, false, frame);
+    const { w, h } = rowsSize(rows);
+    drawRows(r, rows, x + Math.floor((size - w * px) / 2), y + Math.floor((size - h * px) / 2), px, fg, bg);
   }
 
   private drawBanner(r: Raster, c: HudContext): void {
@@ -955,7 +958,7 @@ export class Hud {
           rows.push({ text: 'TAP A THING TO FORGET IT. ONE IN THE TANK HAS TO COME OUT FIRST.', gap: true });
           rows.push({
             text: '',
-            grid: s.wishes.map((w) => ({ sprite: w.sprite, locked: false, cross: true, label: `forget:${w.name}`, onClick: () => this.onCommand({ kind: 'forget-wish', id: w.id }) })),
+            grid: s.wishes.map((w) => ({ look: w, locked: false, cross: true, label: `forget:${w.name}`, onClick: () => this.onCommand({ kind: 'forget-wish', id: w.id }) })),
           });
         }
         if (m.live) {
@@ -1270,8 +1273,7 @@ export class Hud {
         rows.push({
           text: '',
           grid: looks.map((w) => ({
-            sprite: w.sprite,
-            frame2: w.frame2,
+            look: w,
             locked: false,
             label: `look:${w.name}`,
             onClick: () => {
@@ -1575,8 +1577,8 @@ export class Hud {
         r.seti(x + size - 1, y + i, fg);
       }
     } else r.rect(x, y, size, size, fg);
-    if (cell.sprite) {
-      this.drawMini(r, cell.frame2 && Math.floor(this.time * 1.5) % 2 ? cell.frame2 : cell.sprite, x, y, size, fg);
+    if (cell.look) {
+      this.drawMini(r, cell.look, x, y, size, fg, bg, Math.floor(this.time * 1.5) % 2);
       if (cell.cross) {
         r.line(x + 2, y + 2, x + size - 3, y + size - 3, fg);
         r.line(x + size - 3, y + 2, x + 2, y + size - 3, fg);
