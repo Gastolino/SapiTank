@@ -26,6 +26,8 @@ export interface SnoutView {
   y: number;
   vx: number;
   vy: number;
+  /** Which way the snout points, in radians. */
+  heading: number;
   /** Depth: 0 the front layer, where the toys are. */
   z: number;
   length: number;

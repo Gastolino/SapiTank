@@ -48,14 +48,18 @@ export interface BallState {
   r: number;
 }
 
-/** Water slows the ball (per second), it sinks gently (pixels per second per second), and it never goes faster than BALL_MAX. */
+/**
+ * Water slows the ball (per second). The ball is as light as the water, so it drifts where it is
+ * pushed and comes to rest where it slows, in reach of the fish (BALL_SINK is 0: it does not sink).
+ * It never goes faster than BALL_MAX.
+ */
 export const BALL_DRAG = 1.1;
-export const BALL_SINK = 5;
+export const BALL_SINK = 0;
 export const BALL_MAX = 60;
 /** How much of its speed the ball keeps off the glass, the gravel and the surface. */
-export const BOUNCE = { glass: 0.6, floor: 0.45, surface: 0.4 };
+export const BOUNCE = { glass: 0.6, floor: 0.6, surface: 0.4 };
 
-/** Moves the ball for dt seconds: drag in water, a gentle sink, bounces off the glass, the gravel and the surface, and rolling on the gravel. */
+/** Moves the ball for dt seconds: drag in water, bounces off the glass, the gravel and the surface, and rolling on the gravel. */
 export const stepBall = (b: BallState, dt: number, w: WaterBox): void => {
   const drag = Math.exp(-BALL_DRAG * dt);
   b.vx *= drag;
@@ -80,7 +84,6 @@ export const stepBall = (b: BallState, dt: number, w: WaterBox): void => {
   } else if (b.y + b.r > w.floor) {
     b.y = w.floor - b.r;
     b.vy = -Math.abs(b.vy) * BOUNCE.floor;
-    if (Math.abs(b.vy) < 3) b.vy = 0;
     // Rolling on the gravel slows it more.
     b.vx *= Math.exp(-1.5 * dt);
   }
@@ -98,7 +101,7 @@ export interface GoalState {
   h: number;
 }
 
-export const goalFor = (r: number): { depth: number; h: number } => ({ depth: Math.round(3 * r + 4), h: Math.round(4 * r + 6) });
+export const goalFor = (r: number): { depth: number; h: number } => ({ depth: Math.round(3 * r + 4), h: Math.round(4 * r + 10) });
 
 /** A goal standing with its middle at x, its mouth facing the middle of the tank, its net inside the glass. */
 export const placeGoal = (x: number, r: number, w: WaterBox): GoalState => {
@@ -108,10 +111,10 @@ export const placeGoal = (x: number, r: number, w: WaterBox): GoalState => {
   return { x: Math.round(mid - (side * depth) / 2), side, depth, h };
 };
 
-/** The point inside the goal's mouth a ball should be pushed toward: low, as the ball rolls on the gravel. */
+/** The point inside the goal's mouth a ball should be pushed toward: halfway up the mouth, where a fish swims easily. */
 export const goalAim = (goal: GoalState, w: WaterBox, r: number): { x: number; y: number } => ({
   x: goal.x + goal.side * goal.depth * 0.35,
-  y: w.floor - Math.min(goal.h * 0.4, r + 3),
+  y: w.floor - Math.max(r + 2, goal.h * 0.5),
 });
 
 /** Whether the ball went in this frame: it crossed the mouth from the field into the net, under the crossbar. */
@@ -264,6 +267,8 @@ export class ToyPlay implements MiniGame {
   /** Whether the snout is near the toy, or touching it, already: each visit and each touch counts once. */
   private near = false;
   private touching = false;
+  /** The ball has been pushed toward the goal since the snout last met it. */
+  private pushedOn = false;
   private events: TeachLevel[] = [];
   private lastTreatAt = -1e9;
   private flash: { x: number; y: number; age: number }[] = [];
@@ -388,12 +393,12 @@ export class ToyPlay implements MiniGame {
     this.fishScore += 1;
     this.events.push(2);
     this.placeReady = true;
-    // The ball comes back from the surface, out in the field away from the goal.
+    // The ball comes back from the surface, out in the field away from the goal, and drifts down to mid-water.
     const mid = (w.left + w.right) / 2;
     b.x = clamp(mid - goal.side * 0.12 * (w.right - w.left), w.left + b.r, w.right - b.r);
     b.y = w.top + b.r + 2;
     b.vx = 0;
-    b.vy = 0;
+    b.vy = BALL_DRAG * Math.max(0, 0.45 * (w.floor - w.top) - b.r - 2);
   }
 
   /** Rings the bell, which the fish must touch within CUE_WINDOW_S. */
@@ -516,14 +521,18 @@ export class ToyPlay implements MiniGame {
       const b = this.ball;
       const pushed = pushBall(b, snout, this.sr);
       touch = pushed || d < b.r + this.sr + 1;
-      if (pushed) {
-        // A push that sends the ball toward the goal is the task.
+      if (pushed && !this.pushedOn) {
+        // A push that sends the ball toward the goal is the task, once for each time the snout meets the ball.
         const aim = goalAim(goal, this.water, b.r);
         const ax = aim.x - b.x;
         const ay = aim.y - b.y;
         const sp = Math.hypot(b.vx, b.vy);
         const al = Math.hypot(ax, ay) || 1;
-        if (!this.touching && sp > 5 && (b.vx * ax + b.vy * ay) / (sp * al) > 0.6) this.events.push(2);
+        const toward = (b.vx * ax + b.vy * ay) / al;
+        if (toward > 4 && toward > 0.5 * sp) {
+          this.pushedOn = true;
+          this.events.push(2);
+        }
       }
     } else if (this.hoop) {
       const h = this.hoop;
@@ -550,7 +559,10 @@ export class ToyPlay implements MiniGame {
     if (touch && !this.touching) this.events.push(1);
     // A touch ends once the snout is clear of the toy by a few pixels.
     if (touch) this.touching = true;
-    else if (d > c.r + this.sr + 4) this.touching = false;
+    else if (d > c.r + this.sr + 4) {
+      this.touching = false;
+      this.pushedOn = false;
+    }
   }
 
   task(): ToyTask | null {

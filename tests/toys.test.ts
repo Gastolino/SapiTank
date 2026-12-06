@@ -32,13 +32,13 @@ const seeded = (seed: number) => {
   };
 };
 
-const snout = (x: number, y: number, vx = 0, vy = 0, z = 0): SnoutView => ({ x, y, vx, vy, z, length: 60, half: 6 });
+const snout = (x: number, y: number, vx = 0, vy = 0, z = 0): SnoutView => ({ x, y, vx, vy, heading: Math.atan2(vy, vx || 1), z, length: 60, half: 6 });
 
 const play = (parts: GameParts, lesson = false, fishX = 40) =>
   new ToyPlay({ gameId: 1, title: 'TEST', parts, lesson, skill: 0.5, look: null, fishHalf: 6, fishX, fishY: 60 });
 
 describe('the ball', () => {
-  it('stays in the water whatever kicks it, slows in the water and comes to rest on the gravel', () => {
+  it('stays in the water whatever kicks it, and slows to rest where the water stops it', () => {
     const rnd = seeded(3);
     const b: BallState = { x: 100, y: 60, vx: 0, vy: 0, r: ballRadius(6) };
     for (let f = 0; f < 60 * 120; f++) {
@@ -53,10 +53,17 @@ describe('the ball', () => {
       expect(b.y + b.r).toBeLessThanOrEqual(w.floor + 1e-9);
       expect(Math.hypot(b.vx, b.vy)).toBeLessThanOrEqual(BALL_MAX + 1e-9);
     }
-    // Left alone it sinks to the gravel and stops.
+    // Left alone it drifts to a stop, as light as the water, and stays in the water.
     for (let f = 0; f < 60 * 30; f++) stepBall(b, 1 / 60, w);
-    expect(b.y + b.r).toBeCloseTo(w.floor, 3);
     expect(Math.hypot(b.vx, b.vy)).toBeLessThan(0.5);
+    const at = { x: b.x, y: b.y };
+    for (let f = 0; f < 60 * 10; f++) stepBall(b, 1 / 60, w);
+    expect(Math.hypot(b.x - at.x, b.y - at.y)).toBeLessThan(1);
+    // Off the gravel it bounces back up, with less speed than it came with.
+    const drop: BallState = { x: 100, y: w.floor - 10, vx: 0, vy: 30, r: 4 };
+    for (let f = 0; f < 30; f++) stepBall(drop, 1 / 60, w);
+    expect(drop.vy).toBeLessThan(0);
+    expect(Math.abs(drop.vy)).toBeLessThan(30 * 0.6);
   });
 
   it('bounces off the glass with less speed than it came with', () => {
@@ -114,8 +121,11 @@ describe('the ball', () => {
     expect(events).toContain(0);
     expect(events).toContain(1);
     expect(events.filter((e) => e === 2).length).toBeGreaterThanOrEqual(1);
-    // The ball comes back from the surface, out in the field.
+    // The ball comes back from the surface, out in the field, and drifts down to mid-water.
     expect(game.ball!.y).toBeLessThan(w.top + 20);
+    for (let f = 0; f < 60 * 6; f++) game.update(1 / 60, g);
+    expect(game.ball!.y).toBeGreaterThan(w.top + 0.3 * (w.floor - w.top));
+    expect(game.ball!.y).toBeLessThan(w.top + 0.6 * (w.floor - w.top));
   });
 
   it('takes the owner’s role: a pass goes to the fish, a kick in defence goes away from the goal and counts a save near it', () => {

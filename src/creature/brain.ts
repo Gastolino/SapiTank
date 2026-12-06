@@ -15,6 +15,7 @@ import { MID_PIVOT } from './body';
 import type { Bounds, FishBody, MoveCommand } from './body';
 import { maxHalfWidth } from './fishRender';
 import type { Hole } from '../tank/shapes';
+import type { ToyTask } from '../games/types';
 
 export type BehaviourId =
   | 'cruise'
@@ -39,6 +40,7 @@ export type BehaviourId =
   | 'ride'
   | 'carry'
   | 'leap'
+  | 'toy'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -62,6 +64,8 @@ const CHOOSABLE: BehaviourId[] = [
   'ride',
   'leap',
 ];
+/** In a lesson the toy is one more thing the fish may choose; outside one it is not weighed at all, so ordinary days run as they always have. */
+const IN_LESSON: BehaviourId[] = [...CHOOSABLE, 'toy'];
 
 export interface PelletView {
   id: number;
@@ -121,6 +125,8 @@ export interface Senses {
   feedX: number;
   canEat: boolean;
   game: { id: number; x: number; y: number; r: number }[] | null;
+  /** A toy of a game the owner teaches the fish, in a lesson or a game; null otherwise. */
+  toy: ToyTask | null;
   /** What the fish wants by itself now, once its mind has woken; null when nothing, or when the owner cannot be asked. */
   want: WishKind | null;
   /** Where the "?" button sits across the tank, where the fish comes to ask; null when unknown. */
@@ -163,6 +169,17 @@ export interface MindHints {
 }
 
 const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+
+/** A steer for a point, as each behaviour asks for one. */
+const cmd2 = (x: number, y: number, speed: number, arrive = 10, urgency = 0.1, steep = false, wander = 0.35): MoveCommand => ({
+  tx: x,
+  ty: y,
+  speed,
+  arrive,
+  urgency,
+  steep,
+  wander,
+});
 
 /** How far a leap carries across for each pixel it rises: under forty degrees from level. */
 const LEAP_SLANT = 1.25;
@@ -223,6 +240,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   ride: 'A PLAYFUL FISH NOW AND THEN LETS THE STREAM OF BUBBLES CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY.',
   carry: 'A CURIOUS OR GREEDY FISH FORAGING NOW AND THEN PICKS UP A SPECK OF GRAVEL AND CARRIES IT TO ITS FAVOURITE SPOT.',
   leap: 'RARELY, BY DAY, A BOLD, PLAYFUL FISH WHOSE SPEED AND AGILITY GAMES HAVE TRAINED HIGH. A FEW TIMES A DAY AT MOST.',
+  toy: 'PLAY > TEACH A GAME: IN A LESSON THE FISH COMES TO THE TOY AS IT LEARNS, AND IN A GAME IT PLAYS AS WELL AS IT KNOWS THE GAME.',
 };
 
 export class Brain {
@@ -327,6 +345,17 @@ export class Brain {
   private carryZ = 0;
   /** A leap: which way it goes, how high its snout rises above the surface and how long it is in the air, and when the run for it must be done. */
   private leapPlan = { dir: 1, height: 0, aloft: 0, runBy: 0 };
+  /**
+   * A toy of a taught game: what the fish means to do with it this time (only look at it, nose
+   * it, do the task, or, distracted, swim off for a moment), how far off its aim is this time
+   * (a fish that knows the game well aims true), and whether it has seen the bell ring.
+   */
+  toyPlan: 'look' | 'nose' | 'task' | 'away' = 'look';
+  /** Where the snout was when the fish last came out of a turn through the depth, and whether it is turning now. */
+  private flipEnd: Pt | null = null;
+  private wasFlipping = false;
+  private toyAim = 0;
+  private toyRang = false;
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
@@ -342,7 +371,7 @@ export class Brain {
 
   /** Reaction to a tap on the glass. */
   onTap(p: Pt, body: FishBody, s: Senses): 'startled' | 'curious' | 'ignored' {
-    if (this.current === 'dead' || this.current === 'play') return 'ignored';
+    if (this.current === 'dead' || this.current === 'play' || (this.current === 'toy' && s.toy && !s.toy.lesson)) return 'ignored';
     if (this.tucked) {
       // In its hole the fish feels the knock and stays put a little longer.
       this.fear = clamp01(this.fear + 0.15);
@@ -401,7 +430,7 @@ export class Brain {
       this.answer = null;
       return;
     }
-    const busy = this.current === 'startle' || this.current === 'play' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
+    const busy = this.current === 'startle' || this.current === 'play' || this.current === 'toy' || this.current === 'eat' || (this.current === 'rest' && s.night > 0.5);
     // Only on its way to its hole is a fish free to come and show a yes; once it turns in, it stays. One
     // going there to rest keeps going, and glints the yes from inside, so a tired fish still gets its rest.
     const inDen = !!this.den && !(a.kind === 'yes' && this.den.phase === 'approach' && this.current !== 'rest');
@@ -452,16 +481,21 @@ export class Brain {
     this.updateDrives(dt, body, s);
     this.gulp = Math.max(0, this.gulp - dt);
     if (this.lastZ < 0.5 !== body.z < 0.5) this.lastCrossAt = now;
+    if (this.wasFlipping && !body.flipping) this.flipEnd = { x: body.x, y: body.y };
+    this.wasFlipping = body.flipping;
     this.lastZ = body.z;
 
     if (s.game && this.current !== 'play' && this.current !== 'dead') this.force('play', 'game', body, s);
     if (!s.game && this.current === 'play') this.until = 0;
+    // A taught game holds the fish's attention as Bubble Tap does; in a lesson the toy is one thing among others it may do.
+    if (s.toy && !s.toy.lesson && this.current !== 'toy' && this.current !== 'dead') this.force('toy', 'game', body, s);
+    if (!s.toy && this.current === 'toy') this.until = 0;
     if (s.pointer?.down && s.pointer.dragging && this.current !== 'follow' && this.current !== 'startle') {
       if (this.score('follow', body, s) > 0.45) this.force('follow', 'drag', body, s);
     }
 
     if (now >= this.until) this.decide(body, s);
-    else if (now - this.lastCheck > 1.5 && this.current !== 'startle' && this.current !== 'play') {
+    else if (now - this.lastCheck > 1.5 && this.current !== 'startle' && this.current !== 'play' && !(this.current === 'toy' && s.toy && !s.toy.lesson)) {
       this.lastCheck = now;
       const scores = this.scoreAll(body, s);
       this.currentScore = scores.find((x) => x.id === this.current)?.score ?? this.currentScore;
@@ -475,11 +509,11 @@ export class Brain {
     if (this.answer) this.showAnswer(body, s);
     let command = this.den ? this.denTick(body, s) ?? this.tick(dt, body, s, out) : this.tick(dt, body, s, out);
     // Puzzled by an offer, it holds still for a moment and looks at you sideways.
-    if (!this.den && now < this.puzzleUntil && this.current !== 'startle' && this.current !== 'play')
+    if (!this.den && now < this.puzzleUntil && this.current !== 'startle' && this.current !== 'play' && this.current !== 'toy')
       command = { tx: body.x, ty: body.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, face: 0.62, near: 4 + body.length * 0.1 };
     if (command.depth === undefined) command.depth = this.depthGoal;
     // A frightened fish keeps to the back until its fear fades; food, play and your finger bring it forward.
-    if (this.fear > 0.2 && !this.den && this.current !== 'eat' && this.current !== 'play' && this.current !== 'follow')
+    if (this.fear > 0.2 && !this.den && this.current !== 'eat' && this.current !== 'play' && this.current !== 'toy' && this.current !== 'follow')
       command.depth = Math.max(command.depth, 0.55 + 0.45 * this.fear);
     return command;
   }
@@ -532,7 +566,20 @@ export class Brain {
         return (0.06 + 0.45 * s.hunger) * (0.5 + t.greed) * (1 - 0.5 * night);
       case 'eat': {
         const sated = s.time < this.fullUntil && s.hunger < 0.5;
-        return s.pellets.length && s.canEat && !sated ? 1.3 * (0.25 + s.hunger) * (0.6 + t.greed) : 0;
+        if (!s.pellets.length || !s.canEat || sated) return 0;
+        const appetite = 1.3 * (0.25 + s.hunger) * (0.6 + t.greed);
+        // In a lesson the fish knows a treat when one falls beside it.
+        return s.toy?.lesson ? Math.max(appetite, 0.9 + 0.5 * s.hunger) : appetite;
+      }
+      case 'toy': {
+        // In a lesson the toy draws a fish more the better it knows the game, a curious fish to a new
+        // toy, and most of all a fish that has just had a treat there. New to it, the fish mostly
+        // ignores it. In a game the toy holds its attention without a score (see think).
+        const k = s.toy;
+        if (!k?.lesson) return 0;
+        const novelty = this.novelty.toy ?? 1;
+        const draw = 0.1 + 0.3 * t.curiosity * novelty + 0.8 * k.skill + 0.9 * k.pull;
+        return draw * (0.8 + 0.4 * s.bond) * (1 - 0.6 * night) * ill * (1 - this.fear);
       }
       case 'beg':
         return s.pellets.length ? 0 : s.anticipation * (0.35 + s.hunger) * 1.3;
@@ -587,7 +634,7 @@ export class Brain {
   }
 
   private scoreAll(body: FishBody, s: Senses): { id: BehaviourId; score: number }[] {
-    const list = CHOOSABLE.map((id) => {
+    const list = (s.toy?.lesson ? IN_LESSON : CHOOSABLE).map((id) => {
       const h = this.habituation[id] ?? 0;
       return { id, score: this.score(id, body, s) * (1 - 0.75 * h) * rnd(0.85, 1.15) };
     }).filter((x) => x.score > 0.005);
@@ -990,6 +1037,12 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'toy':
+        // The toys stand in the front layer. A lesson's bout lasts a while; a game holds it throughout.
+        this.until = s.toy?.lesson ? now + rnd(10, 20) : now + 1e6;
+        this.depthGoal = 0;
+        this.planToy(body, s, true);
+        break;
       case 'leap': {
         // The arc: as high as the air above the water allows, long enough in the air to read (longer
         // for a higher leap), and launched at under forty degrees, so that a long body, which follows
@@ -1154,6 +1207,51 @@ export class Brain {
       }
     }
     return best;
+  }
+
+  /**
+   * What the fish means to do with the toy next, from how well it knows the game. In a lesson a fish
+   * new to it only comes to look (a curious one may nose a new toy), one curious about it noses it,
+   * and from GETTING IT it tries the task, more often the better it knows it. In a game it tries the
+   * task, and while it is still getting the game it is now and then distracted and swims off a moment.
+   * A fish that knows the game well aims true; one still learning it is off by up to its skill's lack.
+   */
+  private planToy(body: FishBody, s: Senses, first = false): void {
+    const k = s.toy;
+    if (!k) return;
+    const t = s.traits;
+    const now = s.time;
+    const smooth = (a: number, b: number, x: number) => {
+      const u = clamp01((x - a) / (b - a));
+      return u * u * (3 - 2 * u);
+    };
+    let task: number;
+    let nose: number;
+    let away = 0;
+    if (k.lesson) {
+      task = smooth(0.3, 0.65, k.skill);
+      nose = (1 - task) * Math.max(smooth(0.02, 0.22, k.skill), 0.25 * t.curiosity);
+    } else {
+      away = first ? 0 : 0.3 * (1 - smooth(0.4, 0.85, k.skill));
+      task = (1 - away) * (0.6 + 0.4 * smooth(0.35, 0.75, k.skill));
+      nose = 1 - away - task;
+    }
+    const roll = Math.random();
+    this.toyPlan = roll < away ? 'away' : roll < away + task ? 'task' : roll < away + task + nose ? 'nose' : 'look';
+    this.toyAim = (1 - clamp01(k.skill)) * rnd(-1, 1);
+    this.toyRang = !!k.cued;
+    this.sub = 0;
+    // It works from the side it comes from: the near side of a toy ahead of it, its own side of one behind it.
+    const ahead = (k.x - body.x) * body.facing > 0;
+    this.wall = ahead ? -body.facing : body.facing;
+    this.subUntil = now + (this.toyPlan === 'look' ? 12 : this.toyPlan === 'away' ? rnd(3, 5) : 14);
+    if (this.toyPlan === 'away') {
+      const b = s.bounds;
+      const span = b.right - b.left;
+      // Off to somewhere else in the front of the tank, well away from the toy, for a moment.
+      const dir = k.x < (b.left + b.right) / 2 ? 1 : -1;
+      this.target = { x: clamp(k.x + dir * rnd(0.35, 0.6) * span, b.left + 8, b.right - 8), y: rnd(b.top + 8, Math.max(b.top + 9, s.gravelY - 14)) };
+    }
   }
 
   /** A burst of energy is over: the fish is a little tired and needs a while before the next, more if it has little stamina. */
@@ -1763,10 +1861,266 @@ export class Brain {
         this.lookAt = null;
         return { ...cmd(this.target.x, this.target.y, top, 6, 0.55 + 0.35 * ab.agility, true, 0), free: true, accel: ab.accel, turn: 1 + 0.6 * ab.agility };
       }
+      case 'toy':
+        return this.swing(body, s, this.toyTick(body, s, cruise, W));
       case 'dead':
       default:
         return cmd(body.x, body.y, 0, 1, 0, true, 0);
     }
+  }
+
+  /**
+   * A fish that has only just turned round does not turn round again on the spot: asked for a point
+   * behind it before it has gone most of a body length, it swims on a little first and comes round
+   * after, unless the glass ahead stops it. Toys move and the owner moves them, so this keeps a game
+   * from turning the fish back and forth where it is.
+   */
+  private swing(body: FishBody, s: Senses, c: MoveCommand): MoveCommand {
+    if (body.flipping || c.back || c.hold || c.pin || c.speed <= 0.4) return c;
+    const behind = (body.x - c.tx) * body.facing;
+    if (behind <= Math.max(3, 0.12 * body.length) || behind <= 0.5 * Math.abs(c.ty - body.y)) return c;
+    const moved = this.flipEnd ? dist(body.x, body.y, this.flipEnd.x, this.flipEnd.y) : Infinity;
+    const b = s.bounds;
+    const room = body.facing > 0 ? b.right - body.x : body.x - b.left;
+    if (moved >= 0.7 * body.length || room < 0.35 * body.length) return c;
+    const x = clamp(body.x + body.facing * 0.8 * body.length, b.left + 4, b.right - 4);
+    return { ...c, tx: x, ty: clamp(c.ty, b.top + 2, b.bottom - 1), speed: Math.max(c.speed, body.cruise * 0.5), arrive: 10, stop: false, free: true, near: undefined };
+  }
+
+  /**
+   * Comes to a spot `gap` short of a point on a toy, facing it; null once it is there (or nearer).
+   * A toy behind the fish is reached the way a fish would: on a little past it, then round toward
+   * it through the depth, so it arrives facing it and never turns about at the toy itself.
+   */
+  private approachToy(body: FishBody, s: Senses, aim: Pt, gap: number, speed: number, inWater: (x: number, y: number) => Pt): MoveCommand | null {
+    const W = maxHalfWidth(body.length, s.stage);
+    const ahead = (aim.x - body.x) * body.facing;
+    if (ahead > 0) {
+      if (ahead <= gap + 4 + 0.5 * W && Math.abs(aim.y - body.y) < gap + W) return null;
+      const spot = inWater(aim.x - body.facing * gap, aim.y);
+      return { ...cmd2(spot.x, spot.y, speed, 14 + W, 0.05, true, 0.1), stop: true, near: 3 + 0.3 * W };
+    }
+    // Behind it: on a little, then round toward it.
+    const turn = inWater(aim.x + body.facing * (gap + 0.6 * body.length), aim.y);
+    if ((turn.x - body.x) * body.facing > 4 + W) return { ...cmd2(turn.x, turn.y, speed, 10, 0.05, true, 0.1), free: true };
+    return { ...cmd2(aim.x, aim.y, speed * 0.7, 8, 0.05, true, 0), free: true };
+  }
+
+  /**
+   * Playing with a toy of a taught game. Every move is an ordinary steer for a point, with the
+   * turning rules every behaviour has: the fish comes round to the side of the toy it must work
+   * from by swimming past it and turning through the depth, never by curling on the spot, and it
+   * lines up from far enough back that it reaches the toy already facing the right way.
+   */
+  private toyTick(body: FishBody, s: Senses, cruise: number, W: number): MoveCommand {
+    const k = s.toy;
+    const now = s.time;
+    const b = s.bounds;
+    if (!k) {
+      this.until = 0;
+      return cmd2(body.x, body.y, 0);
+    }
+    const here = (p: Pt, r: number) => dist(body.x, body.y, p.x, p.y) < r;
+    const hold = 4 + W;
+    const floor = b.bottom - 1;
+    const inWater = (x: number, y: number): Pt => ({ x: clamp(x, b.left + 4, b.right - 4), y: clamp(y, b.top + 2, Math.max(b.top + 2, floor)) });
+    const sr = 1 + 0.4 * W;
+    const d = dist(body.x, body.y, k.x, k.y);
+    const done = () => {
+      if (k.lesson) this.novelty.toy = (this.novelty.toy ?? 1) * 0.8;
+      this.planToy(body, s);
+    };
+    // In a lesson, a treat that falls beside the fish comes first.
+    if (k.lesson && s.canEat && s.time >= this.fullUntil && s.pellets.some((p) => dist(p.x, p.y, body.x, body.y) < 26 + 2 * W)) {
+      this.force('eat', 'food-found', body, s);
+      return cmd2(body.x, body.y, 0);
+    }
+    if (this.toyPlan !== 'away') this.lookAt = { x: k.x, y: k.y };
+    if (now > this.subUntil && !(k.kind === 'bell' && this.toyPlan === 'task')) {
+      done();
+      return cmd2(body.x, body.y, 0, 6, 0, true, 0.05);
+    }
+    switch (this.toyPlan) {
+      case 'away': {
+        if (here(this.target, 8 + W)) done();
+        return { ...cmd2(this.target.x, this.target.y, cruise * 0.8, 12, 0.1, false, 0.4), free: true };
+      }
+      case 'look': {
+        // It comes to a spot short of the toy, facing it, and looks at it for a moment.
+        if (this.sub === 0) {
+          const go = this.approachToy(body, s, { x: k.x, y: k.y }, k.r + 6 + W + 0.15 * body.length, cruise * 0.8, inWater);
+          if (go) return go;
+          this.sub = 1;
+          this.subUntil = now + rnd(1.5, 3.5);
+        }
+        return { ...cmd2(k.x, k.y, cruise * 0.15, 30, 0, true, 0.05), stop: true, near: hold + 2 };
+      }
+      case 'nose': {
+        // Up to it as to a snail, slowing well before, facing it; then a touch of the snout, and a moment still.
+        // A hoop is nosed at its rim, never through it.
+        const aim = k.kind === 'hoop' ? { x: k.x - body.facing, y: k.y - k.r - 1 } : { x: k.x, y: k.y };
+        const reach = k.kind === 'hoop' ? 1.5 : k.r + sr + 1;
+        if (this.sub === 0) {
+          const go = this.approachToy(body, s, aim, (k.kind === 'hoop' ? 0.35 * k.r : k.r) + 4 + 0.6 * W, cruise * 0.6, inWater);
+          if (go) return go;
+          this.sub = 1;
+          this.subUntil = now + 4;
+        }
+        if (this.sub === 1) {
+          if (dist(body.x, body.y, aim.x, aim.y) < reach || (aim.x - body.x) * body.facing < 0) {
+            this.sub = 2;
+            this.subUntil = now + rnd(0.8, 1.6);
+          }
+          return { ...cmd2(aim.x, aim.y, cruise * 0.5, 8, 0.1, true, 0), stop: true, near: 1 };
+        }
+        return { ...cmd2(body.x, body.y, 0, 6, 0, true, 0), hold: true };
+      }
+      case 'task':
+        if (k.kind === 'ball') return this.ballTask(body, s, k, cruise, W, sr, inWater, done);
+        if (k.kind === 'hoop') return this.hoopTask(body, s, k, cruise, W, inWater, done);
+        return this.bellTask(body, s, k, cruise, W, sr, d, inWater, done);
+    }
+    return cmd2(body.x, body.y, 0);
+  }
+
+  /**
+   * The ball into the goal: come at the ball from the side away from the goal, along the line from the
+   * ball to the goal, facing the goal, and nose it on toward the goal, following it up nudge after
+   * nudge: the fish steers for the back of the ball, so it pushes it and does not overtake it. A fish
+   * on the goal side goes round above the ball (below it, near the surface); one behind the ball but
+   * facing away swims on to a point far enough back that, turned there through the depth, it comes
+   * round behind the ball and level with the line to the goal. A fish behind it but well off that line
+   * swims onto the line first, or, too close for that, on over the ball and round again.
+   */
+  private ballTask(body: FishBody, s: Senses, k: ToyTask, cruise: number, W: number, sr: number, inWater: (x: number, y: number) => Pt, done: () => void): MoveCommand {
+    const now = s.time;
+    const b = s.bounds;
+    const goal = k.goal ?? { x: s.width / 2, y: k.y };
+    const gl = dist(goal.x, goal.y, k.x, k.y) || 1;
+    const ux = (goal.x - k.x) / gl;
+    const uy = (goal.y - k.y) / gl;
+    const ahead = (body.x - k.x) * ux + (body.y - k.y) * uy;
+    const across = Math.abs(-(body.x - k.x) * uy + (body.y - k.y) * ux);
+    const faces = Math.abs(ux) < 0.3 || Math.sign(ux) === body.facing;
+    const behind = ahead < -(k.r + sr);
+    const near = k.r + sr + 8;
+    // A turn carries the snout most of a body length on, so the fish turns far back, at the height of the line near the ball.
+    const back = near + 0.8 * body.length;
+    const lineUp = inWater(k.x - Math.sign(ux || 1) * back, k.y - uy * near);
+    const clear = k.r + W + 8;
+    const roundY = k.y - clear > b.top + 4 ? Math.min(lineUp.y, k.y - clear) : Math.max(lineUp.y, k.y + clear);
+    const ab = s.abilities;
+    const steer = (p: Pt, speed: number) => ({ ...cmd2(p.x, p.y, speed, 12, 0.15, true, 0.05), free: true });
+    if (this.sub === 0) {
+      if (behind && faces) {
+        const slack = Math.max(k.r + sr + 2, 0.6 * (-ahead - k.r - sr));
+        if (across < slack) {
+          this.sub = 1;
+          this.subUntil = now + 3 + dist(body.x, body.y, k.x, k.y) / Math.max(4, cruise);
+        } else if (-ahead > near + 0.4 * body.length) {
+          // Off the line, with room: onto it on the way to the ball.
+          return steer(inWater(k.x - ux * 0.6 * -ahead, k.y - uy * 0.6 * -ahead), cruise * 0.8);
+        } else return steer(inWater(k.x + ux * (k.r + 0.5 * body.length), roundY), cruise * 0.8);
+      } else if (behind) {
+        // Facing away from the goal: on to the line-up point, then round toward the ball.
+        if (dist(body.x, body.y, lineUp.x, lineUp.y) < 8 + W) return { ...cmd2(k.x, k.y, cruise * 0.6, 8, 0.1, true, 0), free: true };
+        return steer(lineUp, cruise * 0.9);
+      } else return steer(inWater(lineUp.x, roundY), cruise * 0.9);
+    }
+    // The push: for the back of the ball, aimed as truly as the fish knows how, so each touch sends it on.
+    if (ahead > k.r + sr + 4 || now > this.subUntil || !faces) {
+      done();
+      return cmd2(body.x, body.y, cruise * 0.5, 10, 0.1, true, 0.05);
+    }
+    const e = this.toyAim * 0.6;
+    const px = ux * Math.cos(e) - uy * Math.sin(e);
+    const py = ux * Math.sin(e) + uy * Math.cos(e);
+    const to = inWater(k.x - px * (k.r + sr - 2), k.y - py * (k.r + sr - 2));
+    return { ...cmd2(to.x, to.y, cruise * (0.8 + 0.4 * clamp01(k.skill) + 0.3 * ab.speed), 4, 0.3, true, 0), free: true };
+  }
+
+  /**
+   * Through the hoop the way its pennant points: from a point well before it, level with the middle
+   * of the ring (a fish still learning aims off and sometimes misses), swim through and on; then back
+   * round over the ring (under it where there is no room above) to the point before it, turn there
+   * through the depth, and through again. The point before the hoop is far enough back that the fish
+   * meets the ring on a gentle slant, never climbing or diving at it.
+   */
+  private hoopTask(body: FishBody, s: Senses, k: ToyTask, cruise: number, W: number, inWater: (x: number, y: number) => Pt, done: () => void): MoveCommand {
+    const now = s.time;
+    const b = s.bounds;
+    const dir = k.through ?? 1;
+    const ab = s.abilities;
+    const half = k.r * 0.35;
+    const reach = half + Math.max(18, 0.5 * body.length);
+    const passY = clamp(k.y + this.toyAim * k.r * 1.3, b.top + 2, b.bottom - 1);
+    const dy = Math.abs(body.y - passY);
+    const side = (body.x - k.x) * dir;
+    const steer = (p: Pt, speed: number) => ({ ...cmd2(p.x, p.y, speed, 12, 0.15, true, 0.05), free: true });
+    const end = inWater(k.x + dir * Math.max(24, 0.6 * body.length), passY);
+    if (this.sub === 0) {
+      if (side > -(half + 4)) {
+        // Past it, or in its plane: back round over the ring, or under it where there is no room above.
+        const above = k.y - k.r - W - 6 > b.top + 4;
+        return steer(inWater(k.x - dir * (reach + 8), above ? k.y - k.r - W - 6 : k.y + k.r + W + 6), cruise * 0.85);
+      }
+      if (body.facing === dir && -side > reach * 0.8 && dy < Math.max(3, 0.5 * (-side - half))) {
+        this.sub = 1;
+        this.subUntil = now + 6;
+      } else {
+        const before = inWater(k.x - dir * (reach + Math.max(0.8 * body.length, 1.4 * dy)), passY);
+        // At the point before the hoop, it turns to face the hoop; on its way there it swims level with the ring.
+        if (dist(body.x, body.y, before.x, before.y) < 8 + W || (body.facing !== dir && (k.x - dir * reach - body.x) * dir > 0.8 * body.length + 1.4 * dy)) return steer(end, cruise * 0.6);
+        return steer(before, cruise * 0.85);
+      }
+    }
+    if (side > 6 + 0.25 * body.length || now > this.subUntil) done();
+    return { ...cmd2(end.x, end.y, cruise * (0.9 + 0.4 * clamp01(k.skill) + 0.3 * ab.speed), 6, 0.25, false, 0), free: true };
+  }
+
+  /**
+   * The bell: wait near it, watching it, and when it rings go and touch it with the snout, quicker
+   * the better the fish knows the game; then back off a little and wait for the next ring. A fish
+   * still learning it now and then noses it before it rings.
+   */
+  private bellTask(body: FishBody, s: Senses, k: ToyTask, cruise: number, W: number, sr: number, d: number, inWater: (x: number, y: number) => Pt, done: () => void): MoveCommand {
+    const now = s.time;
+    const ab = s.abilities;
+    const gap = k.r + 10 + W + 0.2 * body.length;
+    const hold = 4 + W;
+    if (k.cued && !this.toyRang) {
+      this.toyRang = true;
+      this.sub = 1;
+      // How long it takes to answer: quick when it knows the game, slower while it is still getting it.
+      this.subUntil = now + 0.25 + (1 - clamp01(k.skill)) * 1.4 + rnd(0, 0.4);
+    } else if (!k.cued) this.toyRang = false;
+    if (this.sub === 1 && now >= this.subUntil) this.sub = 2;
+    if (this.sub === 2) {
+      if (!k.cued || d < k.r + sr + 1) {
+        this.sub = 3;
+        this.subUntil = now + rnd(0.6, 1.1);
+      }
+      return { ...cmd2(k.x, k.y, cruise * (1.1 + 0.6 * clamp01(k.skill) + 0.4 * ab.speed), 6, 0.4, true, 0), stop: true, near: 1 };
+    }
+    if (this.sub === 3) {
+      if (now >= this.subUntil) {
+        if (k.lesson) done();
+        else this.sub = 0;
+      }
+      // It backs off by finning backwards, still facing the bell.
+      return { ...cmd2(k.x, k.y, cruise * 0.2, 30, 0, true, 0.05), back: true };
+    }
+    // Waiting for the ring; a fish still learning noses it now and then before it rings.
+    if (this.sub === 0 && Math.random() < 0.004 * (1 - clamp01(k.skill))) {
+      this.toyPlan = 'nose';
+      this.subUntil = now + 10;
+      return cmd2(body.x, body.y, 0, 6, 0, true, 0.05);
+    }
+    if (k.lesson && now > this.subUntil) done();
+    // Waiting a little way off, facing it; there it holds where it is.
+    const go = this.approachToy(body, s, { x: k.x, y: k.y + 2 }, gap, cruise * 0.6, inWater);
+    if (go) return go;
+    return { ...cmd2(body.x, body.y, 0, 6, 0, true, 0.05), near: hold + 4 };
   }
 
   die(body: FishBody, s: Senses): void {
