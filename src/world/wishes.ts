@@ -12,6 +12,11 @@ import { keywordSound, validSound } from '../audio/presets';
 import type { WishSound } from '../audio/presets';
 import { keywordSmart, validSmart } from '../smart/ids';
 import type { SmartId, SmartState } from '../smart/ids';
+import { ART_BY_ID } from '../art/library';
+import { ART_SIZE, OLD_SPRITE } from '../art/look';
+import { artId, carveDoor, carveScreen, fallbackArt, withoutDoors } from '../art/choose';
+import { hasDoor, rasterise, validDrawing } from '../art/shapes';
+import type { Drawing } from '../art/shapes';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
 import { decorLimit, effectiveStress, emit, logCare, meetNew, newId, settleWant, wishesOpen } from './world';
@@ -24,13 +29,19 @@ export const WISH_LIMIT = 24;
 const LOG_LIMIT = 60;
 const DAY_MS = 86_400_000;
 
-/** The largest sprite for each kind of wish, in cells. */
+/**
+ * The largest sprite a mind may draw as rows for each kind of wish, in cells,
+ * where it draws no shapes. Things saved before held at most 5, 7, 14 and 14
+ * by 12, and keep their size.
+ */
 export const SPRITE_MAX: Record<WishKind, { w: number; h: number }> = {
-  food: { w: 5, h: 5 },
-  game: { w: 7, h: 7 },
-  decor: { w: 14, h: 14 },
-  thing: { w: 14, h: 12 },
+  food: { w: 12, h: 12 },
+  game: { w: 12, h: 12 },
+  decor: { w: 24, h: 24 },
+  thing: { w: 24, h: 20 },
 };
+
+export { OLD_SPRITE } from '../art/look';
 
 /** Where each kind of wish appears: on the "?" page of FEED, SHOP or PLAY, or in the "?" tab. */
 export const WISH_PAGE: Record<WishKind, string> = { food: 'FEED', decor: 'SHOP', game: 'PLAY', thing: '?' };
@@ -61,6 +72,10 @@ export interface Judgement {
   based?: boolean;
   sprite: string[];
   frame2?: string[];
+  /** The thing in shapes, from the library or drawn by the mind; its sprite is this at the kind's size. */
+  drawing?: Drawing;
+  /** The library entry the drawing came from. */
+  art?: string;
   /** How it sounds, where the mind chose a preset from the list; otherwise code picks one from its name. */
   sound?: WishSound;
   /** The smart kind the mind chose from the registry, or null for none; otherwise code picks one from its name. */
@@ -76,13 +91,17 @@ export interface WishResult {
 
 // ------------------------------------------------------------ sprites
 
-/** Raw rows as '#', '.' and, for a decoration, 'o'; null when they are not rows at all. */
+/**
+ * Raw rows in the sprite codes: '#' light, '-' dark, ':' a checker, '+' dots,
+ * '.' clear and, for a decoration, 'o' a doorway (elsewhere an 'o' is light).
+ * Any other character is clear. Null when they are not rows at all.
+ */
 const readRows = (raw: unknown, kind: WishKind): string[] | null => {
   if (!Array.isArray(raw) || !raw.length || raw.length > 64) return null;
   const rows: string[] = [];
   for (const r of raw) {
     if (typeof r !== 'string' || r.length > 64) return null;
-    rows.push(r.replace(/[^#Oo0]/g, '.').replace(/[Oo0]/g, kind === 'decor' ? 'o' : '#'));
+    rows.push(r.replace(/[^#Oo0:+-]/g, '.').replace(/[Oo0]/g, kind === 'decor' ? 'o' : '#'));
   }
   return rows;
 };
@@ -93,7 +112,7 @@ const trimRows = (rows: string[], also: string[] | null = null): { a: string[]; 
   const pad = (rs: string[]) => rs.map((r) => r.padEnd(width, '.'));
   let a = pad(rows);
   let b = also ? pad(also) : null;
-  const full = (y: number) => /[#o]/.test(a[y] ?? '') || (!!b && /[#o]/.test(b[y] ?? ''));
+  const full = (y: number) => /[^.]/.test(a[y] ?? '') || (!!b && /[^.]/.test(b[y] ?? ''));
   let top = 0;
   let bottom = Math.max(a.length, b?.length ?? 0);
   while (top < bottom && !full(top)) top++;
@@ -111,14 +130,19 @@ const trimRows = (rows: string[], also: string[] | null = null): { a: string[]; 
   return { a, b };
 };
 
-/** Halves a drawing that came out too big, a 2 by 2 block to a cell: ink wins, then an opening. */
+/**
+ * Halves a drawing that came out too big, a 2 by 2 block to a cell: light
+ * wins, then an opening, then whichever shade covers most of the block, and
+ * the block is clear only where it is mostly clear.
+ */
 const halve = (rows: string[]): string[] => {
   const out: string[] = [];
   for (let y = 0; y < rows.length; y += 2) {
     let line = '';
     for (let x = 0; x < rows[0].length; x += 2) {
-      const block = [rows[y][x], rows[y][x + 1], rows[y + 1]?.[x], rows[y + 1]?.[x + 1]];
-      line += block.includes('#') ? '#' : block.includes('o') ? 'o' : '.';
+      const block = [rows[y][x], rows[y][x + 1], rows[y + 1]?.[x], rows[y + 1]?.[x + 1]].map((c) => c ?? '.');
+      const shade = ['-', ':', '+'].reduce((best, c) => (block.filter((b) => b === c).length > block.filter((b) => b === best).length ? c : best), '-');
+      line += block.includes('#') ? '#' : block.includes('o') ? 'o' : block.filter((c) => c === '.').length > 2 || !block.includes(shade) ? '.' : shade;
     }
     out.push(line);
   }
@@ -155,11 +179,12 @@ export const validOpening = (rows: string[]): boolean => {
   return true;
 };
 
-/** Enough ink to see, and not a solid block: a home's opening is drawing too, but not ink. */
+/** Enough light to see, and not a solid block of it: dark, shaded and doorway cells are drawing too, but not light. */
 const inkOk = (rows: string[]): boolean => {
-  const cells = rows.length * rows[0].length;
-  const ink = rows.join('').split('#').length - 1;
-  const filled = ink + rows.join('').split('o').length - 1;
+  const all = rows.join('');
+  const cells = all.length;
+  const ink = all.split('#').length - 1;
+  const filled = all.replace(/\./g, '').length;
   return ink >= 6 && filled / cells >= 0.12 && ink / cells <= 0.9;
 };
 
@@ -183,7 +208,7 @@ const fitFrames = (a: string[], b: string[] | null, kind: WishKind): { a: string
   return inkOk(t.a) ? t : null;
 };
 
-/** A sprite cleaned for its kind: rows of '#', '.' and, for a home, 'o'; null if it cannot be used. */
+/** A sprite cleaned for its kind: rows of the sprite codes, with 'o' only for a home; null if it cannot be used. */
 export const cleanSprite = (raw: unknown, kind: WishKind): string[] | null => {
   const rows = readRows(raw, kind);
   return rows ? fitFrames(rows, null, kind)?.a ?? null : null;
@@ -370,6 +395,73 @@ export const nameFor = (offer: string, proposed: unknown, kind: WishKind, home =
 
 // ------------------------------------------------------------ judging and deciding
 
+/**
+ * Cuts a doorway into rows drawn without one, for a home: a block of 'o' at
+ * the foot, in the middle, a third as wide as the thing and two fifths as
+ * tall, at least 3 by 3, roofed and walled with light. Null when the thing is
+ * too small for one.
+ */
+export const carveDoorRows = (rows: string[]): string[] | null => {
+  const h = rows.length;
+  const w = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  const dw = Math.max(3, Math.round(w * 0.34));
+  const dh = Math.max(3, Math.round(h * 0.42));
+  if (dw + 2 > w - 2 || dh + 1 > h - 1) return null;
+  const x0 = Math.floor((w - dw) / 2);
+  const y0 = h - dh;
+  const out = rows.map((r) => r.padEnd(w, '.').split(''));
+  for (let y = y0 - 1; y < h; y++)
+    for (let x = x0 - 1; x <= x0 + dw; x++) out[y][x] = y >= y0 && x >= x0 && x < x0 + dw ? 'o' : '#';
+  const carved = out.map((r) => r.join(''));
+  return validOpening(carved) ? carved : null;
+};
+
+/** What a wished thing looks like: its sprite at its kind's size, and its drawing where it has one. */
+interface Picture {
+  sprite: string[];
+  frame2?: string[];
+  drawing?: Drawing;
+  art?: string;
+}
+
+/**
+ * A drawing fitted to its kind: a doorway cut for a home that has none, and
+ * the doorway drawn dark where the fish could not use it at the kind's size,
+ * so the thing keeps its look but is no home.
+ */
+const fitDrawing = (d: Drawing, kind: WishKind, home: boolean): { drawing: Drawing; sprite: string[] } => {
+  const doors = kind === 'decor';
+  let drawing = doors && home ? carveDoor(d, ART_SIZE.decor) : d;
+  let sprite = rasterise(drawing, ART_SIZE[kind], { doors });
+  if (doors && hasDoor(drawing) && !validOpening(sprite)) {
+    drawing = withoutDoors(drawing);
+    sprite = rasterise(drawing, ART_SIZE[kind], { doors });
+  }
+  return { drawing, sprite };
+};
+
+/**
+ * What the thing looks like, from the mind's answer: the library entry it
+ * named by id, used as it is; else the shapes it drew, as code accepts them;
+ * else the rows it drew, cleaned as rows always were; and as a last resort a
+ * library entry of the same kind, the one the offer's words name or a plain
+ * one, so a thing the fish took always has a look.
+ */
+const pictureFor = (o: Record<string, unknown>, kind: WishKind, offer: string): Picture => {
+  const home = kind === 'decor' && o.home === true;
+  const id = artId(o.art);
+  if (id) return { ...fitDrawing(ART_BY_ID.get(id)!.art, kind, home), art: id };
+  const drawn = validDrawing(o.shapes, o.h);
+  if (drawn) return fitDrawing(drawn, kind, home);
+  const frames = cleanFrames(o.sprite, o.frame2, kind);
+  if (frames) {
+    const sprite = home && !frames.sprite.some((r) => r.includes('o')) ? (carveDoorRows(frames.sprite) ?? frames.sprite) : frames.sprite;
+    return { sprite, ...(frames.frame2 && sprite === frames.sprite ? { frame2: frames.frame2 } : {}) };
+  }
+  const e = fallbackArt(offer, kind);
+  return { ...fitDrawing(e.art, kind, home), art: e.id };
+};
+
 /** Reads a mind's judgement of an offer; anything malformed counts as not understood. */
 export const judge = (raw: unknown, offer: string): Judged => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, why: 'unclear' };
@@ -378,12 +470,11 @@ export const judge = (raw: unknown, offer: string): Judged => {
   if (o.safe !== true) return { ok: false, why: o.safe === false ? 'unsafe' : 'unclear' };
   const kind = WISH_KINDS.find((k) => k === o.kind);
   if (!kind) return { ok: false, why: 'unclear' };
-  const frames = cleanFrames(o.sprite, o.frame2, kind);
-  if (!frames) return { ok: false, why: 'unclear' };
   // The fish's own answer, thought through by the mind; without one there is nothing to go by.
   if (typeof o.take !== 'boolean') return { ok: false, why: 'unclear' };
   const take = o.take;
-  const home = kind === 'decor' && frames.sprite.some((r) => r.includes('o'));
+  const pic = pictureFor(o, kind, offer);
+  const home = kind === 'decor' && pic.sprite.some((r) => r.includes('o'));
   const name = nameFor(offer, o.name, kind, home);
   // The mind's plain word for the thing tells offers of it apart from their wording: "a hotdog",
   // "two big hot dogs" and "a frankfurter" are all a HOT DOG. It is compared, never shown. Without
@@ -399,6 +490,15 @@ export const judge = (raw: unknown, offer: string): Judged => {
   // The sound and the smart kind are kept only as code checks them: a preset or a kind from the lists.
   const sound = validSound(o.sound);
   const smart = validSmart(o.smart, kind);
+  // A TV or a picture frame drawn without a screen gets one cut into its body, so it has somewhere to show a picture.
+  const screen = soundAndSmart({ name, ident, kind }, { ...(sound ? { sound } : {}), ...(smart !== undefined ? { smart } : {}) }).smart?.kind;
+  if (pic.drawing && (screen === 'screen' || screen === 'frame')) {
+    const cut = carveScreen(pic.drawing, ART_SIZE[kind]);
+    if (cut !== pic.drawing) {
+      pic.drawing = cut;
+      pic.sprite = rasterise(cut, ART_SIZE[kind], { doors: kind === 'decor' });
+    }
+  }
   return {
     ok: true,
     j: {
@@ -407,8 +507,10 @@ export const judge = (raw: unknown, offer: string): Judged => {
       name,
       ident,
       ...(based ? { based: true } : {}),
-      sprite: frames.sprite,
-      ...(frames.frame2 ? { frame2: frames.frame2 } : {}),
+      sprite: pic.sprite,
+      ...(pic.frame2 ? { frame2: pic.frame2 } : {}),
+      ...(pic.drawing ? { drawing: pic.drawing } : {}),
+      ...(pic.art ? { art: pic.art } : {}),
       ...(sound ? { sound } : {}),
       ...(smart !== undefined ? { smart } : {}),
     },
@@ -430,10 +532,15 @@ export const soundAndSmart = (
   return { sound, smart: kind ? { kind } : null };
 };
 
-/** Pearls for a wished decoration or thing, by how much is drawn; food and games are free. */
+/**
+ * Pearls for a wished decoration or thing, by how much is drawn; food and
+ * games are free. A sprite finer than the old ones counts its light as it
+ * would have been at their size, so a thing costs about what it did.
+ */
 export const priceFor = (kind: WishKind, sprite: string[], frame2?: string[]): number => {
   if (kind === 'food' || kind === 'game') return 0;
-  const ink = sprite.join('').split('#').length - 1;
+  const big = Math.max(sprite.length, ...sprite.map((r) => r.length));
+  const ink = (sprite.join('').split('#').length - 1) * (big > OLD_SPRITE ? (OLD_SPRITE / big) ** 2 : 1);
   const home = sprite.some((r) => r.includes('o'));
   return clamp(Math.round(3 + ink / 8 + (home ? 4 : 0) + (frame2 ? 3 : 0)), 3, 24);
 };
@@ -562,6 +669,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     ident: k,
     sprite: j.sprite,
     ...(j.frame2 ? { frame2: j.frame2 } : {}),
+    ...(j.drawing ? { drawing: j.drawing } : {}),
+    ...(j.art ? { art: j.art } : {}),
     price: priceFor(j.kind, j.sprite, j.frame2),
     asked,
     t: s.simTime,

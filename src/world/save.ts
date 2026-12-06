@@ -7,6 +7,7 @@ import { migrateTaught } from './teach';
 import type { WishItem, WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
 import { soundAndSmart } from './wishes';
+import { validDrawing } from '../art/shapes';
 import { validSound } from '../audio/presets';
 import { migrateBottle } from './bottle';
 
@@ -70,7 +71,10 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
-  for (const w of s.wishes) settleSound(w);
+  for (const w of s.wishes) {
+    settleSound(w);
+    settleDrawing(w);
+  }
   // A tank from before taught games has none; a game whose parts or name code would not accept is dropped.
   migrateTaught(state);
   // A tank from before the message bottle gets one, empty, at its usual spot.
@@ -140,6 +144,22 @@ const settleSound = (w: WishItem): void => {
   const smart = w.smart as unknown;
   if (smart === undefined) w.smart = given.smart;
   else if (smart !== null && (typeof smart !== 'object' || typeof (smart as { kind?: unknown }).kind !== 'string')) w.smart = null;
+};
+
+/**
+ * A wished thing's drawing in shapes is read again on every load, as code reads
+ * one from a mind: bounded in shapes, points and numbers, with known fills. One
+ * that does not pass is dropped, and the thing is drawn from its sprite, as
+ * things from before drawings are. A library id is kept only as a plain word.
+ */
+const settleDrawing = (w: WishItem): void => {
+  const raw = w as WishItem & Record<string, unknown>;
+  if (raw.drawing !== undefined) {
+    const d = validDrawing(raw.drawing);
+    if (d) w.drawing = d;
+    else delete raw.drawing;
+  }
+  if (raw.art !== undefined && !(typeof raw.art === 'string' && /^[a-z0-9-]{1,40}$/.test(raw.art))) delete raw.art;
 };
 
 export const loadOrCreate = (storage: Storage, nowMs = Date.now(), make: (nowMs: number) => WorldState = (t) => createWorld(freshSeed(), t, tzOffset())): LoadResult => {

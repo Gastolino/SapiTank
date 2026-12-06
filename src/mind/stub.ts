@@ -1,73 +1,134 @@
 /**
  * A stand-in for Claude on a developer's own computer, where the page cannot
  * reach it. It reads the offer back out of the same prompt Claude would get
- * and answers in the same JSON, from a small library of things drawn by hand,
- * so the whole path from prompt to world runs as it does with Claude. The
- * page uses it only in development, or with ?mind=stub in the address.
+ * and answers in the same JSON: for a thing in the tank's own library (see
+ * art/library.ts), by the words that entry goes by, it names the entry's id,
+ * as Claude does; for a few things that are not, it draws them in shapes, as
+ * Claude would, so both paths from prompt to world run as they do with
+ * Claude. The page uses it only in development, or with ?mind=stub in the
+ * address.
  */
 import type { GameEnd, TeachRole, ToyKind, WishKind } from '../world/types';
 import type { SampleFn } from './link';
 import { keywordSound } from '../audio/presets';
 import { keywordSmart } from '../smart/ids';
 import { isBottlePrompt, stubBottle } from './bottleStub';
+import { LIBRARY } from '../art/library';
+import type { ArtEntry } from '../art/library';
+import { matchScore, plainWords } from '../art/choose';
+import { hasDoor } from '../art/shapes';
+import type { Shape } from '../art/shapes';
 
-interface Entry {
-  words: RegExp;
+/** Things the library does not hold, drawn by the stand-in in shapes in the house style, in the box 100 wide. */
+interface Drawn {
+  words: string[];
   kind: WishKind;
-  name: string;
-  sprite: string[];
-  frame2?: string[];
+  h: number;
+  shapes: Shape[];
 }
 
-// Longer words come first, so a balloon is never read as a ball.
-const LIBRARY: Entry[] = [
-  { words: /\bhot ?dogs?\b|\bsausages?\b/, kind: 'food', name: 'HOT DOG', sprite: ['.###.', '#####', '.###.'] },
-  { words: /\bcupcakes?\b|\bcakes?\b|\bmuffins?\b/, kind: 'food', name: 'CAKE', sprite: ['..#..', '.###.', '#####', '#.#.#', '#####'] },
-  { words: /\bworms?\b/, kind: 'food', name: 'WORM', sprite: ['#..#.', '.##.#', '....#'] },
-  { words: /\bshrimps?\b|\bprawns?\b/, kind: 'food', name: 'SHRIMP', sprite: ['.##..', '#..#.', '...##', '..##.'] },
-  { words: /\bberr(?:y|ies)\b|\bpeas?\b/, kind: 'food', name: 'BERRY', sprite: ['.#.', '###', '###', '.#.'] },
+const DRAWN: Drawn[] = [
   {
-    words: /\bskulls?\b/,
+    words: ['balloon', 'party balloon'],
+    kind: 'game',
+    h: 100,
+    shapes: [
+      { l: [[50, 76], [44, 86], [54, 94], [48, 99]] },
+      { p: [[43, 78], [57, 78], [50, 70]], f: 'light' },
+      { e: [50, 38, 30, 34], f: 'light' },
+      { l: [[33, 30], [37, 18]], f: 'dark' },
+    ],
+  },
+  {
+    words: ['music box', 'musicbox', 'jewellery box', 'jewelry box'],
     kind: 'decor',
-    name: 'PIRATE SKULL',
-    sprite: ['...######...', '.##########.', '############', '##..####..##', '##..####..##', '############', '####.##.####', '.##########.', '..#oooooo#..', '..#oooooo#..', '..#oooooo#..', '...######...'],
+    h: 80,
+    shapes: [
+      { l: [[94, 52], [99, 52], [99, 62]] },
+      { r: [6, 34, 86, 44], f: 'lines' },
+      { p: [[2, 34], [10, 18], [88, 18], [96, 34]], f: 'light' },
+      { r: [42, 46, 14, 14], f: 'dark' },
+      { e: [50, 8, 6, 8], f: 'light' },
+      { l: [[50, 16], [50, 20]] },
+    ],
   },
   {
-    words: /\bcastles?\b|\btowers?\b/,
+    words: ['wind chime', 'windchime', 'wind chimes'],
+    kind: 'thing',
+    h: 100,
+    shapes: [
+      { l: [[50, 2], [50, 10]] },
+      { l: [[24, 14], [24, 26]] },
+      { l: [[40, 14], [40, 22]] },
+      { l: [[60, 14], [60, 30]] },
+      { l: [[76, 14], [76, 20]] },
+      { l: [[50, 14], [50, 70]] },
+      { r: [14, 8, 72, 7], f: 'light' },
+      { r: [20, 26, 8, 50], f: 'dark' },
+      { r: [36, 22, 8, 40], f: 'dark' },
+      { r: [56, 30, 8, 46], f: 'dark' },
+      { r: [72, 20, 8, 36], f: 'dark' },
+      { e: [50, 82, 9, 12], f: 'light' },
+    ],
+  },
+  {
+    words: ['banana', 'plantain'],
+    kind: 'food',
+    h: 70,
+    shapes: [
+      { p: [[6, 22], [14, 42], [34, 58], [60, 62], [86, 52], [98, 36], [84, 40], [60, 46], [36, 42], [18, 28]], f: 'light' },
+      { l: [[16, 32], [36, 48], [62, 52], [86, 44]], f: 'dark' },
+      { l: [[6, 22], [2, 14]], w: 6 },
+    ],
+  },
+  {
+    words: ['submarine', 'sub', 'yellow submarine'],
     kind: 'decor',
-    name: 'CASTLE',
-    sprite: ['#.#.##.#.#', '##########', '.########.', '.##.##.##.', '.########.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '.##oooo##.', '##########'],
-  },
-  { words: /\bshells?\b|\bconch\b/, kind: 'decor', name: 'SHELL', sprite: ['....##..', '..####..', '.##..##.', '##.##.##', '#.#..#.#', '########'] },
-  { words: /\bchests?\b|\btreasure\b/, kind: 'decor', name: 'TREASURE CHEST', sprite: ['.########.', '#..#..#..#', '##########', '#...##...#', '#........#', '##########'] },
-  { words: /\banchors?\b/, kind: 'decor', name: 'ANCHOR', sprite: ['..###..', '...#...', '.#####.', '...#...', '#..#..#', '##.#.##', '.#####.'] },
-  { words: /\bballoons?\b/, kind: 'game', name: 'BALLOON', sprite: ['.###.', '#####', '#####', '.###.', '..#..', '..#..'] },
-  { words: /\bballs?\b/, kind: 'game', name: 'BALL', sprite: ['.###.', '##.##', '#.#.#', '##.##', '.###.'] },
-  {
-    words: /\b(?:tv|tvs|television|televisions|telly|screens?|cartoons?|monitors?|cinemas?|projectors?)\b/,
-    kind: 'thing',
-    name: 'TELEVISION',
-    sprite: ['.##########.', '#..........#', '#.#.#.#.#..#', '#..#.#.#.#.#', '#.#.#.#.#..#', '#..........#', '.##########.', '....#..#....', '...######...'],
-    frame2: ['.##########.', '#..........#', '#.########.#', '#..........#', '#.########.#', '#..........#', '.##########.', '....#..#....', '...######...'],
-  },
-  { words: /\bclocks?\b|\bwatch\b/, kind: 'thing', name: 'CLOCK', sprite: ['..####..', '.#....#.', '#...#..#', '#...##.#', '#......#', '.#....#.', '..####..'] },
-  { words: /\bsigns?\b/, kind: 'thing', name: 'SIGN', sprite: ['##########', '#.##.#.#.#', '#........#', '##########', '....##....', '....##....'] },
-  {
-    words: /\bpictures?\b|\bphotos?\b|\bphotographs?\b|\bpaintings?\b|\bposters?\b|\bframes?\b|\bportraits?\b/,
-    kind: 'thing',
-    name: 'PICTURE FRAME',
-    sprite: ['.##########.', '############', '##........##', '##........##', '##........##', '##........##', '##........##', '############', '.##########.'],
+    h: 70,
+    shapes: [
+      { l: [[56, 22], [56, 6], [66, 6]], w: 4 },
+      { p: [[4, 40], [0, 26], [10, 32]], f: 'light' },
+      { r: [40, 16, 28, 18], f: 'dark' },
+      { e: [52, 46, 44, 22], f: 'dark' },
+      { e: [80, 44, 5, 5], f: 'light' },
+      { e: [22, 44, 5, 5], f: 'light' },
+      { r: [40, 40, 24, 28], f: 'door' },
+    ],
   },
   {
-    words: /\bradios?\b|\bwireless\b|\bboom ?box(?:es)?\b/,
+    words: ['guitar', 'ukulele', 'banjo'],
     kind: 'thing',
-    name: 'RADIO',
-    sprite: ['.........#..', '........#...', '.##########.', '#..........#', '#.###..#.#.#', '#.###......#', '#.###.####.#', '#..........#', '.##########.'],
+    h: 100,
+    shapes: [
+      { r: [46, 2, 10, 14], f: 'light' },
+      { r: [48, 14, 6, 40], f: 'dark' },
+      { e: [51, 62, 22, 18], f: 'light' },
+      { e: [51, 82, 28, 18], f: 'light' },
+      { e: [51, 66, 8, 8], f: 'dark', edge: false },
+      { r: [40, 84, 22, 5], f: 'dark', edge: false },
+      { l: [[51, 16], [51, 82]], f: 'dark' },
+    ],
   },
-  { words: /\bmusic ?box(?:es)?\b/, kind: 'decor', name: 'MUSIC BOX', sprite: ['.#########.', '#.........#', '###########', '#..#...#..#', '#.........#', '###########'] },
-  { words: /\b(?:wind ?)?chimes?\b/, kind: 'thing', name: 'WIND CHIME', sprite: ['..#####..', '....#....', '.#.#.#.#.', '.#.#.#.#.', '.#.#.#.#.', '.#...#...'] },
-  { words: /\bbells?\b|\bgongs?\b/, kind: 'decor', name: 'BELL', sprite: ['....##....', '...####...', '..######..', '..######..', '..######..', '.########.', '##########', '....##....'] },
 ];
+
+/** What the stand-in finds an offer to be: a library entry, or a thing it draws itself, by the longest phrase the offer uses. */
+const find = (offer: string): { entry?: ArtEntry; drawn?: Drawn; phrase: string } | null => {
+  const words = plainWords(offer);
+  let best: { entry?: ArtEntry; drawn?: Drawn; phrase: string } | null = null;
+  let score = 0;
+  const consider = (phrases: string[], hit: { entry?: ArtEntry; drawn?: Drawn }) => {
+    for (const phrase of phrases) {
+      const s = matchScore({ id: '', kind: 'food', words: [phrase], art: { h: 100, shapes: [] } }, words);
+      if (s > score) {
+        score = s;
+        best = { ...hit, phrase };
+      }
+    }
+  };
+  for (const d of DRAWN) consider(d.words, { drawn: d });
+  for (const e of LIBRARY) consider(e.words, { entry: e });
+  return best;
+};
 
 const LIKES: Record<WishKind, RegExp> = { food: /\bgreedy\b/, game: /\bplayful\b/, decor: /\bshy\b/, thing: /\bcurious\b/ };
 
@@ -80,26 +141,30 @@ export const stubJudge = (prompt: string): unknown => {
   } catch {
     offer = '';
   }
-  const found = LIBRARY.find((e) => e.words.test(offer));
+  const found = find(offer);
   if (!found) return { understood: false, safe: true };
+  const kind = found.entry?.kind ?? found.drawn!.kind;
+  const name = found.phrase.toUpperCase();
   const temperament = /^- temperament: (.*)$/m.exec(prompt)?.[1] ?? '';
   const already = /^- it already has: (.*)$/m.exec(prompt)?.[1] ?? '[]';
   // The stand-in thinks simply: a fish takes what suits its temperament, and not what it already has.
-  const suits = LIKES[found.kind].test(temperament);
-  const has = already.includes(`"${found.name}"`);
+  const suits = LIKES[kind].test(temperament);
+  const has = already.includes(`"${name}"`);
+  const look = found.entry
+    ? { art: found.entry.id, home: kind === 'decor' && hasDoor(found.entry.art) }
+    : { art: 'none', h: found.drawn!.h, shapes: found.drawn!.shapes.map((s) => ({ ...s })), home: kind === 'decor' && found.drawn!.shapes.some((s) => s.f === 'door') };
   return {
     understood: true,
     safe: true,
-    kind: found.kind,
+    kind,
     thought: has ? 'I have one of these.' : suits ? 'That is just my kind of thing.' : 'Something new. Why not.',
     take: !has && (suits || !/on edge|unwell/.test(prompt)),
-    name: found.name,
-    base: found.name,
-    sprite: [...found.sprite],
-    ...(found.frame2 ? { frame2: [...found.frame2] } : {}),
+    name,
+    base: name,
+    ...look,
     // The stand-in gives each thing the sound and the smart kind its name suggests, as Claude would choose.
-    sound: keywordSound(found.name, found.kind),
-    smart: keywordSmart(found.name, found.kind) ?? 'none',
+    sound: keywordSound(name, kind),
+    smart: keywordSmart(name, kind) ?? 'none',
   };
 };
 

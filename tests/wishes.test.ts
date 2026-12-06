@@ -81,12 +81,20 @@ describe('cleaning what a mind draws', () => {
   });
 
   it('halves a drawing up to twice too big instead of cutting it, and refuses a bigger one', () => {
-    const castle = Array.from({ length: 20 }, (_, y) => Array.from({ length: 20 }, (_, x) => (x === 0 || y === 0 || x === 19 || y === 19 || x === y ? '#' : '.')).join(''));
+    const castle = Array.from({ length: 40 }, (_, y) => Array.from({ length: 40 }, (_, x) => (x === 0 || y === 0 || x === 39 || y === 39 || x === y ? '#' : '-')).join(''));
     const halved = cleanSprite(castle, 'decor')!;
-    expect(halved.length).toBeLessThanOrEqual(14);
-    expect(halved[0].length).toBeLessThanOrEqual(14);
-    expect(halved[0].length).toBeGreaterThanOrEqual(9);
-    expect(cleanSprite(Array.from({ length: 40 }, () => '#.'.repeat(20)), 'decor')).toBeNull();
+    expect(halved.length).toBeLessThanOrEqual(24);
+    expect(halved[0].length).toBeLessThanOrEqual(24);
+    expect(halved[0].length).toBeGreaterThanOrEqual(18);
+    // Its dark body halves to dark, and its light outline stays light.
+    expect(halved[5]).toMatch(/^#-+#-+#$/);
+    expect(cleanSprite(Array.from({ length: 60 }, () => '#.'.repeat(30)), 'decor')).toBeNull();
+  });
+
+  it('keeps the shading codes, and reads anything else as clear', () => {
+    expect(cleanSprite(['#####', '#-:+#', '#?x+#', '#####'], 'game')).toEqual(['#####', '#-:+#', '#..+#', '#####']);
+    // An old sprite of light and clear only is kept exactly as it was.
+    expect(cleanSprite(['.###.', '#####', '.###.'], 'food')).toEqual(['.###.', '#####', '.###.']);
   });
 
   it('refuses a solid block', () => {
@@ -176,7 +184,6 @@ describe('judging an answer', () => {
     expect(judge({ ...judged(), understood: 'true' }, 'a hot dog')).toEqual({ ok: false, why: 'unclear' });
     expect(judge({ ...judged(), safe: false }, 'a hot dog')).toEqual({ ok: false, why: 'unsafe' });
     expect(judge({ ...judged(), kind: 'spaceship' }, 'a hot dog')).toEqual({ ok: false, why: 'unclear' });
-    expect(judge({ ...judged(), sprite: [] }, 'a hot dog')).toEqual({ ok: false, why: 'unclear' });
     expect(judge('yes please', 'a hot dog')).toEqual({ ok: false, why: 'unclear' });
   });
 
@@ -760,7 +767,9 @@ describe('the stand-in', () => {
       expect(j.ok).toBe(true);
       if (j.ok) expect(j.j.sprite.some((r) => r.includes('o'))).toBe(true);
     }
+    // The TV is the library's, its screen clear for the stills.
     const tv = judge(stubJudge(prompt('a television')), 'a television');
-    expect(tv.ok && !!tv.j.frame2).toBe(true);
+    expect(tv.ok && tv.j.art).toBe('tv');
+    expect(tv.ok && tv.j.smart).toBe('screen');
   });
 });

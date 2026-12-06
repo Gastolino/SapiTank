@@ -4,7 +4,10 @@
  * fish's stage, a few temperament words, how it seems now and what it took
  * today, never a number and never its name. The owner's words travel as a JSON
  * string, as data. Claude thinks the offer through as this fish and says
- * whether it takes it, and judges what the thing is and draws it. The thought
+ * whether it takes it, and judges what the thing is and how it looks: one of
+ * the tank's own drawings by id, or a new drawing in shapes in the same
+ * style, with a few of the library's drawings, chosen by code as nearest to
+ * the offer, as examples; rows of a sprite only as a last resort. The thought
  * is discarded unread, so nothing Claude writes is shown or kept as words; the
  * world names the thing from the owner's own words and holds the hard rules (an
  * unsafe thing is refused, a no stands for a day). Claude's plain word for the
@@ -15,6 +18,9 @@ import { SPRITE_MAX } from '../world/wishes';
 import { presetLines } from '../audio/presets';
 import { SMART_IDS, SMART_WORDS } from '../smart/ids';
 import type { FishFacts } from '../world/wishes';
+import { LIBRARY } from '../art/library';
+import { examplesFor } from '../art/choose';
+import type { Drawing } from '../art/shapes';
 
 export interface WishAsk {
   /** What the owner offered, in their words. */
@@ -52,6 +58,32 @@ const WANTED: Record<WishKind, string> = {
 
 const size = (k: WishKind): string => `${SPRITE_MAX[k].w} wide and ${SPRITE_MAX[k].h} tall`;
 
+/** A drawing as the prompt shows it: compact JSON with whole numbers, so no fraction appears in the question. */
+const shownDrawing = (d: Drawing): string =>
+  JSON.stringify({ h: d.h, shapes: d.shapes }, (key, v) => (typeof v === 'number' && key !== 'h' ? Math.round(v) : v));
+
+/** The library, one entry a line: its id and the words it goes by. */
+const libraryLines = (): string[] => LIBRARY.map((e) => `  ${e.id} (${e.kind}): ${e.words.join(', ')}`);
+
+/** The style guide for drawing in shapes, and examples from the library chosen by code as nearest to the offer. */
+const styleLines = (ask: WishAsk): string[] => [
+  'DRAWING IN SHAPES. The tank draws everything in two colours, light on dark, about 16 pixels across for food and games and 24 for other things, so every pixel counts. Draw in a box 100 wide and h tall (h from 20 to 100; leave it out for 100) as a list of at most 30 shapes, painted in order, later ones on top:',
+  '  {"e": [cx, cy, rx, ry, turn]} an ellipse, turned by turn degrees if given; {"r": [x, y, w, h]} a rectangle; {"p": [[x, y], ...]} a polygon; {"l": [[x, y], ...]} a line one pixel wide, or with "w": a width, a thick stroke filled like a shape, for a tentacle, a branch or a worm; {"d": [x, y]} a single dot.',
+  '  "f" is the fill: "light"; "dark"; a pattern, "hatch" (diagonal lines), "checker", "dots" or "lines" (across); "door", a home\'s doorway; or "clear", a screen or a picture. Lines and dots are "light", or "dark" to cut into what lies beneath.',
+  '  Every filled shape gets a one-pixel light outline of its own ("edge": false leaves it off), so parts that overlap read as separate pieces: a shrimp\'s segments, a chest\'s lid and bands.',
+  'The house style, as in old 1-bit phone icons:',
+  '- Crisp and intentional: few shapes, each placed on purpose; no noise, no stray bits; symmetrical where the thing is.',
+  '- A solid silhouette with its details cut out: a light shape with dark lines and dots for segments, holes, eyes and seams, or a dark body inside its light outline.',
+  '- Small and legible: the thing\'s outline and one or two telling details. Food and games take solid fills with cuts, never patterns; a pattern only for an area at least a fifth of the box across.',
+  '- Creatures seen from the side, facing right, or from the front when that tells them better (a crab, a frog). Things stand upright, their base on the bottom of the box.',
+  '- Parts at least 7 units across for food and games, 5 for other things, or they vanish.',
+  '- A home: one "door" rectangle at its foot, in the middle, at least a quarter of its width and a third of its height.',
+  '- A TV, a screen, a picture or a poster: one "clear" rectangle inside its outline for the screen or the picture.',
+  '- Never letters, digits or words.',
+  'Examples drawn in this style for this tank:',
+  ...examplesFor(fenceWords(ask.words), ask.page).map((e) => `  ${e.id} (${e.kind}): ${shownDrawing(e.art)}`),
+];
+
 export const buildWishPrompt = (ask: WishAsk): string => {
   const facts = [
     `- stage: ${ask.fish.stage}`,
@@ -63,7 +95,7 @@ export const buildWishPrompt = (ask: WishAsk): string => {
   ];
   if (ask.wanted) facts.push(`- The fish has been showing its owner that it wants ${WANTED[ask.wanted]}.`);
   return [
-    'You are the mind of a pet fish in a small 1-bit pixel-art aquarium game. Its owner offers it something; you decide, as this fish, whether it takes it, and you draw the thing. The fish cannot speak and nobody speaks for it: it answers with its body, and what you think stays inside it.',
+    'You are the mind of a pet fish in a small 1-bit pixel-art aquarium game. Its owner offers it something; you decide, as this fish, whether it takes it, and you choose or draw how the thing looks. The fish cannot speak and nobody speaks for it: it answers with its body, and what you think stays inside it.',
     '',
     'The fish, as its owner sees it:',
     ...facts,
@@ -79,16 +111,24 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     '- take: true if this fish takes the thing, false if it turns away. Decide as the fish: from its temperament, how it seems now, what it has, what it took today and what it has been wanting. A fish is not always willing. Greedy fish care for food, playful fish for toys and games, shy fish for hiding places and homes, curious fish for new and strange things; a calm fish is wary of what is loud or busy. A fish that already has something like it, is on edge or unwell, or has taken several new things today often turns away; a hungry fish seldom refuses food; a fish that has been wanting this kind of thing takes it gladly.',
     '- name: one to three words for the thing, taken from the offer.',
     '- base: the thing itself in one or two plain everyday English words in capital letters, whatever language the offer is in; singular, and without how many there are, their size, colour or other describing words: "HOT DOG" for "two big hot dogs", but "8 BALL" for "an 8 ball", where the number is part of the name. It is never shown; the game uses it to tell when two offers are the same thing.',
-    `- sprite: rows of equal length using only "#" (a lit pixel) and "." (empty). Food at most ${size('food')}, a game ${size('game')}, a decor ${size('decor')}, a thing ${size('thing')}. Use at least 6 "#". Draw a recognisable outline or silhouette and nothing else: no letters, digits or words.`,
-    '- For a decor the fish could swim into, such as a home, mark one opening as a solid rectangle of "o" cells at least 3 wide and 3 tall, with "#" above it and on both sides.',
-    '- frame2, only for a thing that moves, such as a screen: a second sprite of exactly the same size.',
+    '- art: the id of the drawing in the LIBRARY below that is this very thing, or "none". Choose one only when it is the thing offered, not merely like it: "salmon sushi" is "nigiri", a "living shrimp" is "shrimp", "shrimp to eat" is "cooked-shrimp"; a submarine is "none".',
+    '- shapes: only when art is "none", the thing drawn in shapes in the house style below; and h, the height of its box, if it is not 100.',
+    '- home: for a decor, true if the fish could swim into it, as into a castle, a hut or a skull; otherwise false.',
+    `- sprite: only if you cannot draw the thing in shapes, rows of equal length in the codes "#" light, "-" dark, ":" a checker, "+" dots and "." empty, with "o" for a home's doorway. Food at most ${size('food')}, a game ${size('game')}, a decor ${size('decor')}, a thing ${size('thing')}.`,
     '- sound: how the thing sounds in the water, as {"preset": ...} with any of its numbers as whole numbers in their ranges. Choose only one of these presets; food, and most things, are "none":',
     ...presetLines(),
     '- smart: only for a decor or a thing that takes something from the owner\'s world. Choose only one of these, or "none":',
     ...SMART_IDS.map((id) => `  "${id}": ${SMART_WORDS[id]}`),
-    '  For a "screen" or a "frame", draw the screen or the picture as an empty rectangle of "." inside the outline.',
+    '  A "screen" or a "frame" needs its "clear" screen or picture.',
+    '',
+    'LIBRARY, the tank\'s own drawings, by id (usual kind): the words each goes by',
+    ...libraryLines(),
+    '',
+    ...styleLines(ask),
     '',
     'Answer with JSON only, for example:',
-    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "sprite": [".###.", "#####", ".###."], "sound": {"preset": "none"}, "smart": "none"}',
+    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "art": "hot-dog", "home": false, "sound": {"preset": "none"}, "smart": "none"}',
+    'or, for a thing not in the library:',
+    '{"understood": true, "safe": true, "kind": "game", "thought": "Something that floats. I want to push it.", "take": true, "name": "BUOY", "base": "BUOY", "art": "none", "h": 80, "shapes": [{"p": [[20, 70], [50, 10], [80, 70]], "f": "dark"}, {"r": [10, 66, 80, 12], "f": "light"}, {"l": [[35, 40], [65, 40]], "f": "dark"}], "home": false, "sound": {"preset": "none"}, "smart": "none"}',
   ].join('\n');
 };

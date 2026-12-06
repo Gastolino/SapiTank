@@ -545,7 +545,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({
         model: config.anthropic?.model ?? 'claude-haiku-5-5',
-        max_tokens: 1024,
+        max_tokens: 2048,
         system: 'Answer with one JSON object only, no prose and no code fence.',
         messages: [{ role: 'user', content: body.input }],
       }),
