@@ -49,8 +49,8 @@ npm run dev:server
 ## What you can do
 
 - **Feed.** Press FEED, then tap the water where the food should fall; press FEED again to stop. Each tap drops a pinch, so you can overfeed, and uneaten food rots into ammonia. While you feed, a strip above the toolbar switches between flakes and the foods your fish wished for, and its "?" opens the feed page with its question marks. FEED starts with the food you used last, flakes included.
-- **Clean.** Change 30 per cent of the water, vacuum the gravel, wipe algae off the glass, or trim overgrown plants.
-- **Play.** Bubble Tap: pop rising bubbles before they reach the surface. Your fish plays too, and a playful fish steals bubbles from you. A game your fish wished for replays Bubble Tap with the wished thing in place of the bubbles.
+- **Clean.** Change 30 per cent of the water, vacuum the gravel, wipe algae off the glass, or trim overgrown plants. Vacuuming also levels any mounds of gravel your fish has built.
+- **Play.** Bubble Tap: pop rising bubbles before they reach the surface. Your fish plays too, and a playful fish steals bubbles from you. A game your fish wished for replays Bubble Tap with the wished thing in place of the bubbles. Games are practice: a fish that plays often grows quicker and nimbler, and one that stops playing slowly loses its edge again (see below).
 - **Shop.** Spend pearls, which you earn only through care and play, on plants, rocks, snails, medicine and bigger tanks. TAKE SOMETHING OUT lifts a rock, the cave, a wished thing or a plant out of the tank; it waits in the shop, up to twelve things, to be placed again for free, and a plant comes back as it was. When the shop is full, a plain rock you take out is thrown away and a plant goes to compost, while the cave and wished things, of which there is one each, always fit, so a full shop never stops you rearranging. Tap the front gravel to place something at the front, or the floor behind it to place it at the back. The cave, and a wished home with an opening, always stand at the back, where the fish can go in, and a wished thing hangs on the back glass at the height you tap. A wished thing is bought once: one waiting in the shop is placed again from its page for free. Taking cover out of the tank costs the fish a little comfort.
 - **Kit.** Read the water test: ammonia, nitrite, nitrate, algae and debris.
 - **"?".** FEED, SHOP and PLAY each end with a page of question marks, and the "?" tab beside KIT holds anything else. Until your fish's mind wakes (a juvenile whose mind has reached MARKS), the question marks are faint and say what opens them. Then tap one to offer the fish something in your own words: a hot dog, a pirate skull to live in, a television.
@@ -62,6 +62,7 @@ npm run dev:server
   - In the published page on claude.ai, Claude answers through your own account once you allow it. If you do not allow it, or Claude cannot be used in that view, asking is hidden: the question marks go, and the "?" pages and tab show only what the fish already has, if anything. While the page is still finding out, asking stays hidden too: the "?" button's place is kept blank, so no other button moves when it lights once Claude can answer or when it turns out that Claude cannot, and a panel already open gains its "?" page the next time you open it. If you reach your usage limit, the page says so before you type and asks nothing for an hour, across a reload too where the page can keep its storage. Meanwhile the fish does not come to the glass to ask, the "?" button stops blinking, and the mark of what it wants stays dotted on its page, where a tap says when Claude can answer again. On a developer's own computer a stand-in answers from a short list instead.
 - **Tap the glass.** A shy or unbonded fish startles and flees to the back; a bonded fish comes to look. Repeated tapping stresses it.
 - **Hold and drag in the water.** A bonded, bold fish follows your finger.
+- **On a computer, rest the mouse in the water.** No click is needed. A bold fish comes up to a still cursor near it and looks at it; a playful one chases a cursor that moves, in short dashes; a shy one backs away and watches it from a distance. It tires of the game after a while and comes back to it later. Over the buttons and panels the cursor is yours, not the fish's. On a phone the fish follows only a finger held and dragged through the water.
 
 ## Every fish is its own
 
@@ -70,6 +71,18 @@ Each fish is born with its own body, face and markings. Its body may be deep or 
 Every fry looks alike. A juvenile starts to show who it is, and a grown fish shows all of it; the finest details, such as scales, barbels and banded fins, appear only once it is grown, and thick lips only on a behemoth. When a fish dies, the egg it leaves takes after it: most of its looks pass on, a little changed, and now and then a wild one comes back.
 
 How you care for it marks it too. While it is young: large eyes from time together and teaching, long fins from music, a broad tail from walks and time outdoors, barbels from play, camouflage from a comfortable tank, and scars from neglect, each by how much of it the fish had. All its life: fins torn by fin rot, which mend over about a week, a gaunt body after short rations and a full one when it is overfed. Its temperament changes slowly as well: time together and kind words make it bolder and more sociable over weeks, while neglect and knocks on the glass make it shyer.
+
+## What your fish gets up to
+
+A fish has a life of its own beyond eating and resting, and what it does depends on who it is and what it has practised. You never see a number for any of this; you see it in how the fish moves.
+
+- **Bursts of energy.** A lively, playful fish now and then dashes, turns sharply and dashes again, most often after a meal or when you arrive. How fast it goes, how sharply it turns and how long it keeps it up come from its practice, and from its age: a fry darts but tires at once, a juvenile has the most energy and the least control, an adult has full power and control, and a behemoth is strong but slow to get going. A fish that is hungry, unwell or on edge has less to give.
+- **Practice.** Bubble Tap trains speed and agility, more for a good game, and less as the fish nears its best; its own bursts of energy build its stamina a little each day. Practice fades without use, slowly: a fish that stops playing loses half its edge in about three weeks.
+- **Snails.** A curious fish goes to watch a snail crawl, from close by, its head turned to it. A bold, playful one may nudge it with its snout: the snail pulls into its shell, shows only its shell for a few seconds, then crawls on, unharmed. Snails nudged often grow wary and keep to the far glass for a day or two.
+- **The bubble stream.** The bubbles from the air stone rise as a gentle current that lifts a fish swimming into it. A playful fish learns to ride it: it holds itself level, tail still, and lets the bubbles carry it to the surface, and the more it has ridden, the more it likes to.
+- **Mounds of gravel.** A curious or greedy fish foraging on the gravel now and then picks up a speck instead (you can see the dot at its snout), carries it to a favourite spot and drops it there. Over days a small hump of gravel grows, and a fish that builds keeps at it a little while you are away. It keeps a few mounds at most, snails climb over them, and the gravel vacuum levels them.
+- **Curiosity.** Each wish your fish takes and each new thing you buy for the tank makes it a little more curious; a tank left the same for many days slowly dulls it.
+- **The leap.** Rarely, by day, a bold and playful fish whose speed and agility games have trained high bursts up through the surface, arcs through the air under the top of the screen and falls back with a splash. It happens a few times a day at most, and never for a fish that has not practised. The first time, you are told.
 
 ## The tank's depth
 
@@ -81,7 +94,7 @@ The DEV button at the top right speeds time up (1, 60, 600, 3600 or 21600 times)
 
 ## The developer report
 
-DEV opens a report in nine sections, which you step through with the arrows at its top:
+DEV opens a report in ten sections, which you step through with the arrows at its top:
 
 | Section | What it tells you |
 | --- | --- |
@@ -91,6 +104,7 @@ DEV opens a report in nine sections, which you step through with the arrows at i
 | Health | Health and the direction it is moving, each drain and how fast it acts, what blocks healing, stress and its causes, and each illness with its cause. |
 | Water | Each reading with its daily trend and harm level, the nitrogen made and removed in a day, how long until nitrate does harm, the filter's headroom, plants, snails, and charts of three days of hourly readings and of the daily peaks. |
 | Behaviour | What the fish is doing, the decision that started it and what it was weighed against, its drives, and over the last ten minutes: time shares, switches, bout lengths, variety, repeated sequences against the rate chance alone would give, cycles repeated back to back, transitions, where it swam, a timeline of what it did, bursts, glass bumps, full circles, stalls, its posture while still, rest at night, and its reactions to taps and food. A plain verdict says whether it shows signs of looping or mechanical movement. |
+| Abilities | What the fish has practised (speed, agility and stamina, 0 to 1) and what it can do with it now for its stage and condition, what trains each and how it fades, its curiosity against how it hatched, and its habits: rides up the bubbles, specks carried and the mounds they made, leaps and what it still lacks to leap, and snails nudged. The owner never sees these numbers. |
 | Forecast | On request, three copies of the tank run thirty days ahead: left alone, fed with the water never changed, and fed with 30% of the water changed weekly. Each says when the fish would reach each stage, when it would die and of what, and when the first warning would appear. The real tank is not touched. |
 | Events | Turning points (stages, illness, death and warnings) with the readings at each, then the tank's recent events by the tank clock. |
 | Flags | The moments you flagged, with your notes and tags. |
