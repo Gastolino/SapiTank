@@ -62,7 +62,7 @@ export interface SnailPlace {
 export const moundShape = (g: TankGeom, m: Mound): { x: number; base: number; half: number; h: number } => {
   const k = m.z > 0.5 ? 1 : 0;
   const sc = scaleAt(k);
-  return { x: toXAt(g, m.fx, k), base: floorAt(g, k), half: (3 + 6 * m.size) * sc, h: (1 + 3 * m.size) * sc };
+  return { x: toXAt(g, m.fx, k), base: floorAt(g, k), half: (4 + 7 * m.size) * sc, h: (2 + 4 * m.size) * sc };
 };
 
 /** The top of a mound at column x, or null beside it. */
@@ -72,20 +72,20 @@ const moundTopAt = (sh: ReturnType<typeof moundShape>, x: number): number | null
 };
 
 /**
- * A small hump of gravel the fish has built, rising from the floor of its layer: pebbles like
- * the gravel's, lit along the top and dark below, so it reads as part of the bed.
+ * A small hump of gravel the fish has built, rising from the floor of its layer. Drawn as a rock
+ * is, with a crisp outline over an even fill, and a clear pixel above the outline, so it stands
+ * out from the scattered pebbles of the floor around it.
  */
 const drawMound = (r: Raster, g: TankGeom, m: Mound): void => {
   const sh = moundShape(g, m);
+  const base = Math.round(sh.base);
   for (let x = Math.floor(sh.x - sh.half); x <= Math.ceil(sh.x + sh.half); x++) {
     const top = moundTopAt(sh, x);
     if (top === null) continue;
-    const y0 = Math.round(top);
-    for (let y = y0; y < Math.round(sh.base); y++) {
-      const edge = y === y0;
-      const pebble = hash2(x >> 1, y, 29) < 0.5;
-      r.seti(x, y, edge ? (hash2(x, 31) < 0.8 ? INK : PAPER) : pebble && dither(x, y, 6) ? INK : PAPER);
-    }
+    const y0 = Math.min(base - 1, Math.round(top));
+    r.seti(x, y0 - 1, PAPER);
+    r.seti(x, y0, INK);
+    for (let y = y0 + 1; y <= base; y++) r.seti(x, y, dither(x, y, 6) || hash2(x, y, 29) < 0.08 ? INK : PAPER);
   }
 };
 
