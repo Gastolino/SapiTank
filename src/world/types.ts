@@ -232,6 +232,61 @@ export interface WishItem {
   wanted?: boolean;
 }
 
+/** The toys a taught game is played with: a ball and a goal, a hoop, or a bell. What the fish does is fixed by the toy. */
+export type ToyKind = 'ball' | 'hoop' | 'bell';
+
+/**
+ * What the owner does in a taught game, from a short list for each toy (see teach.ts): with the
+ * ball, move the goal after each goal, defend it, or pass the ball; with the hoop, move it or leave
+ * it still; with the bell, ring it or move it.
+ */
+export type TeachRole = 'place-goal' | 'defend' | 'pass' | 'move' | 'still' | 'ring';
+
+/** How a taught game ends: after 30 or 60 seconds, or at 5 or 10 points. */
+export type GameEnd = 'time30' | 'time60' | 'points5' | 'points10';
+
+/** A game made of parts. Code validates every combination; nothing invalid is stored. */
+export interface GameParts {
+  toy: ToyKind;
+  role: TeachRole;
+  end: GameEnd;
+  /** A wished game thing, by wish id, whose drawing the toy takes; absent for the toy's own look. */
+  look?: number;
+}
+
+/**
+ * A game the owner made and teaches the fish. The skill is the fish's, 0 to 1, shown to the owner
+ * only as words; it rises with well-timed treats in lessons and with play, and fades by half in
+ * about three weeks without practice. A fish that hatches from the egg starts each game anew.
+ */
+export interface TaughtGame {
+  id: number;
+  /** The owner's own words, in capitals the pixel font can draw. */
+  name: string;
+  parts: GameParts;
+  skill: number;
+  /** Lessons counted for this game, by this fish. */
+  lessons: number;
+  /** When the fish last practised it, in a lesson or a game, by the tank clock. */
+  lastPractised: number;
+  created: number;
+  /** Picked from the menus, or turned into parts by the fish's mind from the owner's words. */
+  source: 'parts' | 'words';
+  /** The highest stage of skill already told to the owner, so each is told once. */
+  told?: number;
+}
+
+/** A game the owner described in words, and how the fish answered, kept a day so a no stands. */
+export interface TeachRecord {
+  t: number;
+  /** The owner's words, as compared: lower case, plain. */
+  words: string;
+  /** The parts the mind chose, as compared (toy and role); absent where it chose none. */
+  parts?: string;
+  answer: 'yes' | 'no';
+  source: 'claude' | 'offline' | 'dev';
+}
+
 /** A wish the owner made and how the fish answered it. */
 export interface WishRecord {
   t: number;
@@ -292,6 +347,8 @@ export interface Ledger {
   leapsToday?: number;
   /** When something was last added to the tank: a plant, a rock or a wished thing. */
   lastDecorAt?: number;
+  /** Lessons in taught games counted today; past three a lesson stresses the fish and teaches half as much. */
+  lessonsToday?: number;
   /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */
   foodDropped: number;
   foodEaten: number;
@@ -380,7 +437,7 @@ export interface TurningPoint {
 }
 
 /** Something the owner did to care for the tank. */
-export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name' | 'dev' | 'arrange' | 'wish';
+export type CareKind = 'feed' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'buy' | 'name' | 'dev' | 'arrange' | 'wish' | 'teach';
 
 export interface CareEntry {
   t: number;
@@ -475,6 +532,10 @@ export interface WorldState {
   wishes: WishItem[];
   /** Every wish the owner made, newest last. */
   wishLog: WishRecord[];
+  /** Games the owner made to teach the fish, a few at most. Older saves gain an empty list. */
+  taught: TaughtGame[];
+  /** Games described in words and the fish's answers, kept a day. */
+  teachLog: TeachRecord[];
   /** What the fish wants by itself now, if anything; it lasts a day at most. */
   want?: Want | null;
   /** When the fish last began to want something, so wants come days apart. */

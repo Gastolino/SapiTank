@@ -3,6 +3,7 @@ import { SCHEMA, advance, createWorld, freshDay, freshSeed, noHabits, wishHasHol
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
 import { noAbilities } from './abilities';
+import { migrateTaught } from './teach';
 import type { WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
 
@@ -66,6 +67,8 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
+  // A tank from before taught games has none; a game whose parts or name code would not accept is dropped.
+  migrateTaught(state);
   // A tank from before mounds has none; a mound that is not whole is dropped.
   s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
   for (const m of s.mounds) {

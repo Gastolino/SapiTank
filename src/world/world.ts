@@ -42,7 +42,7 @@ import {
 import type { NutritionParts } from './biology';
 import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
-import { effectiveAbilities, fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
+import { effectiveAbilities, fadeAbilities, fadeLevel, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import type {
   Layer,
   Mound,
@@ -256,6 +256,8 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
     stored: [],
     wishes: [],
     wishLog: [],
+    taught: [],
+    teachLog: [],
     want: null,
     debug: { enrichmentOverride: null, autoCare: null, wishesEarly: false },
   };
@@ -571,7 +573,7 @@ const r3 = (v: number): number => Math.round(v * 1000) / 1000;
 export type PearlSource = 'visit' | 'meal' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game';
 
 /** Every pearl earned goes through here, so the report can say where pearls come from. */
-const grantPearls = (s: WorldState, n: number, source: PearlSource): void => {
+export const grantPearls = (s: WorldState, n: number, source: PearlSource): void => {
   if (n <= 0) return;
   s.pearls += n;
   const L = s.ledger;
@@ -664,6 +666,7 @@ const rollLedger = (s: WorldState, h: number): void => {
     L.startlesToday = 0;
     L.staminaToday = 0;
     L.leapsToday = 0;
+    L.lessonsToday = 0;
   }
 };
 
@@ -843,8 +846,9 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
 
   // Temperament drifts slowly with how the fish is kept.
   driftTraits(s, fish, h, nutrition);
-  // What it practised fades without practice, by half in about three weeks.
+  // What it practised fades without practice, by half in about three weeks; so do the games it was taught.
   fadeAbilities(fish.abilities, h);
+  for (const g of s.taught) g.skill = fadeLevel(g.skill, h);
   // While nobody watches, a fish that builds goes on adding to its favourite mound, slowly, by day.
   if (!ctx.ownerPresent) growMoundAway(s, fish, h);
 
@@ -1083,6 +1087,13 @@ const stepEgg = (s: WorldState, h: number): void => {
   if (egg.progress >= 1) {
     s.fish = newFish(s, egg);
     s.egg = null;
+    // The owner's games stay, and the new fish learns each of them from the start.
+    for (const g of s.taught) {
+      g.skill = 0;
+      g.lessons = 0;
+      g.told = 0;
+      g.lastPractised = s.simTime;
+    }
     emit(s, 'hatch', 'THE EGG HATCHED.');
   }
 };
@@ -1411,6 +1422,23 @@ export const feedDirect = (s: WorldState, amount: number): void => {
   if (!s.fish?.alive) return;
   s.ledger.foodDropped += amount;
   eat(s, s.fish, amount);
+};
+
+/** A treat in a lesson is a tiny bite: this share of a meal. Eight in a lesson come to under a third of a meal. */
+export const TREAT_SHARE = 0.04;
+
+/**
+ * Drops a treat in a lesson beside the fish, at fx across the tank and fy down the water: a tiny
+ * food item that sinks at once and that the fish may eat. It is not a meal, so it earns no pearl
+ * and teaches no feeding time; one it leaves rots into the water like any food. Returns its id.
+ */
+export const dropTreat = (s: WorldState, fx: number, fy: number): number | null => {
+  if (!s.fish?.alive) return null;
+  const value = mealSize(s.fish.growth) * TREAT_SHARE;
+  const id = newId(s);
+  s.pellets.push({ id, fx: clamp(fx, 0.03, 0.97), fy: clamp(fy, 0, 1), vy: 0.03, value, floatUntil: s.simTime, settledAt: null });
+  s.ledger.foodDropped += value;
+  return id;
 };
 
 export const wantsFood = (s: WorldState): boolean => !!s.fish?.alive && s.fish.stomach < eatingLimit(s.fish);
