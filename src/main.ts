@@ -52,6 +52,7 @@ import { MindLink } from './mind/link';
 import type { ClaudeRuntime } from './mind/link';
 import { stubSample } from './mind/stub';
 import type { WishAsk } from './mind/wish';
+import type { TeachAsk } from './mind/teach';
 import {
   WISH_LIMIT,
   answerAgain,
@@ -71,11 +72,34 @@ import type { WishResult } from './world/wishes';
 import type { WishKind } from './world/types';
 import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
+import { TAUGHT_LIMIT, answerTeachAgain, knownTeachNo, recordTaughtGame, recordTeachAnswer, recordTeachDeclined } from './world/teach';
+import type { TeachAnswer } from './world/teach';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
 import { sound } from './audio/sound';
 import { SoundFeed } from './audio/feed';
 import { SmartHost } from './smart/host';
+import { ToyPlay, treatSpot } from './games/toys';
+import {
+  NAME_MAX,
+  SUGGESTED_NAME,
+  TREATS_PER_LESSON,
+  endLesson,
+  forgetTaughtGame,
+  lessonLines,
+  lookSprite,
+  makeTaughtGame,
+  noteLessonEvent,
+  partsKey,
+  playable,
+  rewardHint,
+  rewardLesson,
+  roleHint,
+  startLesson,
+  tickLesson,
+} from './world/teach';
+import type { Lesson } from './world/teach';
+import type { GameParts } from './world/types';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -179,6 +203,10 @@ let safeTop = 0;
 let safeBottom = 0;
 let speed = devTools ? Number(storage.getItem(SPEED_KEY) || '1') || 1 : 1;
 let game: MiniGame | null = null;
+/** The lesson under way, with the toy in `game`; it lives with the page, not the save. */
+let lesson: Lesson | null = null;
+/** When the taught game under way began, by the HUD's clock, so its role is told for the first seconds. */
+let toyStartedAt = 0;
 let lastSeq = world.eventSeq;
 let fps = 60;
 let pendingArrival: number | null = loaded.fresh ? null : loaded.awaySeconds / 3600;
@@ -225,6 +253,8 @@ try {
 }
 /** The question out to the mind, if any: what was offered, from which page, to which fish in which tank. */
 let pendingAsk: { world: WorldState; bornAt: number; words: string; page: WishKind | null } | null = null;
+/** A game described in words, out to the mind, if any: the words, and which fish in which tank. */
+let pendingTeach: { world: WorldState; bornAt: number; words: string } | null = null;
 /** Whether the fish is drawn behind the front layer, changed only where it overlaps nothing there. */
 let drawAtBack = false;
 /** How long the tester has watched the tank with nothing open over it, in real seconds. */
@@ -366,7 +396,7 @@ function askWish(page: WishKind | null): void {
     return;
   }
   if (!wishesOpen(world)) return hud.toast(wishesClosedReason(world), 6);
-  if (pendingAsk) return hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
+  if (pendingAsk || pendingTeach) return hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
   if (world.wishes.length >= WISH_LIMIT) return hud.toast('THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.', 6);
   const rest = mind.restingAt(Date.now());
   if (rest) return hud.toast(restText(rest.usage, name), 6);
@@ -447,6 +477,116 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
       hud.toast(reply.code === 'session_expired' ? 'SIGN IN TO CLAUDE AGAIN TO ASK.' : 'THE QUESTION GOT LOST ON THE WAY. ASK AGAIN.', 6);
       return;
   }
+}
+
+/** What the mind may know when asked about a described game: what anyone watching could tell, in words, and the names of what the fish wished to play with. */
+function teachAsk(words: string): TeachAsk {
+  const f = wishFacts(world);
+  return { words, fish: { stage: f.stage, temperament: f.temperament, now: f.now }, looks: world.wishes.filter((w) => w.kind === 'game').map((w) => w.name) };
+}
+
+/**
+ * DESCRIBE IT: the owner tells the fish a game in their own words, where its mind can answer, as
+ * for wishes. The sheet closes as soon as the owner asks; the fish shows its answer with its body.
+ */
+function describeGame(): void {
+  if (sheet.isOpen) return;
+  const name = fishCalled();
+  if (mind.gate !== 'open' || !wishesOpen(world)) return;
+  if (pendingAsk || pendingTeach) return hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
+  if (world.taught.length >= TAUGHT_LIMIT) return hud.toast(`${name} KEEPS ${TAUGHT_LIMIT} GAMES. FORGET ONE FIRST.`, 6);
+  const rest = mind.restingAt(Date.now());
+  if (rest) return hud.toast(restText(rest.usage, name), 6);
+  const fishName = world.fish?.name || 'your fish';
+  sheet.open({
+    title: `Describe a game for ${fishName}`,
+    input: { placeholder: 'For example: pass the ball back and forth' },
+    primary: {
+      label: 'Ask',
+      onClick: (value, sh) => {
+        const words = value.trim();
+        if (words.length < 3) {
+          sh.hint('Describe the game in a few words.');
+          return;
+        }
+        sh.close();
+        void offerGame(words);
+      },
+    },
+    secondary: { label: 'Cancel', onClick: (sh) => sh.close() },
+    hint: `${fishName} can learn games with a ball and a goal, a hoop or a bell. If it wants to learn yours, it will show you.`,
+  });
+}
+
+/** The fish answers a described game with its body; words the mind could not make a game of open the parts menus. */
+function showTeach(res: TeachAnswer): void {
+  if (res.answer === 'yes') creature.reactToWish('yes', world, geom, scene);
+  else if (res.answer === 'no') creature.reactToWish('no', world, geom, scene);
+  else if (res.answer === 'unclear') {
+    creature.reactToWish('unclear', world, geom, scene);
+    hud.clearModes();
+    hud.draft = { step: 0 };
+    hud.panel = 'parts';
+  }
+}
+
+/**
+ * Puts a described game to the mind. Words the fish turned down today get the same no without a
+ * question. The answer lands only in the tank, and with the fish, it was asked about, and only if
+ * nobody stopped the question meanwhile.
+ */
+async function offerGame(words: string): Promise<void> {
+  const fish = world.fish;
+  if (!fish?.alive || !wishesOpen(world) || pendingTeach || pendingAsk) return;
+  if (knownTeachNo(world, words)) {
+    answerTeachAgain(world);
+    creature.reactToWish('no', world, geom, scene);
+    return;
+  }
+  const token = { world, bornAt: fish.bornAt, words };
+  pendingTeach = token;
+  creature.onAsked(world);
+  const reply = await mind.askTeach(teachAsk(words), Date.now());
+  if (pendingTeach !== token) return;
+  pendingTeach = null;
+  const now = world.fish;
+  if (world !== token.world || !now?.alive || now.bornAt !== token.bornAt) return;
+  const name = fishCalled();
+  switch (reply.kind) {
+    case 'judged':
+      showTeach(recordTeachAnswer(world, words, reply.raw, mind.source));
+      return;
+    case 'declined':
+      showTeach(recordTeachDeclined(world, words, mind.source));
+      return;
+    case 'unclear':
+      hud.toast(`${name} COULD NOT MAKE A GAME OF THAT. PICK THE PARTS INSTEAD.`, 6);
+      showTeach({ answer: 'unclear' });
+      return;
+    case 'off':
+      hud.toast('ASKING IS OFF IN THIS VIEW.', 6);
+      return;
+    case 'busy':
+      hud.toast(`${name} IS STILL THINKING ABOUT THE LAST THING.`, 5);
+      return;
+    case 'resting':
+      hud.toast(restText(reply.usage, name), 6);
+      storage.setItem(REST_KEY, JSON.stringify({ until: reply.until, usage: reply.usage }));
+      return;
+    case 'cancelled':
+      return;
+    case 'failed':
+      hud.toast(reply.code === 'session_expired' ? 'SIGN IN TO CLAUDE AGAIN TO ASK.' : 'THE QUESTION GOT LOST ON THE WAY. ASK AGAIN.', 6);
+      return;
+  }
+}
+
+/** Stops the described game out to the mind; nothing it answers is kept. */
+function cancelTeach(note?: string): void {
+  if (!pendingTeach) return;
+  pendingTeach = null;
+  mind.cancel();
+  if (note) hud.toast(note);
 }
 
 /** Stops the question out to the mind; nothing it answers is kept. */
@@ -845,7 +985,7 @@ function handleCommand(c: HudCommand): void {
       return;
     case 'start-game': {
       const info = GAMES.find((g) => g.id === c.id);
-      if (!info?.available || !world.fish?.alive) return;
+      if (!info?.available || !info.create || !world.fish?.alive) return;
       hud.clearModes();
       hud.panel = 'none';
       const skin = c.skin !== undefined ? world.wishes.find((w) => w.id === c.skin)?.sprite ?? null : null;
@@ -883,7 +1023,100 @@ function handleCommand(c: HudCommand): void {
     case 'sound':
       sound.cycleLevel();
       return;
+    case 'teach-lesson':
+      startToy(c.id, true);
+      return;
+    case 'teach-play':
+      startToy(c.id, false);
+      return;
+    case 'reward':
+      giveTreat();
+      return;
+    case 'end-lesson':
+      if (game instanceof ToyPlay) game.stop();
+      return;
+    case 'name-game':
+      nameGame(c.parts);
+      return;
+    case 'describe-game':
+      describeGame();
+      return;
+    case 'stop-describing':
+      cancelTeach('YOU STOPPED ASKING.');
+      return;
+    case 'forget-game': {
+      const res = forgetTaughtGame(world, c.id);
+      if (!res.ok) hud.toast(res.text);
+      return;
+    }
   }
+}
+
+const fishCalled = (): string => (world.fish?.name ? world.fish.name.toUpperCase() : 'YOUR FISH');
+
+/**
+ * Starts a lesson in a taught game, or the game itself once the fish is getting it. The toy is set
+ * out in the front of the tank, away from the fish, and sized to it.
+ */
+function startToy(id: number, asLesson: boolean): void {
+  const tg = world.taught.find((g) => g.id === id);
+  const sn = creature.snout();
+  if (!tg || !world.fish?.alive || !sn || game) return;
+  if (!asLesson && !playable(tg)) return;
+  hud.clearModes();
+  hud.panel = 'none';
+  if (asLesson) {
+    const r = startLesson(world, id);
+    if (!r.ok) {
+      hud.toast(r.text);
+      return;
+    }
+    lesson = r.lesson;
+    if (!lesson.fresh) hud.toast(`${fishCalled()} HAS HAD ITS LESSONS TODAY. THIS ONE WILL STRESS IT.`, 6);
+  }
+  game = new ToyPlay({ gameId: id, title: tg.name, parts: tg.parts, lesson: asLesson, skill: tg.skill, look: lookSprite(world, tg.parts), fishHalf: sn.half, fishX: sn.x, fishY: sn.y });
+  toyStartedAt = hudTime();
+}
+
+/** REWARD: a treat drops ahead of the fish's snout, where it swims on to it, and the world judges whether it came at the right moment. */
+function giveTreat(): void {
+  const sn = creature.snout();
+  if (!lesson || !(game instanceof ToyPlay) || !sn) return;
+  const at = treatSpot(sn);
+  const r = rewardLesson(world, lesson, fromX(geom, at.x), clamp01((at.y - geom.surfaceY - 2) / Math.max(1, geom.gravelY - geom.surfaceY - 3)));
+  if (!r.ok) hud.toast(r.text);
+  else game.rewarded();
+}
+
+/** The parts are picked: the owner names the game in the sheet, in their own words. */
+function nameGame(parts: GameParts): void {
+  if (sheet.isOpen) return;
+  const suggest = SUGGESTED_NAME[partsKey(parts)] ?? 'MY GAME';
+  const fishName = world.fish?.name || 'your fish';
+  sheet.open({
+    title: 'Name the game',
+    input: { placeholder: `For example: ${suggest.toLowerCase()}` },
+    primary: {
+      label: 'Make it',
+      onClick: (value, sh) => {
+        const res = makeTaughtGame(world, parts, value.trim() || suggest, 'parts');
+        if (!res.ok) {
+          sh.hint(res.text);
+          return;
+        }
+        sh.close();
+        hud.openTeach();
+      },
+    },
+    secondary: {
+      label: 'Back',
+      onClick: (sh) => {
+        sh.close();
+        hud.panel = 'parts';
+      },
+    },
+    hint: `Up to ${NAME_MAX} letters. ${fishName} learns it in short lessons with treats.`,
+  });
 }
 
 function devAction(action: string): void {
@@ -927,10 +1160,12 @@ function devAction(action: string): void {
       break;
     case 'reset':
       cancelAsk();
+      cancelTeach();
       wipe(storage);
       world = SANDBOX ? sandboxWorld(freshSeed(), Date.now(), tzNow()) : createWorld(freshSeed(), Date.now(), tzNow());
       creature = new Creature();
       game = null;
+      lesson = null;
       lastSeq = world.eventSeq;
       hud.panel = 'none';
       hud.toast(SANDBOX ? `A NEW TANK WITH ANOTHER GROWN FISH, ${world.fish?.name?.toUpperCase() ?? 'UNNAMED'}.` : 'A NEW TANK. AN EGG RESTS ON THE GRAVEL.');
@@ -977,10 +1212,34 @@ window.addEventListener('keydown', (e) => {
 function finishGame(): void {
   if (!game) return;
   const result = game.result();
+  if (game instanceof ToyPlay) {
+    const toy = game;
+    game = null;
+    if (lesson) {
+      const sum = endLesson(world, lesson);
+      lesson = null;
+      hud.result = { ...result, title: 'LESSON', lines: lessonLines(world, sum), pearls: null, after: 'teach' };
+      hud.panel = 'result';
+      return;
+    }
+    const pearls = world.fish?.alive ? recordTaughtGame(world, toy.gameId, { fishPoints: toy.fishScore, ownerPoints: toy.score, seconds: toy.clock }) : 0;
+    hud.result = { ...result, pearls };
+    hud.panel = 'result';
+    return;
+  }
   const pearls = recordGame(world, result.score, result.fishScore);
   hud.result = { ...result, pearls };
   hud.panel = 'result';
   game = null;
+}
+
+/** The line at the top during a lesson (what to reward now) and the first seconds of a taught game (what the owner does). */
+function teachHint(): string | null {
+  if (!(game instanceof ToyPlay)) return null;
+  const tg = world.taught.find((g) => g.id === (game as ToyPlay).gameId);
+  if (!tg) return null;
+  if (lesson) return rewardHint(tg.parts, tg.skill, fishCalled());
+  return hudTime() - toyStartedAt < 8 ? roleHint(tg.parts) : null;
 }
 
 // ------------------------------------------------------------ naming
@@ -1072,6 +1331,7 @@ const frame = (now: number): void => {
 
   // A question out about a fish that has died, or a tank that was replaced, is dropped.
   if (pendingAsk && (pendingAsk.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingAsk.bornAt)) cancelAsk();
+  if (pendingTeach && (pendingTeach.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingTeach.bornAt)) cancelTeach();
   creature.sync(world, geom, scene);
   if (pendingArrival !== null && creature.body && world.fish?.alive) {
     creature.brain.onOwnerArrive(pendingArrival, world.fish.bond);
@@ -1079,8 +1339,21 @@ const frame = (now: number): void => {
   }
   if (world.fish?.alive && !world.fish.name && !namePromptOpen && !sheet.isOpen) openNamePrompt();
 
+  if (game instanceof ToyPlay && !world.fish?.alive) {
+    // A lesson or a taught game ends, uncounted, if the fish dies during it.
+    game = null;
+    lesson = null;
+  }
   if (game) {
     game.update(dt, geom);
+    if (game instanceof ToyPlay) {
+      const tg = world.taught.find((g) => g.id === (game as ToyPlay).gameId);
+      if (!tg) game.stop();
+      else game.skill = tg.skill;
+      if (lesson) tickLesson(lesson, dt);
+      // A finger held and dragged in the water moves a hoop the owner moves.
+      if (game.drag && pointer.down && pointer.dragging && !pointer.ui) game.drag(pointer.x, pointer.y);
+    }
     if (game.over) finishGame();
   }
   const pv = pointerView();
@@ -1089,8 +1362,12 @@ const frame = (now: number): void => {
   creature.askable = mind.gate === 'open' && !resting;
   const q = hud.hitAt('?');
   creature.askX = q ? (q.x * uiScale) / tankScale : null;
-  const out = creature.update(dt, world, geom, scene, pv, game ? game.targets() : null, sheet.isOpen ? 0 : speed);
+  const toyTask = game?.task?.() ?? null;
+  const out = creature.update(dt, world, geom, scene, pv, game && !toyTask ? game.targets() : null, sheet.isOpen ? 0 : speed, toyTask);
   if (game) for (const id of out.pops) game.fishPop(id);
+  const sn = creature.snout();
+  if (game?.feel && sn) game.feel(sn);
+  if (game instanceof ToyPlay) for (const e of game.drainEvents()) if (lesson) noteLessonEvent(lesson, e);
   scene.update(dt, world, geom);
   soundFeed.frame({ world, scene, creature, geom, game, out });
   smart.frame({
@@ -1115,6 +1392,8 @@ const frame = (now: number): void => {
   if (atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawFrontLayer(tankRaster, world, geom);
   smart.draw(tankRaster, 0);
+  // What lies behind a fish in the front layer, such as the far side of a hoop; in front of one at the back.
+  if (game?.drawBack) game.drawBack(tankRaster, geom);
   if (!atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawForeground(tankRaster, world, geom);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
@@ -1164,6 +1443,13 @@ const frame = (now: number): void => {
         want: mind.gate === 'open' && wishesOpen(world) ? world.want?.kind ?? null : null,
         resting,
         full: world.wishes.length >= WISH_LIMIT,
+      },
+      teach: {
+        pending: !!pendingTeach,
+        treatsLeft: lesson ? TREATS_PER_LESSON - lesson.treats : null,
+        hint: teachHint(),
+        // Describing a game shows only where the fish's mind can answer, as asking for wishes does.
+        canDescribe: mind.gate === 'open' && wishesOpen(world),
       },
     },
     dt,
@@ -1278,5 +1564,44 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     soundFeed,
     smart,
     exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
+    /** Taught games: make one, set its skill, start a lesson or a game, reward, ring the bell, and look at the toy. */
+    teach: {
+      get games() {
+        return world.taught;
+      },
+      get lesson() {
+        return lesson ? { ...lesson, events: [...lesson.events] } : null;
+      },
+      get toy() {
+        return game instanceof ToyPlay ? game : null;
+      },
+      make: (parts: GameParts, name: string) => makeTaughtGame(world, parts, name, 'parts'),
+      setSkill: (id: number, v: number) => {
+        const g = world.taught.find((x) => x.id === id);
+        if (g) g.skill = clamp01(v);
+        return g?.skill ?? null;
+      },
+      startLesson: (id: number) => handleCommand({ kind: 'teach-lesson', id }),
+      startGame: (id: number) => handleCommand({ kind: 'teach-play', id }),
+      reward: () => handleCommand({ kind: 'reward' }),
+      end: () => handleCommand({ kind: 'end-lesson' }),
+      cue: () => (game instanceof ToyPlay ? game.cue() : undefined),
+      tap: (x: number, y: number) => (game ? game.tap(x, y) : false),
+      openTeach: () => hud.openTeach(),
+      openParts: (step = 0, draft: Partial<{ toy: string; role: string; end: string; look: number | null }> = {}) => {
+        hud.clearModes();
+        hud.draft = { step, ...(draft as object) };
+        hud.panel = 'parts';
+      },
+      openMake: () => {
+        hud.clearModes();
+        hud.panel = 'make';
+      },
+      describe: (words: string) => offerGame(words),
+      openDescribe: () => describeGame(),
+      get pending() {
+        return pendingTeach ? { words: pendingTeach.words } : null;
+      },
+    },
   };
 }

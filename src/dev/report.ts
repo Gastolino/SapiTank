@@ -53,6 +53,20 @@ import {
   SPECK,
   leapReady,
 } from '../world/world';
+import {
+  FRESH_LESSONS,
+  LESSON_GAIN,
+  LEVEL_WORDS,
+  OVERTRAIN_STRESS,
+  PLAY_GAIN,
+  REWARD_WINDOW_S,
+  SKILL_STAGES,
+  TREATS_PER_LESSON,
+  criterionOf,
+  learnRate,
+  partsKey,
+  stageWords,
+} from '../world/teach';
 import { anticipationOf } from '../creature/creature';
 import { BEHAVIOUR_GATES, RIDES_LEARNED } from '../creature/brain';
 import type { Brain } from '../creature/brain';
@@ -98,9 +112,9 @@ export interface RSection {
   timeline?: { rows: { label: string; cells: boolean[] }[]; secondsPerCell: number; caption: string };
 }
 
-export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'abilities' | 'forecast' | 'events' | 'flags';
+export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'abilities' | 'teaching' | 'forecast' | 'events' | 'flags';
 
-export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'abilities', 'forecast', 'events', 'flags'];
+export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'abilities', 'teaching', 'forecast', 'events', 'flags'];
 
 export interface SessionInfo {
   storage: 'server' | 'local' | 'memory';
@@ -153,7 +167,7 @@ export interface DevReport {
 /** Days in each stage at the design's two calibration paces: feeding and clean water only, and full enrichment. */
 const DESIGN_STAGE_DAYS: Record<string, [number, number]> = { fry: [6, 3.3], juvenile: [10, 5.6], adult: [24, 13.3] };
 /** Channels this build can fill; the others arrive with the mind layer and the phone app. */
-const BUILT_CHANNELS: Channel[] = ['presence', 'play'];
+const BUILT_CHANNELS: Channel[] = ['presence', 'teach', 'play'];
 export const BUILD_CEILING = Math.min(ENRICHMENT_CAP, BUILT_CHANNELS.reduce((a, ch) => a + CHANNELS[ch].weight, 0) + COMFORT_WEIGHT);
 
 // ------------------------------------------------------------ formatting
@@ -473,12 +487,13 @@ const growthSection = (s: WorldState): RSection => {
     const value = c.weight * (1 - Math.exp(-amount / c.k));
     const stepAmount = ch === 'presence' ? 16 : 1;
     const nextValue = c.weight * (1 - Math.exp(-(amount + stepAmount) / c.k));
-    const shown = ch === 'presence' ? `${Math.round(amount)} MIN` : `${Math.round(amount)} GAMES`;
+    const shown = ch === 'presence' ? `${Math.round(amount)} MIN` : ch === 'teach' ? `${Math.round(amount)} LESSONS` : `${Math.round(amount)} GAMES`;
+    const more = ch === 'presence' ? '16 MORE MINUTES' : ch === 'teach' ? 'ONE MORE LESSON' : 'ONE MORE GAME';
     lines.push({
       label: c.label,
       value: `${f(value)}/${f(c.weight)}`,
       bar: value / c.weight,
-      note: `${shown} IN 24H. ${ch === 'presence' ? '16 MORE MINUTES' : 'ONE MORE GAME'} WOULD ADD ${f(C * (nextValue - value), 3)} POINTS A DAY.`,
+      note: `${shown} IN 24H. ${more} WOULD ADD ${f(C * (nextValue - value), 3)} POINTS A DAY.`,
     });
   }
   const cp = comfortParts(s);
@@ -1087,6 +1102,56 @@ const abilitiesSection = (s: WorldState): RSection => {
   return { id: 'abilities', title: 'ABILITIES', lines };
 };
 
+/**
+ * The games taught to the fish, with the numbers behind the stage words: skill, lessons, when each was
+ * last practised and how far it fades, how fast this fish learns it, and what earns a treat now.
+ * Testers only: the owner sees the stage words, never these numbers.
+ */
+const teachingSection = (s: WorldState): RSection => {
+  const lines: RLine[] = [];
+  lines.push({
+    label: 'HOW IT WORKS',
+    note: `A TREAT WITHIN ${REWARD_WINDOW_S} S AFTER WHAT EARNS ONE TEACHES: SKILL += ${f(LESSON_GAIN)} x RATE x (1 - SKILL), HALVED PAST ${FRESH_LESSONS} LESSONS A DAY AND FOR A FISH TOO FULL FOR ITS TREAT, LESS WHILE MUDDLED BY TREATS AT RANDOM. WHAT EARNS ONE: COMING TO THE TOY BELOW ${f(SKILL_STAGES[1].at)}, NOSING IT BELOW ${f(SKILL_STAGES[2].at)}, THE TASK FROM THEN. ${TREATS_PER_LESSON} TREATS A LESSON. A GAME PLAYED ADDS ${f(PLAY_GAIN)} x RATE x (1 - SKILL). SKILL HALVES IN ${ABILITY_HALF_LIFE_DAYS} DAYS WITHOUT PRACTICE. STAGES AT ${SKILL_STAGES.map((x) => f(x.at)).join(', ')}.`,
+  });
+  const today = s.ledger.lessonsToday ?? 0;
+  lines.push({
+    label: 'LESSONS TODAY',
+    value: `${today} OF ${FRESH_LESSONS}`,
+    level: today > FRESH_LESSONS ? 'watch' : 'ok',
+    note: today > FRESH_LESSONS ? `EACH LESSON PAST ${FRESH_LESSONS} ADDED ${f(OVERTRAIN_STRESS)} ACUTE STRESS INSTEAD OF A LESSON ON THE TEACHING CHANNEL.` : undefined,
+  });
+  const ch = CHANNELS.teach;
+  const amount = channelSum(s.ledger, 'teach');
+  lines.push({ label: 'TEACHING CHANNEL', value: `${f(ch.weight * (1 - Math.exp(-amount / ch.k)))}/${f(ch.weight)}`, note: `${f(amount, 0)} LESSONS IN 24H.` });
+  const fish = s.fish?.alive ? s.fish : null;
+  if (!s.taught.length) lines.push({ label: 'GAMES', value: 'NONE' });
+  for (const g of s.taught) {
+    const ago = s.simTime - g.lastPractised;
+    const week = g.skill * Math.pow(0.5, 7 / ABILITY_HALF_LIFE_DAYS);
+    const look = g.parts.look !== undefined ? ` LOOKS LIKE ${s.wishes.find((w) => w.id === g.parts.look)?.name ?? 'A WISHED THING'}.` : '';
+    lines.push({
+      label: g.name,
+      value: `${f(g.skill)} ${stageWords(g.skill)}`,
+      bar: g.skill,
+      note:
+        `${partsKey(g.parts).toUpperCase()} ${g.parts.end.toUpperCase()}, FROM ${g.source === 'words' ? 'WORDS' : 'PARTS'}.${look} ${g.lessons} LESSONS. LAST PRACTISED ${agoText(ago)}; ` +
+        `WITHOUT PRACTICE ${f(week)} IN A WEEK. ` +
+        (fish ? `RATE X${f(learnRate(fish, g.parts))}. A TREAT NOW REWARDS ${LEVEL_WORDS[criterionOf(g.skill)]}.` : ''),
+    });
+  }
+  const recent = s.teachLog.filter((e) => s.simTime - e.t <= 86_400_000);
+  if (recent.length)
+    lines.push({
+      label: 'DESCRIBED TODAY',
+      value: `${recent.filter((e) => e.answer === 'yes').length} YES ${recent.filter((e) => e.answer === 'no').length} NO`,
+      note: `A NO STANDS FOR A DAY, FOR THE SAME WORDS AND FOR THE SAME TOY AND ROLE: ${recent
+        .filter((e) => e.answer === 'no')
+        .map((e) => (e.parts ?? 'DECLINED').toUpperCase())
+        .join(', ') || 'NONE'}.`,
+    });
+  return { id: 'teaching', title: 'TEACHING', lines };
+};
+
 const forecastSection = (input: ReportInput): RSection => {
   const fc = input.forecast;
   const s = input.world;
@@ -1274,6 +1339,7 @@ export const buildReport = (input: ReportInput): DevReport => {
   map.set('water', waterSection(s));
   map.set('behaviour', behaviourSection(input));
   map.set('abilities', abilitiesSection(s));
+  map.set('teaching', teachingSection(s));
   map.set('forecast', forecastSection(input));
   map.set('events', eventsSection(s));
   map.set('flags', flagsSection(input));

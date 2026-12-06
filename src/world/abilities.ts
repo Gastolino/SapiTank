@@ -46,6 +46,9 @@ export const fadeAbilities = (a: Abilities, h: number): void => {
   a.agility *= k;
 };
 
+/** A single practised level after h hours without practice: it halves in ABILITY_HALF_LIFE_DAYS, as speed and agility do. */
+export const fadeLevel = (level: number, h: number): number => level * Math.pow(0.5, h / (ABILITY_HALF_LIFE_DAYS * 24));
+
 /** Practice with diminishing returns: the nearer a level is to its best, the less a lesson adds. */
 const practise = (level: number, gain: number): number => clamp01(level + gain * (1 - level));
 

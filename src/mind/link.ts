@@ -8,6 +8,8 @@
  */
 import { buildWishPrompt } from './wish';
 import type { WishAsk } from './wish';
+import { buildTeachPrompt } from './teach';
+import type { TeachAsk } from './teach';
 
 export interface SampleFn {
   json: (input: string, opts?: { modelTier?: string; signal?: AbortSignal; cache?: boolean | { gcTime?: number } }) => Promise<unknown>;
@@ -101,6 +103,18 @@ export class MindLink {
    * for the world to clean and decide on, or why there is none.
    */
   async ask(a: WishAsk, nowMs: number): Promise<MindReply> {
+    return this.askPrompt(buildWishPrompt(a), nowMs);
+  }
+
+  /**
+   * Asks Claude to turn a game the owner described into parts and to decide, as the fish, whether
+   * it wants to learn it. The same one-question-at-a-time rules hold as for wishes.
+   */
+  async askTeach(a: TeachAsk, nowMs: number): Promise<MindReply> {
+    return this.askPrompt(buildTeachPrompt(a), nowMs);
+  }
+
+  private async askPrompt(prompt: string, nowMs: number): Promise<MindReply> {
     const epoch = this.epoch;
     await this.ready;
     if (epoch !== this.epoch) return { kind: 'cancelled' };
@@ -110,7 +124,7 @@ export class MindLink {
     const ctl = new AbortController();
     this.ctl = ctl;
     try {
-      const raw = await this.sample.json(buildWishPrompt(a), { modelTier: 'default', signal: ctl.signal, cache: { gcTime: KEEP_MS } });
+      const raw = await this.sample.json(prompt, { modelTier: 'default', signal: ctl.signal, cache: { gcTime: KEEP_MS } });
       return { kind: 'judged', raw };
     } catch (err) {
       const e = (err ?? {}) as { code?: unknown; reason?: unknown };

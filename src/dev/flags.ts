@@ -86,6 +86,7 @@ export const describeBehaviour = (id: string): string =>
       ride: 'riding the bubble stream',
       carry: 'carrying a speck of gravel to its mound',
       leap: 'leaping out of the water',
+      toy: 'playing with a toy you are teaching it',
       dead: 'dead',
       none: 'still',
       egg: 'still an egg',

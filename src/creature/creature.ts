@@ -33,7 +33,7 @@ import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
 import type { Hole } from '../tank/shapes';
-import type { GameTarget } from '../games/types';
+import type { GameTarget, SnoutView, ToyTask } from '../games/types';
 import { FishBody, MID_PIVOT } from './body';
 import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
@@ -86,6 +86,8 @@ export class Creature {
   /** Where the "?" button sits across the tank, in tank pixels, so the fish asks beside it; null when unknown. */
   askX: number | null = null;
   private identity = '';
+  /** The fish's stage as last synced, for the size of its snout. */
+  private stage: Stage = 'fry';
   private reportTimer = 0;
   /** Pellets this full fish has already turned away from. */
   private refused = new Set<number>();
@@ -139,6 +141,7 @@ export class Creature {
       this.chooseLook(this.body);
     }
     this.body!.setLength(lengthFor(fish.growth));
+    this.stage = fish.stage;
   }
 
   /** The owner has just offered the fish something. */
@@ -154,13 +157,14 @@ export class Creature {
     pointer: PointerView | null,
     game: GameTarget[] | null,
     speed = 1,
+    toy: ToyTask | null = null,
   ): BrainOutputs {
     this.time += dt;
     const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0, drops: [], leaps: 0 };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
-    const senses = this.senses(s, g, scene, pointer, game);
+    const senses = this.senses(s, g, scene, pointer, game, toy);
     if (!fish.alive) this.brain.die(body, senses);
     body.buoyancy = fish.illness.swimBladder * 3;
     body.headDown = fish.illness.swimBladder * 0.8;
@@ -235,7 +239,33 @@ export class Creature {
     return reaction;
   }
 
-  senses(s: WorldState, g: TankGeom, scene: TankScene, pointer: PointerView | null, game: GameTarget[] | null): Senses {
+  /**
+   * The fish's snout as a toy feels it: where it is, which way and how fast it moves (backwards
+   * when finning back), its depth, and how big the fish is. Null without a living body.
+   */
+  snout(): SnoutView | null {
+    const body = this.body;
+    if (!body) return null;
+    const way = body.backing ? -1 : 1;
+    const v = this.airborne ? 0 : body.speed * way;
+    return {
+      x: body.x,
+      y: body.y,
+      vx: Math.cos(body.heading) * v,
+      vy: Math.sin(body.heading) * v,
+      heading: body.heading,
+      z: body.z,
+      length: body.length,
+      half: maxHalfWidth(body.length, this.stage),
+    };
+  }
+
+  /** Whether the fish is out of the water in a leap. */
+  private get airborne(): boolean {
+    return !!this.body?.airborne;
+  }
+
+  senses(s: WorldState, g: TankGeom, scene: TankScene, pointer: PointerView | null, game: GameTarget[] | null, toy: ToyTask | null = null): Senses {
     const fish = s.fish!;
     const body = this.body!;
     const k = clamp01(body.z);
@@ -303,6 +333,7 @@ export class Creature {
       feedX: toX(g, s.ledger.feedFx),
       canEat: wantsFood(s),
       game,
+      toy,
       // In a view where the owner cannot be asked, the fish does not ask either.
       want: wishesOpen(s) && this.askable ? s.want?.kind ?? null : null,
       askX: this.askX,

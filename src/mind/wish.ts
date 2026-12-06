@@ -28,13 +28,13 @@ export interface WishAsk {
   wanted: WishKind | null;
 }
 
-/** The owner's words, on one line and short. */
-export const fenceWords = (words: string): string =>
+/** The owner's words, on one line and short: 120 characters for an offer unless told otherwise. */
+export const fenceWords = (words: string, max = 120): string =>
   words
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 120);
+    .slice(0, max);
 
 const PAGE: Record<WishKind, string> = {
   food: 'the FEED page, so they most likely mean something to eat',

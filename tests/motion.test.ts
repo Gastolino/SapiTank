@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
 import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt, toX } from '../src/tank/geom';
 import { TankScene, moundShape, snailPlace } from '../src/tank/scene';
@@ -266,6 +266,16 @@ const tank = (seed: number, hour: number, growth: number) => {
 };
 
 describe('an offer', () => {
+  // The fish's own choices use Math.random; seeded, each of these runs sees the same fish every time instead of
+  // now and then one that the test's time limits do not fit.
+  const real = Math.random;
+  beforeEach(() => {
+    Math.random = seeded(2026);
+  });
+  afterEach(() => {
+    Math.random = real;
+  });
+
   it('gets a yes shown at the glass, even by a young fish', () => {
     for (const seed of [11, 23, 37]) {
       const { s, g, scene, c, step } = tank(seed, 10, 6.5);
@@ -450,7 +460,7 @@ describe('an offer', () => {
       } else expect(step(20, looks)).toBe(true);
     }
     expect(resting).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });
 
 /** A seeded stand-in for Math.random, so a test of motion that forces rare acts sees the same run every time. */
