@@ -75,6 +75,7 @@ import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
 import { sound } from './audio/sound';
 import { SoundFeed } from './audio/feed';
+import { SmartHost } from './smart/host';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -196,6 +197,8 @@ const sheet = new Sheet();
 // Sound starts at the owner's first tap or click, and stops while the page is hidden.
 sound.attach();
 const soundFeed = new SoundFeed();
+/** Smart things in the tank, such as a radio tuned to a station or a TV showing stills. */
+const smart = new SmartHost(sheet, (text) => hud.toast(text));
 const flags = new FlagStore(storage);
 const QUICK_FLAG_KEY = 'sapitank.dev.quickflag';
 let quickFlag = storage.getItem(QUICK_FLAG_KEY) !== 'off';
@@ -810,6 +813,8 @@ function tankTap(x: number, y: number): void {
     return;
   }
   // A thing that sounds answers a tap as well as the glass does.
+  // A smart thing, such as a radio, opens its sheet instead of knocking.
+  if (smart.tapAt(world, x, y)) return;
   const hit = thingAt(x, y);
   if (hit?.kind === 'decor') soundFeed.tapThing(hit.id);
   scene.tap(x, y);
@@ -1088,6 +1093,16 @@ const frame = (now: number): void => {
   if (game) for (const id of out.pops) game.fishPop(id);
   scene.update(dt, world, geom);
   soundFeed.frame({ world, scene, creature, geom, game, out });
+  smart.frame({
+    world,
+    geom,
+    dt,
+    visible,
+    palette,
+    night: nightness(world),
+    cssPerPixel: tankScale / (window.devicePixelRatio || 1),
+    ui: { raster: uiRaster, uiScale, tankScale },
+  });
 
   // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
   // It changes slot only clear of front-layer things, so it never jumps in front of a rock in plain view.
@@ -1096,8 +1111,10 @@ const frame = (now: number): void => {
   if (wantBack !== drawAtBack && (creature.depth < 0.15 || creature.depth > 0.85 || !creature.overlapsFront(world, geom, scene))) drawAtBack = wantBack;
   const atBack = drawAtBack;
   scene.drawBackLayer(tankRaster, world, geom);
+  smart.draw(tankRaster, 1);
   if (atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawFrontLayer(tankRaster, world, geom);
+  smart.draw(tankRaster, 0);
   if (!atBack) creature.draw(tankRaster, world, pointAt);
   scene.drawForeground(tankRaster, world, geom);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
@@ -1110,6 +1127,8 @@ const frame = (now: number): void => {
   blitToImageData(tankRaster, tankImage, palette);
   tankCtx.putImageData(tankImage, 0, 0);
   ctx.imageSmoothingEnabled = false;
+  // A screen in the tank may leave pixels clear, to show a picture behind the canvas, so the canvas is cleared first.
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(tankCanvas, 0, 0, tankRaster.w * tankScale, tankRaster.h * tankScale);
 
   hud.draw(
@@ -1257,6 +1276,7 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     shortText: () => reportToShortText(makeReport(), flags.list),
     sound,
     soundFeed,
+    smart,
     exportReport: (format?: 'short' | 'full' | 'save') => exportReport(format),
   };
 }
