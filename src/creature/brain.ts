@@ -304,7 +304,11 @@ export class Brain {
     /** It has stayed long enough and will come out whatever it does next. */
     leave: boolean;
     peekUntil: number;
+    /** Asleep in its home for the night: it stays in until morning, and only food or death bring it out sooner. */
+    sleep?: boolean;
   } | null = null;
+  /** The hole the fish calls home, by its key, kept from night to night. */
+  homeKey: string | null = null;
   /** A behaviour waiting for the fish to come out of a hole first. */
   private afterDen: { id: BehaviourId; trigger: Trigger } | null = null;
   /** Grows while the fish is in a hole and fades over minutes. */
@@ -701,7 +705,7 @@ export class Brain {
    * and how well the fish knows it. The pick is drawn in proportion to the
    * squared scores, as behaviours are, so it varies but favours the best.
    */
-  private pickCover(body: FishBody, s: Senses, purpose: 'hide' | 'rest'): { poi: Poi | null; x: number; y: number; z: number } {
+  private pickCover(body: FishBody, s: Senses, purpose: 'hide' | 'rest', home: Poi | null = null): { poi: Poi | null; x: number; y: number; z: number } {
     const W = maxHalfWidth(body.length, s.stage);
     const back = s.backFloorY;
     const hide = purpose === 'hide';
@@ -716,6 +720,8 @@ export class Brain {
     }
     for (const side of [-1, 1])
       cands.push({ poi: null, x: side < 0 ? s.bounds.left + 6 : s.bounds.right - 6, y: back - W - 3, z: 1, q: hide ? 0.3 : 0.2, key: `corner${side}` });
+    // A home it has outgrown: on the floor at the back, by its door, the best place to sleep.
+    if (home && !home.fits) cands.push({ poi: null, x: home.x, y: back - W - 3, z: 1, q: 1, key: home.key });
     if (!hide) cands.push({ poi: null, x: body.x, y: body.y, z: clamp01(body.z), q: 0.5, key: 'here' });
     const reach = 90 * (1 - 0.6 * this.fear);
     const bold = s.traits.boldness;
@@ -731,7 +737,9 @@ export class Brain {
       }
       const known = this.known[c.key] ?? 0;
       const recent = c.poi?.kind === 'hole' ? this.denUse : 0;
-      const score = (Math.pow(c.q, 1.5 - bold) / (1 + d / reach)) * away * (0.7 + 0.6 * known) * (1 - 0.5 * recent);
+      // Home is worth the swim from anywhere in the tank.
+      const far = home && c.key === home.key ? 0 : d;
+      const score = (Math.pow(c.q, 1.5 - bold) / (1 + far / reach)) * away * (0.7 + 0.6 * known) * (1 - 0.5 * recent);
       return { c, w: score * score };
     });
     let roll = Math.random() * scored.reduce((a, x) => a + x.w, 0);
@@ -742,6 +750,29 @@ export class Brain {
     return scored[scored.length - 1].c;
   }
 
+  /**
+   * The fish's home: a hole at the back, the cave or a wished home with an opening. One it fits
+   * comes first, then the one it knows best, and of two it knows as well the newer, so a home the
+   * owner gives it becomes its home once it has got to know it by day. A fish too big for any hole
+   * keeps the one it knows best and sleeps beside it.
+   */
+  home(s: Senses): Poi | null {
+    const holes = s.pois.filter((p) => p.kind === 'hole' && p.z === 1 && p.hole);
+    if (!holes.length) {
+      this.homeKey = null;
+      return null;
+    }
+    const idOf = (p: Poi) => Number(p.key.split(':')[1]) || 0;
+    let best = holes[0];
+    for (const p of holes.slice(1)) {
+      const a = [p.fits ? 1 : 0, this.known[p.key] ?? 0, idOf(p)];
+      const b = [best.fits ? 1 : 0, this.known[best.key] ?? 0, idOf(best)];
+      if (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]) best = p;
+    }
+    this.homeKey = best.key;
+    return best;
+  }
+
   /** Behaviours a fish can carry on inside a hole. */
   private static readonly DEN_KEEPS: BehaviourId[] = ['rest', 'hide'];
 
@@ -749,7 +780,7 @@ export class Brain {
   startInDen(poi: Poi, s: Senses): void {
     const night = s.night > 0.5;
     this.current = night ? 'rest' : 'hide';
-    this.den = { key: poi.key, phase: 'inside', since: s.time, cap: night ? rnd(90, 180) : rnd(20, 50), leave: false, peekUntil: 0 };
+    this.den = { key: poi.key, phase: 'inside', since: s.time, cap: night ? Infinity : rnd(20, 50), leave: false, peekUntil: 0, sleep: night };
     this.depthGoal = 1;
     this.until = s.time + (night ? rnd(60, 160) : rnd(15, 40));
   }
@@ -785,8 +816,9 @@ export class Brain {
     const base = { tx: h.x, ty: h.y, arrive: 10, urgency: 0, steep: true, wander: 0 };
     switch (d.phase) {
       case 'approach': {
-        // A mouth it cannot reach within a while is given up, so it never hangs about in front of it.
-        if (now - d.since > 12) {
+        // A mouth it cannot reach within a while is given up, so it never hangs about in front of it;
+        // going home to sleep, it has longer to cross the tank.
+        if (now - d.since > (d.sleep ? 45 : 12)) {
           this.den = null;
           this.resumeAfterDen(body, s);
           return null;
@@ -813,6 +845,11 @@ export class Brain {
         }
         return { ...base, speed: 0, depth: 1.35, face: 0.15, pin: true };
       case 'inside':
+        // Asleep at home, it stays until morning comes.
+        if (d.sleep && !d.leave && s.night < 0.3) {
+          d.leave = true;
+          this.until = 0;
+        }
         // It has stayed as long as it meant to: whatever comes next, it comes out first.
         if (!d.leave && now - d.since > d.cap) {
           d.leave = true;
@@ -871,6 +908,8 @@ export class Brain {
 
   private begin(id: BehaviourId, body: FishBody, s: Senses, keepPoi = false, trigger: Trigger = 'done'): void {
     const now = s.time;
+    // Asleep in its home at night, it sleeps on: only food or death bring it out before morning.
+    if (this.den?.sleep && !this.den.leave && this.den.phase !== 'approach' && id !== 'eat' && id !== 'dead') id = 'rest';
     if (this.den && this.den.phase !== 'approach') {
       if (id === 'dead') {
         this.den = null;
@@ -927,7 +966,16 @@ export class Brain {
         break;
       case 'rest': {
         this.until = now + (s.night > 0.5 ? rnd(40, 110) : rnd(10, 35));
-        const spot = this.pickCover(body, s, 'rest');
+        // At night it sleeps at home: inside, if it fits, until morning; otherwise beside it, at the back.
+        const home = s.night > 0.5 ? this.home(s) : null;
+        if (home?.fits && home.hole) {
+          this.enterDen(home, s, 600);
+          this.den!.sleep = true;
+          this.den!.cap = Infinity;
+          break;
+        }
+        // Too big to get in, it chooses where to sleep as it always has, but by its home is the best place of all.
+        const spot = this.pickCover(body, s, 'rest', home);
         if (spot.poi?.kind === 'hole') {
           this.enterDen(spot.poi, s, s.night > 0.5 ? rnd(70, 180) : rnd(20, 60));
           break;

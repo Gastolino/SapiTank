@@ -136,8 +136,11 @@ export class Creature {
       else if (nightness(s) > 0.5 || effectiveStress(fish) > 0.5) {
         // At night, or on edge, the owner may come back to find the fish in its hole.
         const sn = this.senses(s, g, scene, null, null);
-        const den = sn.pois.find((p) => p.kind === 'hole' && p.fits && p.z === 1 && p.hole);
-        if (den?.hole && Math.random() < 0.7) {
+        // At night it is asleep in its home; on edge by day it is often hiding in it.
+        const night = nightness(s) > 0.5;
+        const home = this.brain.home(sn);
+        const den = home?.fits ? home : null;
+        if (den?.hole && (night || Math.random() < 0.7)) {
           this.body = new FishBody(den.hole.x, den.hole.y, lengthFor(fish.growth), Math.random() < 0.5 ? 0 : Math.PI, fish.genes.seed % 1000);
           this.body.settleInHole();
           this.turnsAtSnout = true;
