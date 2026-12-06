@@ -54,6 +54,30 @@ export interface AdultForm {
   scars: number;
 }
 
+/**
+ * How practised the fish is, each level 0 to 1: speed and agility from games, stamina from
+ * its own bursts of energy. Levels fade without practice (see abilities.ts). Never shown to
+ * the owner as numbers; they show in how the fish moves.
+ */
+export interface Abilities {
+  speed: number;
+  stamina: number;
+  agility: number;
+}
+
+/** What the fish has taken to doing, counted; the developer report shows them. */
+export interface Habits {
+  /** Snails it has nudged with its snout. */
+  nudges: number;
+  /** Times it rode the bubble stream from the air stone to the surface; each makes the next more likely. */
+  rides: number;
+  /** Specks of gravel it carried to a mound. */
+  specks: number;
+  /** Times it leapt out of the water, and when it last did, by the tank clock. */
+  leaps: number;
+  lastLeapAt?: number;
+}
+
 export interface FishState {
   name: string;
   genes: Genes;
@@ -87,6 +111,10 @@ export interface FishState {
   unwell: boolean;
   /** How torn its fins are from fin rot, 0 to 1; they mend over about a week once it clears. Absent until fin rot first touches it. */
   torn?: number;
+  /** What it has practised; older saves gain it, at nothing, when they load. */
+  abilities: Abilities;
+  /** What it has taken to doing; older saves gain it, at nothing, when they load. */
+  habits: Habits;
 }
 
 export interface Pellet {
@@ -129,6 +157,18 @@ export interface Snail {
   /** Depth from the front glass (0) to the back layer (1); a snail moves between them to pass another. */
   z: number;
   zTarget: number;
+  /** Until then, by the tank clock, the snail is pulled into its shell after a fish nudged it, and does not move. */
+  retractedUntil?: number;
+}
+
+/** A little hump of gravel the fish has built by carrying specks to a favourite spot. */
+export interface Mound {
+  /** Where across the tank, as a fraction of the width of its layer. */
+  fx: number;
+  /** Layer: 0 the front of the tank, 1 the shaded layer behind it. */
+  z: number;
+  /** 0 a few specks, 1 as big as a mound gets. */
+  size: number;
 }
 
 export type DecorKind = 'rock' | 'cave' | 'wish';
@@ -246,6 +286,10 @@ export interface Ledger {
   treatDay?: number;
   /** Times the fish was startled by a knock today, which can make a shy fish want a home. */
   startlesToday?: number;
+  /** Stamina the fish's own bursts added today, which is capped. */
+  staminaToday?: number;
+  /** Times the fish leapt out of the water today; a leap stays rare. */
+  leapsToday?: number;
   /** When something was last added to the tank: a plant, a rock or a wished thing. */
   lastDecorAt?: number;
   /** Food dropped into the tank, eaten by the fish, and left to rot, in food units since the tank began. */
@@ -400,6 +444,8 @@ export interface WorldState {
   plants: Plant[];
   snails: Snail[];
   decor: Decor[];
+  /** Humps of gravel the fish has built, a few at most; vacuuming the gravel levels them. */
+  mounds: Mound[];
   pellets: Pellet[];
   pearls: number;
   nextId: number;
@@ -433,6 +479,11 @@ export interface WorldState {
   want?: Want | null;
   /** When the fish last began to want something, so wants come days apart. */
   wantAt?: number;
+  /**
+   * How wary the snails are of a fish that nudges them, 0 to 1: it rises with each nudge and fades
+   * over a couple of days; wary snails keep to the far glass at the back.
+   */
+  snailWary?: number;
   debug: {
     enrichmentOverride: number | null;
     autoCare: AutoCare | null;

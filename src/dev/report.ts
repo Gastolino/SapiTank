@@ -34,8 +34,27 @@ import {
   stressTargetOf,
   wishesOpen,
 } from '../world/world';
+import {
+  ABILITY_HALF_LIFE_DAYS,
+  GAME_FULL_SCORE,
+  STAGE_ABILITY,
+  STAMINA_PER_DAY,
+  effectiveAbilities,
+} from '../world/abilities';
+import {
+  CURIOSITY_STALE_DAYS,
+  LEAPS_PER_DAY,
+  LEAP_AGILITY,
+  LEAP_COOLDOWN_H,
+  LEAP_SPEED,
+  LEAP_TEMPER,
+  MAX_MOUNDS,
+  MOUND_PER_DAY,
+  SPECK,
+  leapReady,
+} from '../world/world';
 import { anticipationOf } from '../creature/creature';
-import { BEHAVIOUR_GATES } from '../creature/brain';
+import { BEHAVIOUR_GATES, RIDES_LEARNED } from '../creature/brain';
 import type { Brain } from '../creature/brain';
 import type { FishBody } from '../creature/body';
 import { REPERTOIRE } from '../creature/telemetry';
@@ -79,9 +98,9 @@ export interface RSection {
   timeline?: { rows: { label: string; cells: boolean[] }[]; secondsPerCell: number; caption: string };
 }
 
-export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'forecast' | 'events' | 'flags';
+export type SectionId = 'summary' | 'growth' | 'care' | 'health' | 'water' | 'behaviour' | 'abilities' | 'forecast' | 'events' | 'flags';
 
-export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'forecast', 'events', 'flags'];
+export const SECTION_ORDER: SectionId[] = ['summary', 'growth', 'care', 'health', 'water', 'behaviour', 'abilities', 'forecast', 'events', 'flags'];
 
 export interface SessionInfo {
   storage: 'server' | 'local' | 'memory';
@@ -901,6 +920,11 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
       : 'NO FOOD DROPPED IN THIS WINDOW.',
   });
   if (e.surfaced) lines.push({ label: 'SURFACED', value: String(e.surfaced) });
+  if (e.burst) lines.push({ label: 'BURSTS OF ENERGY', value: String(e.burst) });
+  if (e.nudged) lines.push({ label: 'SNAILS NUDGED', value: String(e.nudged) });
+  if (e.rode) lines.push({ label: 'RODE THE BUBBLES', value: String(e.rode) });
+  if (e.built) lines.push({ label: 'SPECKS CARRIED', value: String(e.built) });
+  if (e.leapt) lines.push({ label: 'LEAPT OUT OF THE WATER', value: String(e.leapt) });
   return lines;
 };
 
@@ -976,6 +1000,91 @@ const behaviourSection = (input: ReportInput): RSection => {
       caption: `WHAT IT DID, OLDEST LEFT, ${f(tl.secondsPerCell, 0)}S A COLUMN`,
     },
   };
+};
+
+/** What each stage is like at bursts of energy, in words for testers. */
+const STAGE_CHARACTER: Record<Stage, string> = {
+  fry: 'A FRY DARTS BUT TIRES AT ONCE',
+  juvenile: 'A JUVENILE HAS THE MOST ENERGY AND THE LEAST CONTROL',
+  adult: 'AN ADULT HAS FULL POWER AND CONTROL',
+  behemoth: 'A BEHEMOTH IS STRONG BUT SLOW TO GET GOING',
+};
+
+/**
+ * What the fish has practised, and what it can do with it now. Testers only: the owner
+ * never sees these numbers, only how the fish moves.
+ */
+const abilitiesSection = (s: WorldState): RSection => {
+  const lines: RLine[] = [];
+  const fish = s.fish;
+  if (!fish?.alive) {
+    lines.push({ label: 'NO FISH' });
+    return { id: 'abilities', title: 'ABILITIES', lines };
+  }
+  const a = fish.abilities;
+  const eff = effectiveAbilities(fish, s.ledger);
+  const st = STAGE_ABILITY[fish.stage];
+  lines.push({
+    label: 'HOW IT WORKS',
+    note: `WHAT IT CAN DO = STAGE x (0.35 + 0.65 x PRACTICE) x CONDITION. EVERY PRACTICE LEVEL HALVES IN ABOUT ${ABILITY_HALF_LIFE_DAYS} DAYS WITHOUT PRACTICE. THE OWNER SEES NONE OF THIS, ONLY HOW THE FISH MOVES.`,
+  });
+  const row = (name: string, practice: number, now: number, stage: number, trains: string) => {
+    lines.push({ label: `${name} PRACTICE`, value: f(practice), bar: practice, note: trains });
+    lines.push({ label: `  ${name} NOW`, value: f(now), bar: clamp01(now), note: `STAGE FACTOR ${f(stage)}.` });
+  };
+  row('SPEED', a.speed, eff.speed, st.speed, `BUBBLE TAP TRAINS IT BY SCORE (FULL AT ${GAME_FULL_SCORE}, THE FISH'S OWN CATCHES COUNT TWICE); PAST THE THIRD GAME OF A DAY A GAME TEACHES HALF.`);
+  row('AGILITY', a.agility, eff.agility, st.agility, 'BUBBLE TAP TRAINS IT WITH SPEED. IT SETS HOW SHARPLY THE FISH TURNS IN A BURST.');
+  row('STAMINA', a.stamina, eff.stamina, st.stamina, `ITS OWN BURSTS OF ENERGY TRAIN IT, UP TO ${f(STAMINA_PER_DAY, 3)} A DAY; TODAY ${f(s.ledger.staminaToday ?? 0, 3)}. IT SETS HOW LONG A BURST LASTS AND HOW SOON IT COMES AGAIN.`);
+  lines.push({ label: 'GETTING GOING', value: f(eff.accel), note: `${STAGE_CHARACTER[fish.stage]}.` });
+  lines.push({
+    label: 'CONDITION',
+    value: f(eff.condition),
+    bar: eff.condition,
+    level: eff.condition < 0.5 ? 'watch' : 'ok',
+    note: 'HEALTH, A HUNGRY BELLY AND STRESS TAKE FROM WHAT IT CAN DO.',
+  });
+  const born = fish.genes.traits.curiosity;
+  const unchanged = (s.simTime - Math.max(s.ledger.lastDecorAt ?? fish.bornAt, fish.bornAt)) / 86_400_000;
+  lines.push({
+    label: 'CURIOSITY',
+    value: `${f(fish.traits.curiosity)} (HATCHED ${f(born)})`,
+    note: `EACH WISH IT TAKES AND EACH NEW THING BOUGHT FOR THE TANK RAISES IT A LITTLE; A TANK UNCHANGED FOR ${CURIOSITY_STALE_DAYS} DAYS LOWERS IT SLOWLY. UNCHANGED FOR ${f(unchanged, 1)} DAYS.`,
+  });
+  const hb = fish.habits;
+  lines.push({ label: 'HABITS', note: 'WHAT IT HAS TAKEN TO DOING, COUNTED SINCE IT HATCHED.' });
+  lines.push({
+    label: '  RIDES UP THE BUBBLES',
+    value: String(hb.rides),
+    bar: Math.min(1, hb.rides / RIDES_LEARNED),
+    note: `A PLAYFUL FISH LEARNS TO LET THE STREAM FROM THE AIR STONE CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY, UP TO ${RIDES_LEARNED} RIDES.`,
+  });
+  const mounds = s.mounds.map((m) => `${m.z ? 'BACK' : 'FRONT'} ${pct(m.fx)} ${f(m.size)}`).join(', ');
+  lines.push({
+    label: '  SPECKS CARRIED',
+    value: String(hb.specks),
+    note: `A CURIOUS OR GREEDY FISH FORAGING PICKS UP A SPECK OF GRAVEL NOW AND THEN AND DROPS IT ON ITS FAVOURITE MOUND (${f(SPECK)} A SPECK, UP TO ${MAX_MOUNDS} MOUNDS; WHILE NOBODY WATCHES IT ADDS UP TO ${f(MOUND_PER_DAY)} A DAY). VACUUMING LEVELS THEM. MOUNDS NOW: ${mounds || 'NONE'}.`,
+  });
+  const t = fish.traits;
+  const lacks = [
+    eff.speed < LEAP_SPEED ? `SPEED ${f(eff.speed)} OF ${f(LEAP_SPEED)}` : null,
+    eff.agility < LEAP_AGILITY ? `AGILITY ${f(eff.agility)} OF ${f(LEAP_AGILITY)}` : null,
+    t.boldness < LEAP_TEMPER ? 'NOT BOLD ENOUGH' : null,
+    t.playfulness < LEAP_TEMPER ? 'NOT PLAYFUL ENOUGH' : null,
+    (s.ledger.leapsToday ?? 0) >= LEAPS_PER_DAY ? `${LEAPS_PER_DAY} LEAPS TODAY ALREADY` : null,
+    hb.lastLeapAt !== undefined && s.simTime - hb.lastLeapAt < LEAP_COOLDOWN_H * 3_600_000 ? `LEAPT ${span(s.simTime - hb.lastLeapAt)} AGO` : null,
+  ].filter((x): x is string => !!x);
+  const ready = leapReady(s);
+  lines.push({
+    label: '  LEAPS',
+    value: `${hb.leaps}${ready ? ' (READY)' : ''}`,
+    note: `A BOLD, PLAYFUL FISH WHOSE SPEED AND AGILITY GAMES HAVE TRAINED HIGH NOW AND THEN LEAPS OUT OF THE WATER BY DAY, ${LEAP_COOLDOWN_H} HOURS APART AT LEAST AND ${LEAPS_PER_DAY} A DAY AT MOST. ${ready ? 'IT COULD LEAP NOW.' : lacks.length ? `NOT YET: ${lacks.join(', ')}.` : 'NOT BY NIGHT.'}`,
+  });
+  lines.push({
+    label: '  SNAILS NUDGED',
+    value: String(hb.nudges),
+    note: `A BOLD, PLAYFUL FISH NUDGES A SNAIL IT WATCHES; THE SNAIL HIDES IN ITS SHELL. SNAILS WARY NOW ${f(s.snailWary ?? 0)}; ABOVE 0.50 THEY KEEP TO THE BACK.`,
+  });
+  return { id: 'abilities', title: 'ABILITIES', lines };
 };
 
 const forecastSection = (input: ReportInput): RSection => {
@@ -1164,6 +1273,7 @@ export const buildReport = (input: ReportInput): DevReport => {
   map.set('health', healthSection(s));
   map.set('water', waterSection(s));
   map.set('behaviour', behaviourSection(input));
+  map.set('abilities', abilitiesSection(s));
   map.set('forecast', forecastSection(input));
   map.set('events', eventsSection(s));
   map.set('flags', flagsSection(input));

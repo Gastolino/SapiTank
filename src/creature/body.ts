@@ -52,7 +52,29 @@ export interface MoveCommand {
   hold?: boolean;
   /** While it holds, how many pixels the whole fish dips below where it holds, as in a nod or a bob. */
   dip?: number;
+  /** How quickly a burst gets the fish up to speed, as a factor on the usual: a behemoth is slow to get going. */
+  accel?: number;
+  /** Make for the surface at speed without shying from it, as in the run up to a leap. */
+  breach?: boolean;
+  /**
+   * Riding a current: the fish holds itself level, tail still, and the current carries it whole,
+   * with this many pixels a second of gentle finning added, as up the stream of bubbles.
+   */
+  ride?: number;
+  /**
+   * How much tighter than usual the fish may turn at speed, as a factor, for an agile fish in a
+   * burst of energy. It never turns tighter than keeps its body from folding (see FOLD_SAFE).
+   */
+  turn?: number;
 }
+
+/**
+ * The most a turn may bend the body, in radians of heading per body length of path. A body that
+ * follows its head round a curve bends by about its length times the turn rate over its speed, so
+ * holding the turn rate under FOLD_SAFE x speed / length keeps a tight turn at speed under about
+ * seventy degrees from snout to tail.
+ */
+export const FOLD_SAFE = 1.2;
 
 /** The stepped views of a turn through the depth, from side-on to head-on. */
 export const FACE_STEPS = [1, 0.62, 0.3, 0.15];
@@ -104,6 +126,16 @@ export class FishBody {
   private coastThreshold = 0.7;
   /** Upward drift from a swollen swim bladder, in pixels per second. */
   buoyancy = 0;
+  /** Upward drift from a current, as in the stream of bubbles from the air stone, in pixels per second. */
+  stream = 0;
+  /**
+   * Out of the water in a leap: the head flies on a falling arc and the body follows its path, until
+   * the head comes back through the surface. Only then may the body be above the water.
+   */
+  airborne = false;
+  private air = { vx: 0, vy: 0, gravity: 0, surface: 0 };
+  /** Where the head came back into the water, for the scene to splash; the creature clears it. */
+  splash: number | null = null;
   /** Extra downward pitch from swim bladder trouble. */
   headDown = 0;
   /** Whether the body is swimming under its own power. */
@@ -203,7 +235,16 @@ export class FishBody {
     if (!this.flipping) this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     this.holding = !this.limp && !!cmd.hold;
     if (this.limp) this.updateLimp(dt, b);
+    else if (this.airborne) this.fly(dt, b);
     else this.steer(dt, cmd, b, time);
+    // A current carries the whole fish up with it, keeping its shape, unless it is nosing into something
+    // or holding still to show you something; a fish riding it adds a little finning of its own.
+    const carry = this.limp || this.airborne || cmd.pin || (cmd.hold && cmd.ride === undefined) ? 0 : this.stream + (cmd.ride ?? 0);
+    if (carry > 0) {
+      const dy = Math.min(carry * dt, Math.max(0, this.y - b.top));
+      this.y -= dy;
+      for (const j of this.joints) j.y -= dy;
+    }
     this.updateDepth(dt, cmd);
     this.updateFace(dt);
     if (this.easeX) this.slide(clamp(this.easeX, -90 * dt, 90 * dt));
@@ -211,6 +252,48 @@ export class FishBody {
     this.turnRate = this.flipping ? 0 : angleDiff(this.heading, prevHeading) / Math.max(dt, 1e-4);
     this.followChain(dt);
     this.updateRhythm(dt, cmd);
+  }
+
+  /**
+   * Leaps out of the water: the head sets off at (vx, vy) pixels a second and falls back under
+   * gravity, through the surface at row `surface`. A fish mid-turn or dead does not leap.
+   */
+  leap(vx: number, vy: number, gravity: number, surface: number): boolean {
+    if (this.flipping || this.limp || this.airborne) return false;
+    this.airborne = true;
+    this.air = { vx, vy, gravity, surface };
+    this.burst = 0;
+    this.backing = false;
+    this.speed = Math.hypot(vx, vy);
+    this.heading = Math.atan2(vy, vx);
+    this.clampPitch(1.2);
+    return true;
+  }
+
+  /**
+   * In the air the head follows its arc and points along it, within the pitch the body allows; the
+   * side glass still stops it. Back through the surface, it swims on into the water, slowed.
+   */
+  private fly(dt: number, b: Bounds): void {
+    const a = this.air;
+    a.vy += a.gravity * dt;
+    this.x += a.vx * dt;
+    this.y += a.vy * dt;
+    if (this.x < b.left || this.x > b.right) {
+      this.x = clamp(this.x, b.left, b.right);
+      a.vx = 0;
+    }
+    if (a.vx !== 0) this.heading = Math.atan2(a.vy, a.vx);
+    this.clampPitch(1.2);
+    this.speed = Math.hypot(a.vx, a.vy);
+    if (a.vy > 0 && this.y > a.surface + 1) {
+      this.airborne = false;
+      this.splash = this.x;
+      // The water takes some of its way; it dives on with the rest, and bursts on down.
+      this.speed *= 0.8;
+      this.burst = 0.3;
+      this.burstTarget = this.speed;
+    }
   }
 
   /** Seconds each stepped view of a turn lasts, on average: a long body turns more slowly, a startled one fast. */
@@ -518,7 +601,7 @@ export class FishBody {
     let ay = Math.sin(desired);
     const push = (d: number) => clamp((margin - d) / margin, 0, 1);
     ax += push(this.x - b.left) * 2.2 - push(b.right - this.x) * 2.2;
-    ay += push(this.y - b.top) * 2.2 - push(b.bottom - this.y) * 2.2;
+    ay += (cmd.breach ? 0 : push(this.y - b.top) * 2.2) - push(b.bottom - this.y) * 2.2;
     desired = Math.atan2(ay, ax);
     desired += this.headDown * 0.6;
     // The heading keeps its facing: it may point up or down, never back over the top.
@@ -534,7 +617,9 @@ export class FishBody {
     const maxTurnSlow = 2.4 / (1 + this.length / 45) + 1.3 / (1 + this.length / 30);
     // Like the snake, the head turns only as it goes, along a curve no tighter than about a third of
     // its length across; a head that cannot swing round where it is cannot coil the body behind it.
-    const turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    let turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    // An agile fish in a burst turns tighter at speed, though never tighter than its body can follow unfolded.
+    if (cmd.turn && cmd.turn > 1) turnNow = Math.max(turnNow, Math.min(turnNow * cmd.turn, (FOLD_SAFE * this.speed) / this.length));
     const before = this.heading;
     this.heading += clamp(angleDiff(desired, this.heading), -turnNow * dt, turnNow * dt);
     this.heading = fromPitch(pitchOf(this.heading));
@@ -562,7 +647,7 @@ export class FishBody {
       this.speed += (cmd.speed - this.speed) * (1 - Math.exp(-dt * 2));
     } else if (this.burst > 0) {
       this.burst -= dt;
-      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5));
+      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5 * (cmd.accel ?? 1)));
     } else {
       this.speed *= Math.exp(-dt * 1.1);
       if (want > 0.4 && this.speed < want * this.coastThreshold) {
@@ -693,7 +778,8 @@ export class FishBody {
     // then, and a spine still straightening behind the snout would carry the middle up or down.
     const keep = this.holding && this.face < 1;
     layChain(this.joints, this.x, this.y, this.heading, this.segLen, keep ? 0 : this.relaxOver(dt, this.speed));
-    if (keep || this.limp || this.flipping) return;
+    // In the air the body follows the arc its head flies; straightening it there would throw the head off its arc.
+    if (keep || this.limp || this.flipping || this.airborne) return;
     // Swimming, the body follows the path its head takes, like the snake in the old game. Come to a
     // halt, it straightens itself about its middle, a small fish briskly and a big one slowly, so it
     // never rests coiled; a body folded back past a right angle straightens even while it moves.
@@ -790,6 +876,8 @@ export class FishBody {
    */
   private relaxOver(dt: number, speed: number): number {
     const slow = 1 - Math.min(1, speed / Math.max(1, this.cruise));
+    // In the air a leaping fish holds itself stiff, so its body does not trace the whole arc its head flies.
+    if (this.airborne) return 1 - Math.exp(-dt * 3);
     return this.limp ? 0 : 1 - Math.exp(-dt * (0.6 + 2.4 * slow));
   }
 

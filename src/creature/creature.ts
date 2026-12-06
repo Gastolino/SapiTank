@@ -7,21 +7,29 @@ import { clamp01 } from '../util/math';
 import { CLEAR, INK, Raster } from '../render/raster';
 import type { Pt } from '../render/raster';
 import { CORPSE_MINUTES } from '../world/constants';
+import type { Stage } from '../world/constants';
 import { hungerOf, lengthFor } from '../world/biology';
 import type { WorldState } from '../world/types';
 import {
   conditionOf,
+  dropSpeck,
   eatPellet,
   effectiveStress,
   hourOfDay,
   nightness,
+  leapReady,
+  nudgeSnail,
+  recordBurst,
+  recordLeap,
+  recordRide,
   reportFishPosition,
+  retracted,
   wantsFood,
   wishesOpen,
 } from '../world/world';
 import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
-import { BACK_HAZE, snailPlace } from '../tank/scene';
+import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
 import type { Hole } from '../tank/shapes';
@@ -33,6 +41,7 @@ import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
+import { effectiveAbilities } from '../world/abilities';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
 export const anticipationOf = (s: WorldState): number => {
@@ -46,6 +55,25 @@ export const anticipationOf = (s: WorldState): number => {
     if (until <= 1.25) a = Math.max(a, (hist[b] / max) * (1 - until / 2.5));
   }
   return clamp01(a);
+};
+
+/** How fast the stream of bubbles from the air stone lifts a small fish, in pixels a second; a big fish feels it less. */
+export const STREAM_LIFT = 14;
+
+/**
+ * The upward pull of the bubble stream on a fish whose snout is in it, in the front layer: a
+ * gentle current, strongest in the middle of the column, fading toward its edges, at the stone
+ * and toward the back, and felt less by a long fish than by a small one.
+ */
+export const streamLift = (g: TankGeom, scene: TankScene, body: FishBody, stage: Stage): number => {
+  const ax = toX(g, scene.aeratorFx);
+  const W = maxHalfWidth(body.length, stage);
+  const half = 3 + 0.4 * W;
+  const across = Math.abs(body.x - ax);
+  if (across >= half || body.z >= 0.4 || body.y <= g.surfaceY + 1 || body.y >= g.gravelY - 3) return 0;
+  const middle = 1 - (across / half) * 0.6;
+  const rising = clamp01((g.gravelY - 3 - body.y) / 6);
+  return STREAM_LIFT * middle * rising * clamp01(1 - body.z / 0.4) * Math.min(1, Math.max(0.25, 16 / body.length));
 };
 
 export class Creature {
@@ -64,6 +92,8 @@ export class Creature {
   time = 0;
   /** The fish is drawn here first, then shaded for its depth and cut to a hole it is inside. */
   private scratch = new Raster(1, 1);
+  /** The fish drawn again for the part of it above the water, in a leap. */
+  private airScratch = new Raster(1, 1);
   /** The points of interest the fish last sensed, with the holes it can enter. */
   private lastPois: Poi[] = [];
   /** When the eyes of a fish hidden in a hole next glint, and until when. */
@@ -126,7 +156,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [] };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0, drops: [], leaps: 0 };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -134,6 +164,7 @@ export class Creature {
     if (!fish.alive) this.brain.die(body, senses);
     body.buoyancy = fish.illness.swimBladder * 3;
     body.headDown = fish.illness.swimBladder * 0.8;
+    body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
     this.chooseLook(body);
     body.update(dt, cmd, senses.bounds, this.time);
@@ -159,6 +190,29 @@ export class Creature {
       this.telemetry.event('surfaced');
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
+    for (const id of out.nudges) if (nudgeSnail(s, id)) this.telemetry.event('nudged');
+    for (let i = 0; i < out.leaps; i++) {
+      recordLeap(s);
+      scene.splash(body.x, 0.5);
+      this.telemetry.event('leapt');
+    }
+    // Back through the surface from a leap: a splash where it fell in.
+    if (body.splash !== null) {
+      scene.splash(body.splash, 1);
+      body.splash = null;
+    }
+    for (const d of out.drops) {
+      dropSpeck(s, fromXAt(g, d.x, d.z), d.z);
+      this.telemetry.event('built');
+    }
+    for (let i = 0; i < out.rides; i++) {
+      recordRide(s);
+      this.telemetry.event('rode');
+    }
+    for (const strength of out.bursts) {
+      recordBurst(s, strength);
+      this.telemetry.event('burst');
+    }
     this.reportTimer -= dt;
     if (this.reportTimer <= 0) {
       this.reportTimer = 1;
@@ -213,7 +267,7 @@ export class Creature {
     }
     for (const n of s.snails) {
       const at = snailPlace(g, n, s);
-      pois.push({ key: `snail:${n.id}`, x: at.x, y: at.y - 2, kind: 'snail', cover: false, z: n.z >= 0.5 ? 1 : 0 });
+      pois.push({ key: `snail:${n.id}`, x: at.x, y: at.y - 2, kind: 'snail', cover: false, z: n.z >= 0.5 ? 1 : 0, id: n.id, retracted: retracted(s, n) });
     }
     pois.push({ key: 'aerator', x: toX(g, scene.aeratorFx), y: g.gravelY - 12, kind: 'aerator', cover: false, z: 0 });
     this.lastPois = pois;
@@ -252,6 +306,13 @@ export class Creature {
       // In a view where the owner cannot be asked, the fish does not ask either.
       want: wishesOpen(s) && this.askable ? s.want?.kind ?? null : null,
       askX: this.askX,
+      abilities: effectiveAbilities(fish, s.ledger),
+      rides: fish.habits.rides,
+      mounds: s.mounds.map((m) => {
+        const sh = moundShape(g, m);
+        return { x: sh.x, y: sh.base, z: m.z, size: m.size };
+      }),
+      leapReady: leapReady(s),
     };
   }
 
@@ -286,6 +347,27 @@ export class Creature {
     this.lookScale = [1, 0.91, BACK_SCALE][this.depthLook] * (1 - Math.min(0.45, inside * 1.3));
     body.snoutTurn = this.turnsAtSnout;
     body.drawScale = this.lookScale;
+  }
+
+  /**
+   * Whether any of the fish is above the water's surface in a leap, in the air or with its tail still
+   * out as it falls back in. A fish swimming at the surface stays under it, as it always has.
+   */
+  aboveWater(g: TankGeom): boolean {
+    const body = this.body;
+    return !!body && (body.airborne || (this.brain.current === 'leap' && body.joints.some((j) => j.y < g.surfaceY + 2)));
+  }
+
+  /**
+   * Draws again the part of the fish that is above the water, over the air the foreground paints
+   * above the surface, so a leaping fish shows against it. The surface line stays in front of it
+   * where the fish crosses it.
+   */
+  drawAboveWater(r: Raster, s: WorldState, g: TankGeom, pointer: Pt | null): void {
+    if (this.airScratch.w !== r.w || this.airScratch.h !== r.h) this.airScratch.resize(r.w, r.h);
+    this.airScratch.clear(CLEAR);
+    this.draw(this.airScratch, s, pointer);
+    r.drawHazed(this.airScratch, 0, (_x, y) => y < g.surfaceY);
   }
 
   /** The box the drawn fish covers, roughly, padded for fins. */
@@ -398,6 +480,11 @@ export class Creature {
     const hole = inside > 0 && den ? this.lastPois.find((p) => p.key === den.key)?.hole ?? null : null;
     if (!hole) {
       drawFish(r, view, look, lookAt, this.time);
+      // A speck of gravel it carries shows as a dot just in front of its snout.
+      if (this.brain.carrying && fish.alive) {
+        const snout = view.joints[0];
+        r.seti(Math.round(snout.x + Math.cos(body.heading) * 1.5 * scale), Math.round(snout.y + Math.sin(body.heading) * 1.5 * scale), INK);
+      }
       return;
     }
     // Inside a hole, only what the opening shows is drawn.

@@ -251,6 +251,17 @@ export class Hud {
     return h ? { x: h.x + h.w / 2, y: h.y + h.h / 2 } : null;
   }
 
+  /**
+   * Whether a point, in UI pixels, is the HUD's: on or right beside a control, or anywhere while
+   * a panel is open or a mode gives the pointer a job (feeding, placing, trimming, arranging).
+   * A cursor there is the owner using the HUD, not something in the water for the fish to chase.
+   */
+  covers(x: number, y: number): boolean {
+    if (this.panel !== 'none' || this.feedMode || this.trimMode || this.arranging || this.forgetting) return true;
+    if (this.placing || this.placingStored !== null || this.placingWish !== null) return true;
+    return this.hits.some((h) => x >= h.x - 3 && y >= h.y - 3 && x < h.x + h.w + 3 && y < h.y + h.h + 3);
+  }
+
   /** The labels of the controls in the last frame, for checks. */
   labels(): string[] {
     return this.hits.flatMap((h) => (h.label ? [h.label] : []));

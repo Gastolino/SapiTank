@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
-import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt } from '../src/tank/geom';
-import { TankScene } from '../src/tank/scene';
-import { Creature } from '../src/creature/creature';
+import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt, toX } from '../src/tank/geom';
+import { TankScene, moundShape, snailPlace } from '../src/tank/scene';
+import { Creature, streamLift } from '../src/creature/creature';
 import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
 import type { Bounds, MoveCommand } from '../src/creature/body';
 import { maxHalfWidth } from '../src/creature/fishRender';
@@ -450,5 +450,323 @@ describe('an offer', () => {
       } else expect(step(20, looks)).toBe(true);
     }
     expect(resting).toBeGreaterThan(0);
+  });
+});
+
+/** A seeded stand-in for Math.random, so a test of motion that forces rare acts sees the same run every time. */
+const seeded = (seed: number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** The most the spine turns from the way the snout points, along the body. */
+const foldOf = (b: FishBody): number => {
+  let f = 0;
+  for (let i = 1; i < JOINTS; i++) f = Math.max(f, Math.abs(angleDiff(Math.atan2(b.joints[i - 1].y - b.joints[i].y, b.joints[i - 1].x - b.joints[i].x), b.heading)));
+  return f;
+};
+
+describe('bursts of energy', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('dash, turn sharply and dash again without folding the body, at every stage, practised or not', () => {
+    Math.random = seeded(5);
+    for (const growth of [1, 9, 22, 45])
+      for (const practice of [0, 0.9]) {
+        const { s, g, scene, c, step } = tank(23, 10, growth);
+        s.fish!.abilities = { speed: practice, stamina: practice, agility: practice };
+        Object.assign(s.fish!.traits, { playfulness: 0.85, activity: 0.8 });
+        const folds: number[] = [];
+        let bursts = 0;
+        let peak = 0;
+        for (let k = 0; k < 8; k++) {
+          step(1.5);
+          const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; dashReadyAt: number };
+          br.dashReadyAt = 0;
+          br.force('dash', 'done', c.body!, c.senses(s, g, scene, null, null));
+          for (let f = 0; f < 600 && c.brain.current === 'dash'; f++) {
+            const out = c.update(1 / 60, s, g, scene, null, null, 1);
+            scene.update(1 / 60, s, g);
+            bursts += out.bursts.length;
+            const b = c.body!;
+            peak = Math.max(peak, b.speed / b.cruise);
+            if (!b.flipping) folds.push(foldOf(b));
+          }
+        }
+        folds.sort((a, b) => a - b);
+        // Never folded as far as the earlier probes' worst (150 degrees), and past a right angle less
+        // often than in ordinary swimming, which the probes found at 2 to 5 per cent of frames.
+        expect(folds[folds.length - 1]).toBeLessThan((5 * Math.PI) / 6);
+        expect(folds.filter((f) => f > Math.PI / 2).length / folds.length).toBeLessThan(0.03);
+        expect(bursts).toBeGreaterThan(4);
+        expect(peak).toBeGreaterThan(practice ? 3 : 2);
+        // Bursts it finishes train its stamina.
+        expect(s.fish!.abilities.stamina).toBeGreaterThan(practice ? practice * 0.99 : 0);
+      }
+  });
+});
+
+describe('a mouse cursor in the water, on a computer', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  /** Runs a fish of a temperament for some minutes with a cursor resting in the water, moving or still; on a phone no finger is down. */
+  const withCursor = (traits: Partial<Record<'boldness' | 'playfulness' | 'curiosity', number>>, how: 'moving' | 'still' | 'touch', minutes = 2) => {
+    const { s, g, scene, c } = tank(23, 10, 22);
+    Object.assign(s.fish!.traits, traits);
+    let chasing = 0;
+    let frames = 0;
+    let near = 0;
+    const gaps: number[] = [];
+    const folds: number[] = [];
+    let inPlace = 0;
+    let was = false;
+    let from: { x: number; y: number } | null = null;
+    for (let f = 0; f < minutes * 3600; f++) {
+      const t = f / 60;
+      const p = how === 'moving' ? { x: 128 + 70 * Math.sin(t * 1.3), y: 75 + 30 * Math.sin(t * 0.9), idleFor: 0 } : { x: 110, y: 80, idleFor: t };
+      const pv = how === 'touch' ? null : { ...p, down: false, dragging: false, hover: true };
+      c.sync(s, g, scene);
+      c.update(1 / 60, s, g, scene, pv, null, 1);
+      scene.update(1 / 60, s, g);
+      if (f % 60 === 0) advance(s, 1, { ownerPresent: true });
+      const b = c.body!;
+      frames++;
+      const gap = Math.hypot(b.x - p.x, b.y - p.y);
+      if (c.brain.current === 'chase') {
+        chasing++;
+        gaps.push(gap);
+        if (!b.flipping) folds.push(foldOf(b));
+      }
+      if (gap < 20 + b.length * 0.3) near++;
+      const mid = { x: b.joints[MID_PIVOT].x, y: b.joints[MID_PIVOT].y };
+      if (b.flipping && !was && from && Math.hypot(mid.x - from.x, mid.y - from.y) < 0.5 * b.length) inPlace++;
+      if (!b.flipping && was) from = mid;
+      was = b.flipping;
+    }
+    gaps.sort((a, b) => a - b);
+    const at = (q: number) => gaps[Math.floor(q * (gaps.length - 1))] ?? Infinity;
+    return { chasing: chasing / frames, near: near / frames, gap: at(0.5), closest: at(0.1), folds, inPlace, minutes };
+  };
+
+  it('is chased in short bursts by a playful fish, which tires of it, without folding or twirling', () => {
+    Math.random = seeded(7);
+    const m = withCursor({ boldness: 0.75, playfulness: 0.9, curiosity: 0.6 }, 'moving', 3);
+    expect(m.chasing).toBeGreaterThan(0.05);
+    // It tires of it: not endless.
+    expect(m.chasing).toBeLessThan(0.6);
+    expect(Math.max(...m.folds)).toBeLessThan((5 * Math.PI) / 6);
+    expect(m.folds.filter((f) => f > Math.PI / 2).length / m.folds.length).toBeLessThan(0.05);
+    // No more turns on the spot than ordinary swimming makes, about one a minute.
+    expect(m.inPlace / m.minutes).toBeLessThan(2.5);
+  });
+
+  it('draws a bold fish to look at a still cursor near it, and keeps a shy fish away', () => {
+    Math.random = seeded(9);
+    const bold = withCursor({ boldness: 0.85, playfulness: 0.3, curiosity: 0.8 }, 'still');
+    const shy = withCursor({ boldness: 0.1, playfulness: 0.3, curiosity: 0.8 }, 'still');
+    expect(bold.chasing).toBeGreaterThan(0.05);
+    // The bold fish comes up close to it; the shy one keeps well away (over seeds, medians of 14 to 34
+    // pixels against 49 to 72).
+    expect(bold.gap).toBeLessThan(40);
+    expect(shy.gap).toBeGreaterThan(40);
+    expect(bold.gap).toBeLessThan(0.7 * shy.gap);
+  });
+
+  it('is left alone on a phone, where only a finger held in the water leads the fish', () => {
+    Math.random = seeded(11);
+    const m = withCursor({ boldness: 0.85, playfulness: 0.9 }, 'touch');
+    expect(m.chasing).toBe(0);
+  });
+});
+
+describe('a snail', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('is watched from close by, facing it, and nudged by a bold, playful fish, which sends it into its shell', () => {
+    Math.random = seeded(13);
+    const { s, g, scene, c, step } = tank(23, 10, 9);
+    Object.assign(s.fish!.traits, { boldness: 0.9, playfulness: 0.95, curiosity: 0.9 });
+    // The creature makes the fish's brain on its first frame.
+    step(1);
+    const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; sub: number; novelty: Record<string, number>; poi: { key: string } | null; lastCheck: number };
+    let watching = 0;
+    let facing = 0;
+    const folds: number[] = [];
+    for (let k = 0; k < 8 && !s.fish!.habits.nudges; k++) {
+      step(1);
+      for (const key of Object.keys(br.novelty)) br.novelty[key] = 1;
+      br.force('snail', 'done', c.body!, c.senses(s, g, scene, null, null));
+      // Nothing better comes along on its way.
+      br.lastCheck = 1e9;
+      for (let f = 0; f < 1800 && c.brain.current === 'snail'; f++) {
+        step(1 / 60);
+        const b = c.body!;
+        const p = br.poi ? c.senses(s, g, scene, null, null).pois.find((q) => q.key === br.poi!.key) : undefined;
+        if (!b.flipping) folds.push(foldOf(b));
+        if (br.sub === 1 && p) {
+          watching++;
+          if ((p.x - b.x) * b.facing > 0) facing++;
+        }
+      }
+    }
+    expect(s.fish!.habits.nudges).toBeGreaterThan(0);
+    expect(s.snails.some((n) => (n.retractedUntil ?? 0) > s.simTime)).toBe(true);
+    // While it watches, its head is turned to the snail.
+    expect(facing / watching).toBeGreaterThan(0.8);
+    expect(Math.max(...folds)).toBeLessThan((5 * Math.PI) / 6);
+  });
+});
+
+describe('the stream of bubbles from the air stone', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('lifts a fish in it, a small one more than a big one, and not one at the back or beside it', () => {
+    const g = makeGeom(225, 160, 22, 7);
+    const scene = new TankScene();
+    const ax = toX(g, scene.aeratorFx);
+    const at = (x: number, length: number, z = 0) => {
+      const b = new FishBody(x, (g.surfaceY + g.gravelY) / 2, length, 0, 7);
+      b.z = z;
+      return streamLift(g, scene, b, length > 40 ? 'adult' : 'juvenile');
+    };
+    expect(at(ax, 20)).toBeGreaterThan(5);
+    expect(at(ax, 64)).toBeGreaterThan(0);
+    expect(at(ax, 64)).toBeLessThan(at(ax, 20));
+    expect(at(ax + 20, 20)).toBe(0);
+    expect(at(ax, 20, 1)).toBe(0);
+    // A current carries the whole fish: its shape does not change as it rises.
+    const b = new FishBody(ax, 90, 26, 0, 7);
+    const bounds: Bounds = { left: 4, right: 220, top: 12, bottom: 120, glassLeft: 2, glassRight: 222 };
+    const shape = () => b.joints.map((j) => j.y - b.y);
+    for (let f = 0; f < 30; f++) b.update(1 / 60, { tx: b.x, ty: b.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, hold: true }, bounds, f / 60);
+    const before = shape();
+    const y0 = b.y;
+    b.stream = 10;
+    for (let f = 30; f < 90; f++) b.update(1 / 60, { tx: b.x, ty: b.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, hold: true, ride: 0 }, bounds, f / 60);
+    expect(y0 - b.y).toBeGreaterThan(9);
+    const after = shape();
+    expect(Math.max(...after.map((v, i) => Math.abs(v - before[i])))).toBeLessThan(0.5);
+  });
+
+  it('is ridden level to the surface by a playful fish, which counts the ride', () => {
+    Math.random = seeded(17);
+    for (const growth of [9, 22]) {
+      const { s, g, scene, c, step } = tank(11, 10, growth);
+      Object.assign(s.fish!.traits, { playfulness: 0.9 });
+      step(1);
+      const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; sub: number; lastCheck: number };
+      br.force('ride', 'done', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      const folds: number[] = [];
+      expect(step(60, () => {
+        if (br.sub === 1 && !c.body!.flipping) folds.push(foldOf(c.body!));
+        return s.fish!.habits.rides > 0;
+      })).toBe(true);
+      // Carried up whole, it barely bends as it rides.
+      folds.sort((a, b) => a - b);
+      expect(folds[Math.floor(folds.length / 2)]).toBeLessThan(0.2);
+      expect(c.body!.y).toBeLessThan(g.surfaceY + 12);
+    }
+  });
+});
+
+describe('a speck of gravel', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('is carried in the mouth to a spot and dropped there, where a mound grows that snails climb over', () => {
+    Math.random = seeded(19);
+    const { s, g, scene, c, step } = tank(11, 10, 9);
+    step(1);
+    const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
+    let carried = 0;
+    for (let k = 0; k < 3; k++) {
+      br.force('carry', 'speck', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      expect(step(30, () => {
+        if (c.brain.carrying) carried++;
+        return c.brain.current !== 'carry';
+      })).toBe(true);
+    }
+    expect(carried).toBeGreaterThan(0);
+    // All three went to the same favourite spot.
+    expect(s.mounds).toHaveLength(1);
+    expect(s.fish!.habits.specks).toBe(3);
+    // A snail crawling where a mound stands goes over it.
+    const m = s.mounds[0];
+    m.size = 1;
+    const sh = moundShape(g, m);
+    const n = { ...s.snails[0], z: m.z, zTarget: m.z };
+    const left = leftAt(g, m.z);
+    n.p = 0.25 + (0.5 * (sh.x - left)) / (rightAt(g, m.z) - left);
+    expect(snailPlace(g, n, s).y).toBeLessThan(floorAt(g, m.z) - 1 - sh.h * 0.8);
+  });
+});
+
+describe('a leap', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('carries the fish out of the water on an arc and back in cleanly; only in a leap is it above the surface', () => {
+    Math.random = seeded(23);
+    for (const growth of [4, 22]) {
+      const { s, g, scene, c, step } = tank(11, 10, growth);
+      s.fish!.abilities = { speed: 0.95, stamina: 0.9, agility: 0.95 };
+      Object.assign(s.fish!.traits, { boldness: 0.8, playfulness: 0.85 });
+      // Swimming as usual first: its snout never leaves the water.
+      let snoutOut = 0;
+      step(30, () => {
+        if (c.body!.y < g.surfaceY && c.brain.current !== 'leap') snoutOut++;
+        return false;
+      });
+      expect(snoutOut).toBe(0);
+      const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
+      br.force('leap', 'done', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      let highest = Infinity;
+      let maxFold = 0;
+      const flew = step(20, () => {
+        const b = c.body!;
+        if (b.airborne) highest = Math.min(highest, b.y);
+        if (c.brain.current === 'leap' && !b.flipping) maxFold = Math.max(maxFold, foldOf(b));
+        return s.fish!.habits.leaps > 0 && !b.airborne && b.y > g.surfaceY;
+      });
+      expect(flew).toBe(true);
+      // Its snout cleared the surface, within the air above the water.
+      expect(highest).toBeLessThan(g.surfaceY - 2);
+      expect(highest).toBeGreaterThan(0);
+      expect(maxFold).toBeLessThan((5 * Math.PI) / 6);
+      // Back in, its whole body is under the surface again within a couple of seconds, and stays there.
+      expect(step(2.5, () => c.body!.joints.every((j) => j.y > g.surfaceY - 0.5))).toBe(true);
+      let out = 0;
+      step(10, () => {
+        if (!c.body!.airborne && c.body!.y < g.surfaceY) out++;
+        return false;
+      });
+      expect(out).toBe(0);
+      expect(s.events.some((e) => e.text === 'T LEAPT OUT OF THE WATER.')).toBe(true);
+    }
   });
 });

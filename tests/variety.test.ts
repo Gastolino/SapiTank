@@ -706,8 +706,10 @@ describe('temperament drifts with care', () => {
     const month = keep(28, { visit: true }).fish!;
     expect(month.traits.boldness).toBeGreaterThan(week.traits.boldness + 0.05);
     expect(month.traits.sociability).toBeGreaterThan(born.sociability + 0.1);
-    // The rest of its temperament stays as it hatched.
-    for (const k of ['activity', 'curiosity', 'playfulness', 'greed', 'depth'] as const) expect(month.traits[k]).toBe(born[k]);
+    // The rest of its temperament stays as it hatched, but for its curiosity, which a tank left the same for weeks dulls a little.
+    for (const k of ['activity', 'playfulness', 'greed', 'depth'] as const) expect(month.traits[k]).toBe(born[k]);
+    expect(month.traits.curiosity).toBeLessThan(born.curiosity);
+    expect(month.traits.curiosity).toBeGreaterThan(born.curiosity - 0.2);
   });
 
   it('makes a neglected or frightened fish shyer, and leaves alone a fish’s wish for company', () => {

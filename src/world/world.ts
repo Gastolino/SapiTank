@@ -42,8 +42,10 @@ import {
 import type { NutritionParts } from './biology';
 import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
+import { effectiveAbilities, fadeAbilities, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import type {
   Layer,
+  Mound,
   Snail,
   AdultForm,
   CareEntry,
@@ -208,6 +210,7 @@ export const createWorld = (seed: number, nowMs: number, tzOffsetMin: number): W
     plants: [],
     snails: [],
     decor: [],
+    mounds: [],
     pellets: [],
     pearls: 10,
     nextId: 0,
@@ -301,7 +304,11 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   stageLog: [{ stage: 'fry', t: s.simTime }],
   eggDays: (s.simTime - egg.laidAt) / 86_400_000,
   unwell: false,
+  abilities: noAbilities(),
+  habits: noHabits(),
 });
+
+export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0, specks: 0, leaps: 0 });
 
 // ---------------------------------------------------------------- derived values
 
@@ -655,6 +662,8 @@ const rollLedger = (s: WorldState, h: number): void => {
     L.pearlMealsToday = 0;
     L.gamesToday = 0;
     L.startlesToday = 0;
+    L.staminaToday = 0;
+    L.leapsToday = 0;
   }
 };
 
@@ -834,6 +843,10 @@ const stepFish = (s: WorldState, h: number, ctx: StepContext): number => {
 
   // Temperament drifts slowly with how the fish is kept.
   driftTraits(s, fish, h, nutrition);
+  // What it practised fades without practice, by half in about three weeks.
+  fadeAbilities(fish.abilities, h);
+  // While nobody watches, a fish that builds goes on adding to its favourite mound, slowly, by day.
+  if (!ctx.ownerPresent) growMoundAway(s, fish, h);
 
   // The juvenile's care decides the adult form.
   if (fish.stage === 'juvenile') {
@@ -1006,17 +1019,37 @@ export const driftTraits = (s: WorldState, fish: FishState, h: number, nutrition
   const neglect = Math.max(clamp01((hoursSinceOwner(s) - 24) / 48), clamp01((0.6 - nutrition) / 0.4));
   const fright = Math.max(clamp01(fish.acuteStress / 0.25), clamp01((L.startlesToday ?? 0) / 6));
   const step = (TRAIT_DRIFT_PER_DAY * h) / 24;
-  const born = fish.genes.traits;
-  const move = (k: keyof Traits, by: number): void => {
-    const lo = Math.max(0.05, born[k] - TRAIT_DRIFT_REACH);
-    const hi = Math.min(0.95, born[k] + TRAIT_DRIFT_REACH);
-    // A trait already outside its reach (an older save, a developer's change) is only drawn back toward it.
-    const v = fish.traits[k] + clamp(by, -1, 1) * step;
-    fish.traits[k] = v < lo ? Math.max(v, Math.min(fish.traits[k], lo)) : v > hi ? Math.min(v, Math.max(fish.traits[k], hi)) : v;
-  };
+  const move = (k: keyof Traits, by: number): void => shiftTrait(fish, k, clamp(by, -1, 1) * step);
   move('boldness', warmth - neglect - fright);
   // Company makes it seek company; being left alone does not make it want company less.
   move('sociability', warmth);
+  // A tank that has stayed the same for many days dulls its curiosity, slowly.
+  const unchangedDays = (s.simTime - Math.max(L.lastDecorAt ?? fish.bornAt, fish.bornAt)) / 86_400_000;
+  if (unchangedDays > CURIOSITY_STALE_DAYS) move('curiosity', -0.5);
+};
+
+/**
+ * Moves a trait by `by`, never further than its reach from the temperament the fish hatched
+ * with. A trait already outside its reach (an older save, a developer's change) is only
+ * drawn back toward it.
+ */
+const shiftTrait = (fish: FishState, k: keyof Traits, by: number): void => {
+  const born = fish.genes.traits;
+  const lo = Math.max(0.05, born[k] - TRAIT_DRIFT_REACH);
+  const hi = Math.min(0.95, born[k] + TRAIT_DRIFT_REACH);
+  const v = fish.traits[k] + by;
+  fish.traits[k] = v < lo ? Math.max(v, Math.min(fish.traits[k], lo)) : v > hi ? Math.min(v, Math.max(fish.traits[k], hi)) : v;
+};
+
+/** Days a tank may stay the same before the fish's curiosity begins to dull. */
+export const CURIOSITY_STALE_DAYS = 5;
+/** How much each new thing the fish meets, a wish it took or a new decoration, wakes its curiosity. */
+export const CURIOSITY_BUMP = 0.02;
+
+/** Something new came into the fish's life: its curiosity grows a little, within the reach of the drift. */
+export const meetNew = (s: WorldState): void => {
+  const fish = s.fish;
+  if (fish?.alive) shiftTrait(fish, 'curiosity', CURIOSITY_BUMP);
 };
 
 const mutate = (s: WorldState, traits: Traits): Traits => {
@@ -1180,6 +1213,26 @@ const SNAIL_Z_RATE = 0.017;
 /** How far ahead along its path a snail looks for another: far enough to change layer before they meet. */
 const SNAIL_AHEAD = 0.09;
 
+/** Whether a snail is pulled into its shell now. */
+export const retracted = (s: WorldState, n: Snail): boolean => s.simTime < (n.retractedUntil ?? 0);
+
+/**
+ * A fish nudged a snail with its snout. The snail pulls into its shell and stays put for some
+ * seconds, by its id and the clock rather than the dice; it comes to no harm. A fish that nudges
+ * often makes the snails wary, and wary snails keep to the far glass at the back. Returns
+ * whether the nudge landed: a snail already in its shell is left alone.
+ */
+export const nudgeSnail = (s: WorldState, id: number): boolean => {
+  const n = s.snails.find((x) => x.id === id);
+  const fish = s.fish;
+  if (!n || !fish?.alive || retracted(s, n)) return false;
+  n.retractedUntil = s.simTime + (8 + 10 * hashUnit(`${n.id}|tuck|${Math.floor(s.simTime / 1000)}`)) * 1000;
+  fish.habits.nudges += 1;
+  s.snailWary = Math.min(1, (s.snailWary ?? 0) + 0.2);
+  if (s.snailWary > 0.5 && n.zTarget < 0.5 && laneFree(s, n, 1)) n.zTarget = 1;
+  return true;
+};
+
 /** Each snail keeps its own pace, from its id rather than the dice, so snails crawling together drift apart. */
 const snailSpeed = (n: Snail): number => SNAIL_SPEED * (0.85 + 0.3 * ((n.id * 0.6180339887) % 1));
 const laneOf = (n: Snail): Layer => (n.zTarget > 0.5 ? 1 : 0);
@@ -1204,8 +1257,8 @@ const passSnails = (s: WorldState): void => {
       if (Math.abs(a.z - a.zTarget) > 0.05 || Math.abs(b.z - b.zTarget) > 0.05) continue;
       const gap = b.p - a.p;
       if (Math.abs(gap) > SNAIL_AHEAD) continue;
-      const va = s.simTime < a.pauseUntil ? 0 : a.dir * snailSpeed(a);
-      const vb = s.simTime < b.pauseUntil ? 0 : b.dir * snailSpeed(b);
+      const va = s.simTime < a.pauseUntil || retracted(s, a) ? 0 : a.dir * snailSpeed(a);
+      const vb = s.simTime < b.pauseUntil || retracted(s, b) ? 0 : b.dir * snailSpeed(b);
       // Closing in, or already on top of each other.
       if (gap * (va - vb) <= 0 && Math.abs(gap) > 0.006) continue;
       const first = va === 0 ? b : vb === 0 ? a : Math.sign(va) !== Math.sign(vb) ? (a.size <= b.size ? a : b) : Math.abs(va) > Math.abs(vb) ? a : b;
@@ -1221,6 +1274,7 @@ const passSnails = (s: WorldState): void => {
 
 const stepSnails = (s: WorldState, dt: number, h: number): void => {
   const w = s.water;
+  if (s.snailWary) s.snailWary = s.snailWary < 1e-4 ? 0 : s.snailWary * Math.exp(-h / 48);
   const tier = tankTier(s);
   const total = s.snails.reduce((a, n) => a + n.size, 0) || 1;
   const algaeEaten = w.algae * 0.0006 * total * h;
@@ -1241,6 +1295,8 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
       n.food -= 0.25;
       babies.push(n.p);
     }
+    // Pulled into its shell after a nudge, it stays where it is until it dares come out.
+    if (retracted(s, n)) continue;
     // A snail changing layer glides across in a few minutes.
     if (n.z !== n.zTarget) n.z = n.zTarget > n.z ? Math.min(n.zTarget, n.z + SNAIL_Z_RATE * dt) : Math.max(n.zTarget, n.z - SNAIL_Z_RATE * dt);
     if (s.simTime < n.pauseUntil) continue;
@@ -1256,7 +1312,9 @@ const stepSnails = (s: WorldState, dt: number, h: number): void => {
       n.pauseUntil = s.simTime + range(s.rng, 30, 300) * 1000;
       if (chance(s.rng, 0.5)) n.dir = n.dir === 1 ? -1 : 1;
       // Now and then a resting snail wanders to the other layer; the hour and its id decide, not the dice.
-      if ((n.id + Math.floor(s.simTime / 3_600_000)) % 5 === 0) n.zTarget = n.zTarget > 0.5 ? 0 : 1;
+      // Snails grown wary of a fish that nudges them stay on the far glass at the back.
+      const wary = (s.snailWary ?? 0) > 0.5;
+      if ((n.id + Math.floor(s.simTime / 3_600_000)) % 5 === 0 && !(wary && n.zTarget > 0.5)) n.zTarget = n.zTarget > 0.5 ? 0 : 1;
     }
   }
   passSnails(s);
@@ -1385,11 +1443,15 @@ export const vacuumGravel = (s: WorldState, auto = false): string => {
   s.pellets = s.pellets.filter((p) => p.settledAt === null);
   const worth = w.detritus + removed > 0.5;
   w.detritus *= 0.25;
+  // The vacuum levels the fish's mounds; it will start again.
+  const levelled = s.mounds.length > 0;
+  s.mounds = [];
+  const and = levelled ? ' AND LEVELLED THE MOUNDS' : '';
   if (worth) {
     grantPearls(s, 1, 'vacuum');
-    return 'VACUUMED THE GRAVEL. +1 PEARL.';
+    return `VACUUMED THE GRAVEL${and}. +1 PEARL.`;
   }
-  return 'VACUUMED THE GRAVEL.';
+  return `VACUUMED THE GRAVEL${and}.`;
 };
 
 export const wipeGlass = (s: WorldState, auto = false): string => {
@@ -1550,6 +1612,7 @@ export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; 
     if (id === 'rock' || id.startsWith('seed-')) {
       s.ledger.lastDecorAt = s.simTime;
       settleWant(s);
+      meetNew(s);
     }
   }
   return result;
@@ -1604,10 +1667,14 @@ const buyItem = (s: WorldState, id: ShopId, fx: number, z: number): { ok: boolea
   }
 };
 
-/** Records a finished mini-game and returns the pearls it earned. */
-export const recordGame = (s: WorldState, score: number): number => {
+/**
+ * Records a finished mini-game and returns the pearls it earned. Chasing the
+ * bubbles trains the fish's speed and agility, by how well the game went.
+ */
+export const recordGame = (s: WorldState, score: number, fishScore = 0): number => {
   const L = s.ledger;
   const pearls = L.gamesToday < 3 ? Math.min(5, Math.floor(score / 8)) : Math.min(1, Math.floor(score / 16));
+  if (s.fish?.alive) practiseFromGame(s.fish.abilities, score, fishScore, L.gamesToday);
   L.gamesToday += 1;
   settleWant(s);
   grantPearls(s, pearls, 'game');
@@ -1615,6 +1682,89 @@ export const recordGame = (s: WorldState, score: number): number => {
   logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
+};
+
+/** What a fish must be able to do, at least, to leap out of the water: reachable only with practice from games. */
+export const LEAP_SPEED = 0.7;
+export const LEAP_AGILITY = 0.65;
+/** Only a bold and playful fish leaps. */
+export const LEAP_TEMPER = 0.5;
+/** A leap stays rare: a few a day at most, and hours apart. */
+export const LEAPS_PER_DAY = 3;
+export const LEAP_COOLDOWN_H = 2;
+
+/**
+ * Whether the fish could leap out of the water now: a bold, playful fish whose practised speed and
+ * agility are high (an unpractised fish has barely half what it needs), by day, no more than a few
+ * times a day and hours apart. The fish itself decides when, and seldom does.
+ */
+export const leapReady = (s: WorldState): boolean => {
+  const fish = s.fish;
+  if (!fish?.alive || !isLightOn(s)) return false;
+  if (fish.traits.boldness < LEAP_TEMPER || fish.traits.playfulness < LEAP_TEMPER) return false;
+  if ((s.ledger.leapsToday ?? 0) >= LEAPS_PER_DAY) return false;
+  if (fish.habits.lastLeapAt !== undefined && s.simTime - fish.habits.lastLeapAt < LEAP_COOLDOWN_H * 3_600_000) return false;
+  const eff = effectiveAbilities(fish, s.ledger);
+  return eff.speed >= LEAP_SPEED && eff.agility >= LEAP_AGILITY;
+};
+
+/** The fish leapt out of the water. The first time is something the owner hears about. */
+export const recordLeap = (s: WorldState): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  fish.habits.leaps += 1;
+  fish.habits.lastLeapAt = s.simTime;
+  s.ledger.leapsToday = (s.ledger.leapsToday ?? 0) + 1;
+  if (fish.habits.leaps === 1) {
+    emit(s, 'info', `${label(fish)} LEAPT OUT OF THE WATER.`);
+    turningPoint(s, 'leap', `${label(fish)} LEAPT OUT OF THE WATER.`);
+  }
+};
+
+/** The most mounds the fish keeps at once, and what one speck of gravel adds to a mound. */
+export const MAX_MOUNDS = 3;
+export const SPECK = 0.02;
+/** What a building fish adds to its favourite mound in a day of daylight while nobody watches, at most. */
+export const MOUND_PER_DAY = 0.06;
+/** How near, as a share of the width, a dropped speck must land to a mound to add to it. */
+const MOUND_REACH = 0.05;
+
+/**
+ * The fish dropped a speck of gravel it carried at fx in layer z: it adds to the mound there, or
+ * starts a new one if the tank has fewer than MAX_MOUNDS, or else goes on the nearest in that layer.
+ * A mound grows over days, not minutes.
+ */
+export const dropSpeck = (s: WorldState, fx: number, z: number): void => {
+  const fish = s.fish;
+  if (!fish?.alive) return;
+  const layer = layerOf(z);
+  fx = clamp(fx, 0.04, 0.96);
+  const same = s.mounds.filter((m) => m.z === layer);
+  const nearest = same.reduce<Mound | null>((a, m) => (!a || Math.abs(m.fx - fx) < Math.abs(a.fx - fx) ? m : a), null);
+  if (nearest && (Math.abs(nearest.fx - fx) < MOUND_REACH || s.mounds.length >= MAX_MOUNDS)) nearest.size = Math.min(1, nearest.size + SPECK);
+  else if (s.mounds.length < MAX_MOUNDS) s.mounds.push({ fx, z: layer, size: SPECK });
+  fish.habits.specks += 1;
+};
+
+/** The fish's favourite mound: the biggest it has built. */
+export const favouriteMound = (s: WorldState): Mound | null => s.mounds.reduce<Mound | null>((a, m) => (!a || m.size > a.size ? m : a), null);
+
+/** Away from the owner, a fish given to building adds to its favourite mound a little, by day. */
+const growMoundAway = (s: WorldState, fish: FishState, h: number): void => {
+  const fav = favouriteMound(s);
+  if (!fav || !isLightOn(s)) return;
+  const builder = clamp01((fish.traits.curiosity + fish.traits.greed) / 2);
+  fav.size = Math.min(1, fav.size + (MOUND_PER_DAY * builder * h) / 12);
+};
+
+/** The fish rode the bubble stream up to the surface; it learns to, and each ride makes the next more likely. */
+export const recordRide = (s: WorldState): void => {
+  if (s.fish?.alive) s.fish.habits.rides += 1;
+};
+
+/** The fish made a burst of energy on its own, which trains its stamina a little; strength is how full a burst it was. */
+export const recordBurst = (s: WorldState, strength = 1): void => {
+  if (s.fish?.alive) practiseFromBurst(s.fish.abilities, s.ledger, strength);
 };
 
 export const recordTap = (s: WorldState, startled: boolean): void => {

@@ -1,7 +1,8 @@
 import { genomeOf } from './genome';
-import { SCHEMA, advance, createWorld, freshDay, freshSeed, wishHasHole } from './world';
+import { SCHEMA, advance, createWorld, freshDay, freshSeed, noHabits, wishHasHole } from './world';
 import { clamp01 } from '../util/math';
 import { needDaily } from './biology';
+import { noAbilities } from './abilities';
 import type { WorldEvent, WorldState } from './types';
 import { SANDBOX } from './sandbox';
 
@@ -65,6 +66,13 @@ export const migrate = (state: WorldState): WorldState => {
   s.wishes ??= [];
   s.wishLog ??= [];
   s.want ??= null;
+  // A tank from before mounds has none; a mound that is not whole is dropped.
+  s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
+  for (const m of s.mounds) {
+    m.z = (m.z ?? 0) > 0.5 ? 1 : 0;
+    m.fx = clamp01(m.fx);
+    m.size = clamp01(m.size);
+  }
   const from = s.schema ?? 1;
   // Every load: layers are whole, a snail's depth is a number, holes stand at the back,
   // and a wished thing whose wish is gone leaves the tank. A save that passed through an
@@ -95,6 +103,11 @@ export const migrate = (state: WorldState): WorldState => {
     f.stageLog ??= [{ stage: f.stage, t: f.bornAt }];
     f.eggDays ??= 2;
     f.unwell ??= f.illness.ich > 0.3 || f.illness.finrot > 0.3 || f.illness.swimBladder > 0.3;
+    // A fish from before abilities has practised nothing yet; a level that is not a number starts again from nothing.
+    const a = (f.abilities ??= noAbilities());
+    for (const k of ['speed', 'stamina', 'agility'] as const) a[k] = Number.isFinite(a[k]) ? clamp01(a[k]) : 0;
+    const hb = (f.habits ??= noHabits()) as unknown as Record<string, number>;
+    for (const [k, v] of Object.entries(noHabits())) hb[k] = Number.isFinite(hb[k]) ? Math.max(0, hb[k]) : v;
   }
   // A genome an older build gave an egg lacks the parts that came later; the egg's seed gives them.
   for (const genes of [s.egg?.genes, s.fish?.genes]) if (genes?.genome) genes.genome = { ...genomeOf(genes) };

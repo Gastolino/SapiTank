@@ -10,7 +10,7 @@ import { clamp, clamp01, hash2 } from '../util/math';
 import { noise1, noise2 } from '../util/noise';
 import { CLEAR, INK, PAPER, Raster, dither } from '../render/raster';
 import type { Pixel, Pt } from '../render/raster';
-import type { Decor, EggState, Plant, Snail, WishItem, WorldState } from '../world/types';
+import type { Decor, EggState, Mound, Plant, Snail, WishItem, WorldState } from '../world/types';
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
@@ -58,9 +58,46 @@ export interface SnailPlace {
   ny: number;
 }
 
+/** A mound of gravel as drawn: its middle, the floor row it rises from, its half-width and its height. */
+export const moundShape = (g: TankGeom, m: Mound): { x: number; base: number; half: number; h: number } => {
+  const k = m.z > 0.5 ? 1 : 0;
+  const sc = scaleAt(k);
+  return { x: toXAt(g, m.fx, k), base: floorAt(g, k), half: (4 + 7 * m.size) * sc, h: (2 + 4 * m.size) * sc };
+};
+
+/** The top of a mound at column x, or null beside it. */
+const moundTopAt = (sh: ReturnType<typeof moundShape>, x: number): number | null => {
+  const u = (x - sh.x) / sh.half;
+  return Math.abs(u) >= 1 ? null : sh.base - sh.h * (1 - u * u);
+};
+
+/**
+ * A small hump of gravel the fish has built, rising from the floor of its layer. Drawn as a rock
+ * is, with a crisp outline over an even fill, and a clear pixel above the outline, so it stands
+ * out from the scattered pebbles of the floor around it.
+ */
+const drawMound = (r: Raster, g: TankGeom, m: Mound): void => {
+  const sh = moundShape(g, m);
+  const base = Math.round(sh.base);
+  for (let x = Math.floor(sh.x - sh.half); x <= Math.ceil(sh.x + sh.half); x++) {
+    const top = moundTopAt(sh, x);
+    if (top === null) continue;
+    const y0 = Math.min(base - 1, Math.round(top));
+    r.seti(x, y0 - 1, PAPER);
+    r.seti(x, y0, INK);
+    for (let y = y0 + 1; y <= base; y++) r.seti(x, y, dither(x, y, 6) || hash2(x, y, 29) < 0.08 ? INK : PAPER);
+  }
+};
+
 /** What a snail stands on in one layer: the floor, raised by the rocks, caves and wished things standing there. */
-const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'>, layer: 0 | 1): ((x: number) => number) => {
+const supportOf = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'> & Partial<Pick<WorldState, 'mounds'>>, layer: 0 | 1): ((x: number) => number) => {
   const tops: ((x: number) => number | null)[] = [];
+  // It climbs over the fish's mounds of gravel too.
+  for (const m of s.mounds ?? []) {
+    if ((m.z > 0.5 ? 1 : 0) !== layer) continue;
+    const sh = moundShape(g, m);
+    tops.push((x) => moundTopAt(sh, x));
+  }
   for (const d of s.decor) {
     if ((d.z > 0.5 ? 1 : 0) !== layer) continue;
     if (d.kind !== 'wish') {
@@ -305,6 +342,14 @@ interface Fragment {
   flip: number;
 }
 
+/** A droplet thrown up by a splash, falling back to the water. */
+interface Droplet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
 interface TapRing {
   x: number;
   y: number;
@@ -319,6 +364,9 @@ export class TankScene {
   glints: Glint[] = [];
   fragments: Fragment[] = [];
   taps: TapRing[] = [];
+  droplets: Droplet[] = [];
+  /** The row of the front surface line, kept from the last update, where droplets fall back in. */
+  private surfaceRow = 0;
   private gravel = new Raster(1, 1);
   private gravelKey = '';
   private bubbleTimer = 0;
@@ -399,6 +447,30 @@ export class TankScene {
     this.fragments = this.fragments.filter((f) => f.age < 6);
     for (const t of this.taps) t.age += dt;
     this.taps = this.taps.filter((t) => t.age < 0.35);
+    this.surfaceRow = g.surfaceY;
+    for (const d of this.droplets) {
+      d.vy += 120 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+    }
+    this.droplets = this.droplets.filter((d) => !(d.vy > 0 && d.y >= g.surfaceY) && d.x > 0 && d.x < g.w);
+  }
+
+  /**
+   * A fish breaking the surface, as it leaps out or falls back in: ripples spread along the front
+   * line from where it broke it, and a few droplets fly up into the air and fall back. `strength`
+   * runs from a breach (0.5) to the full splash of a fish falling back in (1).
+   */
+  splash(x: number, strength = 1): void {
+    this.ripple(x, 0);
+    this.ripple(x - 3, 0.1);
+    if (strength >= 1) this.ripple(x + 3, 0.1);
+    const n = Math.round(2 + 4 * strength);
+    for (let i = 0; i < n && this.droplets.length < 24; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.8;
+      const v = (18 + Math.random() * 22) * (0.6 + 0.4 * strength);
+      this.droplets.push({ x: x + (Math.random() - 0.5) * 4, y: this.surfaceRow - 1, vx: Math.cos(a) * v, vy: Math.sin(a) * v });
+    }
   }
 
   /** A ripple from x across the surface, at the front line unless a depth is given. */
@@ -443,21 +515,23 @@ export class TankScene {
     if (this.scratch.w !== r.w || this.scratch.h !== r.h) this.scratch.resize(r.w, r.h);
     const sc = this.scratch;
     sc.clear(CLEAR);
+    for (const m of s.mounds ?? []) if (m.z > 0.5) drawMound(sc, g, m);
     for (const p of s.plants) if (p.z > 0.5 && !p.front) this.drawPlant(sc, g, p);
     // A snail crawling within a wished thing's drawing goes behind it.
     const snails = s.snails.filter((n) => n.z >= 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 1));
-    for (const { n, at } of hidden) this.drawSnail(sc, g, n, at);
+    for (const { n, at } of hidden) this.drawSnail(sc, g, n, at, s);
     for (const d of holesLast(s)) if (d.z > 0.5) this.drawDecor(sc, g, d, s);
-    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at, s);
     r.drawHazed(sc, BACK_HAZE);
   }
 
   /** What stands in the front layer, behind a fish that swims there. */
   drawFrontLayer(r: Raster, s: WorldState, g: TankGeom): void {
+    for (const m of s.mounds ?? []) if (m.z <= 0.5) drawMound(r, g, m);
     const snails = s.snails.filter((n) => n.z < 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 0));
-    for (const { n, at } of hidden) this.drawSnail(r, g, n, at);
+    for (const { n, at } of hidden) this.drawSnail(r, g, n, at, s);
     for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
@@ -479,7 +553,7 @@ export class TankScene {
         r.seti(x + 1, y + 1, INK);
       }
     }
-    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at);
+    for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at, s);
   }
 
   /** The corners where the back glass meets the side glass and the floor, dotted and faint. */
@@ -754,13 +828,23 @@ export class TankScene {
     r.set(f.x + 3 * s, f.y, INK);
   }
 
-  private drawSnail(into: Raster, g: TankGeom, n: Snail, at: SnailPlace): void {
+  private drawSnail(into: Raster, g: TankGeom, n: Snail, at: SnailPlace, s: WorldState): void {
     // Between the side glass of the depth it is at: a head nosing the glass stops there.
     const k = clamp01(n.z);
     const t = k * k * (3 - 2 * k);
     const r = new Between(into, Math.round(leftAt(g, t)), Math.round(rightAt(g, t)));
     const rad = shellRadius(n);
     const reach = rad + 1;
+    if (s.simTime < (n.retractedUntil ?? 0)) {
+      // Pulled into its shell after a nudge: only the shell shows, sat down on the surface it clung to.
+      const cx = at.x + at.nx * rad;
+      const cy = at.y + at.ny * rad;
+      r.fillCircle(cx, cy, rad, PAPER);
+      r.circle(cx, cy, rad, INK);
+      r.set(cx, cy, INK);
+      if (rad >= 2) r.set(cx + at.tx + at.nx, cy + at.ty + at.ny, INK);
+      return;
+    }
     // The foot lies along the surface; the shell sits on it; the head leads.
     r.line(at.x - at.tx * reach, at.y - at.ty * reach, at.x + at.tx * reach, at.y + at.ty * reach, INK);
     const cx = at.x + at.nx * (rad + 1);
@@ -796,6 +880,7 @@ export class TankScene {
     for (const p of s.plants) if (p.front) this.drawPlant(r, g, p);
     for (const m of this.motes) if (r.get(m.x, m.y) === PAPER) r.set(m.x, m.y, INK);
     this.drawSurface(r, s, g);
+    for (const d of this.droplets) r.set(d.x, d.y, INK);
     this.drawAlgae(r, s, g);
     for (const t of this.taps) r.circle(t.x, t.y, 1 + t.age * 14, INK);
   }

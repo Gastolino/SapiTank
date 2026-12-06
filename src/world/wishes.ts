@@ -10,7 +10,7 @@
 import { clamp } from '../util/math';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
-import { decorLimit, effectiveStress, emit, logCare, newId, settleWant, wishesOpen } from './world';
+import { decorLimit, effectiveStress, emit, logCare, meetNew, newId, settleWant, wishesOpen } from './world';
 
 export { wishesOpen } from './world';
 
@@ -534,6 +534,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
   };
   s.wishes.push(item);
   if (wanted) s.want = null;
+  // Each new thing it takes to wakes its curiosity a little.
+  meetNew(s);
   emit(s, 'info', `${fishCalled(s)} WANTS IT: THE ${item.name} IS ${whereIs(item.kind)}.`);
   logWish(s, asked, source, 'yes', item, j.kind, k);
   return { answer: 'yes', item };
@@ -617,6 +619,7 @@ export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, li
   s.ledger.lastDecorAt = s.simTime;
   touchWish(s, wishId);
   settleWant(s);
+  meetNew(s);
   logCare(s, 'buy', item.price, item.name);
   // A thing hangs on the back glass, which the owner tapped; a decoration may stand at the back without being asked to.
   return { ok: true, text: `PLACED THE ${item.name}${back && !thing ? ' AT THE BACK' : ''}.` };
