@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
 import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt } from '../src/tank/geom';
 import { TankScene } from '../src/tank/scene';
@@ -450,5 +450,67 @@ describe('an offer', () => {
       } else expect(step(20, looks)).toBe(true);
     }
     expect(resting).toBeGreaterThan(0);
+  });
+});
+
+/** A seeded stand-in for Math.random, so a test of motion that forces rare acts sees the same run every time. */
+const seeded = (seed: number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** The most the spine turns from the way the snout points, along the body. */
+const foldOf = (b: FishBody): number => {
+  let f = 0;
+  for (let i = 1; i < JOINTS; i++) f = Math.max(f, Math.abs(angleDiff(Math.atan2(b.joints[i - 1].y - b.joints[i].y, b.joints[i - 1].x - b.joints[i].x), b.heading)));
+  return f;
+};
+
+describe('bursts of energy', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('dash, turn sharply and dash again without folding the body, at every stage, practised or not', () => {
+    Math.random = seeded(5);
+    for (const growth of [1, 9, 22, 45])
+      for (const practice of [0, 0.9]) {
+        const { s, g, scene, c, step } = tank(23, 10, growth);
+        s.fish!.abilities = { speed: practice, stamina: practice, agility: practice };
+        Object.assign(s.fish!.traits, { playfulness: 0.85, activity: 0.8 });
+        const folds: number[] = [];
+        let bursts = 0;
+        let peak = 0;
+        for (let k = 0; k < 8; k++) {
+          step(1.5);
+          const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; dashReadyAt: number };
+          br.dashReadyAt = 0;
+          br.force('dash', 'done', c.body!, c.senses(s, g, scene, null, null));
+          for (let f = 0; f < 600 && c.brain.current === 'dash'; f++) {
+            const out = c.update(1 / 60, s, g, scene, null, null, 1);
+            scene.update(1 / 60, s, g);
+            bursts += out.bursts.length;
+            const b = c.body!;
+            peak = Math.max(peak, b.speed / b.cruise);
+            if (!b.flipping) folds.push(foldOf(b));
+          }
+        }
+        folds.sort((a, b) => a - b);
+        // Never folded as far as the earlier probes' worst (150 degrees), and past a right angle less
+        // often than in ordinary swimming, which the probes found at 2 to 5 per cent of frames.
+        expect(folds[folds.length - 1]).toBeLessThan((5 * Math.PI) / 6);
+        expect(folds.filter((f) => f > Math.PI / 2).length / folds.length).toBeLessThan(0.03);
+        expect(bursts).toBeGreaterThan(4);
+        expect(peak).toBeGreaterThan(practice ? 3 : 2);
+        // Bursts it finishes train its stamina.
+        expect(s.fish!.abilities.stamina).toBeGreaterThan(practice ? practice * 0.99 : 0);
+      }
   });
 });

@@ -15,6 +15,7 @@ import {
   effectiveStress,
   hourOfDay,
   nightness,
+  recordBurst,
   reportFishPosition,
   wantsFood,
   wishesOpen,
@@ -33,6 +34,7 @@ import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
+import { effectiveAbilities } from '../world/abilities';
 
 /** How strongly the fish expects food now, from the times it was fed before. */
 export const anticipationOf = (s: WorldState): number => {
@@ -126,7 +128,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [] };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [] };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -159,6 +161,10 @@ export class Creature {
       this.telemetry.event('surfaced');
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
+    for (const strength of out.bursts) {
+      recordBurst(s, strength);
+      this.telemetry.event('burst');
+    }
     this.reportTimer -= dt;
     if (this.reportTimer <= 0) {
       this.reportTimer = 1;
@@ -252,6 +258,7 @@ export class Creature {
       // In a view where the owner cannot be asked, the fish does not ask either.
       want: wishesOpen(s) && this.askable ? s.want?.kind ?? null : null,
       askX: this.askX,
+      abilities: effectiveAbilities(fish, s.ledger),
     };
   }
 

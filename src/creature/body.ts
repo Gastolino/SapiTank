@@ -52,7 +52,22 @@ export interface MoveCommand {
   hold?: boolean;
   /** While it holds, how many pixels the whole fish dips below where it holds, as in a nod or a bob. */
   dip?: number;
+  /** How quickly a burst gets the fish up to speed, as a factor on the usual: a behemoth is slow to get going. */
+  accel?: number;
+  /**
+   * How much tighter than usual the fish may turn at speed, as a factor, for an agile fish in a
+   * burst of energy. It never turns tighter than keeps its body from folding (see FOLD_SAFE).
+   */
+  turn?: number;
 }
+
+/**
+ * The most a turn may bend the body, in radians of heading per body length of path. A body that
+ * follows its head round a curve bends by about its length times the turn rate over its speed, so
+ * holding the turn rate under FOLD_SAFE x speed / length keeps a tight turn at speed under about
+ * seventy degrees from snout to tail.
+ */
+export const FOLD_SAFE = 1.2;
 
 /** The stepped views of a turn through the depth, from side-on to head-on. */
 export const FACE_STEPS = [1, 0.62, 0.3, 0.15];
@@ -534,7 +549,9 @@ export class FishBody {
     const maxTurnSlow = 2.4 / (1 + this.length / 45) + 1.3 / (1 + this.length / 30);
     // Like the snake, the head turns only as it goes, along a curve no tighter than about a third of
     // its length across; a head that cannot swing round where it is cannot coil the body behind it.
-    const turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    let turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    // An agile fish in a burst turns tighter at speed, though never tighter than its body can follow unfolded.
+    if (cmd.turn && cmd.turn > 1) turnNow = Math.max(turnNow, Math.min(turnNow * cmd.turn, (FOLD_SAFE * this.speed) / this.length));
     const before = this.heading;
     this.heading += clamp(angleDiff(desired, this.heading), -turnNow * dt, turnNow * dt);
     this.heading = fromPitch(pitchOf(this.heading));
@@ -562,7 +579,7 @@ export class FishBody {
       this.speed += (cmd.speed - this.speed) * (1 - Math.exp(-dt * 2));
     } else if (this.burst > 0) {
       this.burst -= dt;
-      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5));
+      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5 * (cmd.accel ?? 1)));
     } else {
       this.speed *= Math.exp(-dt * 1.1);
       if (want > 0.4 && this.speed < want * this.coastThreshold) {

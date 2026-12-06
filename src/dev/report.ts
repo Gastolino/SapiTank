@@ -909,6 +909,7 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
       : 'NO FOOD DROPPED IN THIS WINDOW.',
   });
   if (e.surfaced) lines.push({ label: 'SURFACED', value: String(e.surfaced) });
+  if (e.burst) lines.push({ label: 'BURSTS OF ENERGY', value: String(e.burst) });
   return lines;
 };
 

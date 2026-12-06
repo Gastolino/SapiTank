@@ -10,6 +10,7 @@ import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
 import type { Stage } from '../world/constants';
 import type { Traits, WishKind } from '../world/types';
+import type { EffectiveAbilities } from '../world/abilities';
 import { MID_PIVOT } from './body';
 import type { Bounds, FishBody, MoveCommand } from './body';
 import { maxHalfWidth } from './fishRender';
@@ -32,6 +33,7 @@ export type BehaviourId =
   | 'startle'
   | 'play'
   | 'ask'
+  | 'dash'
   | 'dead';
 
 const CHOOSABLE: BehaviourId[] = [
@@ -49,6 +51,7 @@ const CHOOSABLE: BehaviourId[] = [
   'sulk',
   'surface',
   'ask',
+  'dash',
 ];
 
 export interface PelletView {
@@ -108,6 +111,8 @@ export interface Senses {
   want: WishKind | null;
   /** Where the "?" button sits across the tank, where the fish comes to ask; null when unknown. */
   askX: number | null;
+  /** What the fish can do now with what it has practised, for its stage and condition (see abilities.ts). */
+  abilities: EffectiveAbilities;
 }
 
 export interface BrainOutputs {
@@ -117,6 +122,8 @@ export interface BrainOutputs {
   pops: number[];
   /** Horizontal positions where the fish broke the surface. */
   ripples: number[];
+  /** Bursts of energy the fish finished this frame, each by how full a burst it was, 0 to 1; they train its stamina. */
+  bursts: number[];
 }
 
 /** Hints from the mind layer (Claude). Neutral until the mind exists. */
@@ -176,6 +183,7 @@ export const BEHAVIOUR_GATES: Record<string, string> = {
   sulk: 'AFTER MORE THAN A DAY ALONE, IN A FISH WITH A WEAK BOND.',
   surface: 'NOW AND THEN BY DAY; CURIOUS FISH DO IT MORE.',
   ask: 'ONCE ITS MIND HAS WOKEN, WHEN IT WANTS SOMETHING BY ITSELF: THE ? BUTTON GETS A DOT.',
+  dash: 'A LIVELY, PLAYFUL FISH NOW AND THEN, MOST OFTEN AFTER A MEAL OR WHEN YOU ARRIVE.',
 };
 
 export class Brain {
@@ -251,11 +259,21 @@ export class Brain {
   /** The last twenty decisions, newest last. */
   decisions: Decision[] = [];
   mind: MindHints = { mood: 0, interest: null };
+  /** When the fish last ate and when the owner last arrived, which put it in the mood for a burst of energy. */
+  private lastAteAt = -1e9;
+  private arrivedAt = -1e9;
+  private arrived = false;
+  /** A burst of energy: when it ends, how many legs it planned, whether one is under way, and when the next may come. */
+  private dashEnd = 0;
+  private dashLegs = 0;
+  private dashing = false;
+  private dashReadyAt = 0;
 
   /** Called when the owner opens the tank after being away. */
   onOwnerArrive(hoursAway: number, bond: number): void {
     if (hoursAway > 24 && bond < 0.6) this.sulkPending = true;
     else this.greetPending = true;
+    this.arrived = true;
   }
 
   /** Whether the fish is in or going into a hole, out of reach. */
@@ -367,6 +385,10 @@ export class Brain {
 
   think(dt: number, body: FishBody, s: Senses, out: BrainOutputs): MoveCommand {
     const now = s.time;
+    if (this.arrived) {
+      this.arrived = false;
+      this.arrivedAt = now;
+    }
     this.updateDrives(dt, body, s);
     this.gulp = Math.max(0, this.gulp - dt);
     if (this.lastZ < 0.5 !== body.z < 0.5) this.lastCrossAt = now;
@@ -384,7 +406,9 @@ export class Brain {
       const scores = this.scoreAll(body, s);
       this.currentScore = scores.find((x) => x.id === this.current)?.score ?? this.currentScore;
       const best = scores[0];
-      if (best && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
+      // A burst of energy lasts seconds and is not cut short by a passing urge; only food or fear stops it.
+      const keep = this.current === 'dash' && best?.id !== 'eat' && best?.id !== 'hide';
+      if (best && !keep && best.id !== this.current && best.score > this.currentScore * 1.5 + 0.12) this.decide(body, s, scores, 'better');
     }
     if (this.answer) this.showAnswer(body, s);
     let command = this.den ? this.denTick(body, s) ?? this.tick(dt, body, s, out) : this.tick(dt, body, s, out);
@@ -460,6 +484,14 @@ export class Brain {
         return this.sulkPending ? 0.9 * (1.1 - s.bond) : s.bond < 0.12 ? 0.12 : 0;
       case 'surface':
         return (0.04 + 0.08 * t.curiosity) * (1 - night);
+      case 'dash': {
+        // A lively, playful fish sometimes has a burst of energy: now and then, and most of all
+        // after a meal or when you come. It needs breath between bursts, more if it has little stamina.
+        if (s.time < this.dashReadyAt || this.fear > 0.3) return 0;
+        const lively = clamp01(0.55 * t.playfulness + 0.45 * t.activity);
+        const spur = (s.time - this.lastAteAt < 40 ? 0.35 : 0) + (s.time - this.arrivedAt < 60 ? 0.3 : 0);
+        return (0.1 + 0.25 * lively + spur * lively) * lively * (1 - this.fatigue) * (1 - night) * ill * (1 + 0.3 * mood);
+      }
       default:
         return 0;
     }
@@ -710,6 +742,7 @@ export class Brain {
         return;
       }
     } else if (this.den) this.den = null;
+    if (this.dashing) this.leaveDash(s);
     if (id !== this.current) {
       this.history.push({ id, t: now });
       if (this.history.length > 60) this.history.shift();
@@ -863,6 +896,18 @@ export class Brain {
         this.until = now + 1e6;
         this.depthGoal = this.within(body, 0, 0.25);
         break;
+      case 'dash': {
+        // Stamina sets how long the burst lasts and how many dashes it strings together.
+        const st = s.abilities.stamina;
+        this.dashLegs = 1 + Math.floor(st * 2.5 + Math.random() * 1.5);
+        this.count = this.dashLegs;
+        this.dashEnd = now + 1.2 + 3.5 * st + 0.6 * this.dashLegs;
+        this.until = this.dashEnd + 0.5;
+        this.dashing = true;
+        this.depthGoal = this.within(body, 0, 0.35);
+        this.dashLeg(body, s, true);
+        break;
+      }
       case 'dead':
         this.until = now + 1e9;
         body.limp = true;
@@ -882,6 +927,41 @@ export class Brain {
     if (this.settled(s)) return keep;
     if (atBack) return Math.random() < 0.45 ? rnd(0, 0.2) : keep;
     return Math.random() < 0.4 * backWeight ? rnd(0.8, 1) : keep;
+  }
+
+  /**
+   * The next dash of a burst. The first goes the way the fish faces, if there is room; each
+   * after it turns sharply, either right round (an agile fish snaps round through the depth) or
+   * up or down on a slant, as steep as its agility allows, and dashes again.
+   */
+  private dashLeg(body: FishBody, s: Senses, first: boolean): void {
+    const b = s.bounds;
+    const ab = s.abilities;
+    const span = b.right - b.left;
+    const W = maxHalfWidth(body.length, s.stage);
+    const room = (dir: number) => (dir > 0 ? b.right - 6 - body.x : body.x - (b.left + 6));
+    let dir: number = body.facing;
+    const reverse = !first && Math.random() < 0.45 + 0.35 * ab.agility;
+    if (reverse || room(dir) < Math.max(0.25 * span, body.length)) dir = -dir;
+    // Each dash covers what a second or so at its burst speed carries it.
+    const fast = 1.6 * body.cruise * (1.3 + 1.1 * ab.speed);
+    const run = clamp(fast * rnd(0.8, 1.3), Math.min(16, 0.15 * span), Math.max(16, Math.min(0.6 * span, room(dir))));
+    const slant = reverse ? rnd(-0.25, 0.25) : (Math.random() < 0.5 ? -1 : 1) * rnd(0.2, 0.35 + 0.5 * ab.agility);
+    const floor = s.gravelY + (s.backFloorY - s.gravelY) * clamp01(this.depthGoal);
+    let y = body.y + slant * run;
+    // Near the surface or the floor a slant that would run into it goes the other way.
+    if (y < b.top + 6 || y > floor - W - 4) y = body.y - slant * run;
+    this.target = { x: clamp(body.x + dir * run, b.left + 6, b.right - 6), y: clamp(y, b.top + 6, Math.max(b.top + 6, floor - W - 4)) };
+    // A dash that cannot reach its mark in good time is ended there, turn and all.
+    this.subUntil = s.time + 0.8 + run / Math.max(4, 0.6 * fast);
+  }
+
+  /** A burst of energy is over: the fish is a little tired and needs a while before the next, more if it has little stamina. */
+  private leaveDash(s: Senses): void {
+    this.dashing = false;
+    const st = s.abilities.stamina;
+    this.fatigue = clamp01(this.fatigue + 0.04 + 0.12 * (1 - st));
+    this.dashReadyAt = s.time + (25 + 45 * (1 - st)) * rnd(0.8, 1.3);
   }
 
   private pickPoi(s: Senses): Poi | null {
@@ -1050,6 +1130,7 @@ export class Brain {
         if (dist(body.x, body.y, best.x, best.y) < reach) {
           out.eat.push(best.id);
           this.gulp = 0.25;
+          this.lastAteAt = now;
         }
         return { ...cmd(best.x, best.y, cruise * (2 + 0.6 * t.greed), 3, 0.7, true, 0), free: true };
       }
@@ -1220,6 +1301,24 @@ export class Brain {
         this.lookAt = { x: best.x, y: best.y };
         if (bestD < W + best.r + 2) out.pops.push(best.id);
         return { ...cmd(best.x, best.y, cruise * (0.7 + 1.1 * t.playfulness), 3, 0.5, true, 0), free: true };
+      }
+      case 'dash': {
+        const ab = s.abilities;
+        // Speed sets how fast it goes, agility how sharply it turns, and its stage how quickly it gets going.
+        const top = cruise * (1.3 + 1.1 * ab.speed);
+        if (here(this.target, 6 + W) || now > this.subUntil) {
+          this.count -= 1;
+          if (this.count > 0 && now < this.dashEnd) this.dashLeg(body, s, false);
+        }
+        if (this.count <= 0 || now >= this.dashEnd) {
+          // A burst run to its end, not cut short, is practice for its stamina.
+          out.bursts.push(1);
+          this.count = 0;
+          this.until = 0;
+          this.leaveDash(s);
+        }
+        this.lookAt = null;
+        return { ...cmd(this.target.x, this.target.y, top, 6, 0.55 + 0.35 * ab.agility, true, 0), free: true, accel: ab.accel, turn: 1 + 0.6 * ab.agility };
       }
       case 'dead':
       default:
