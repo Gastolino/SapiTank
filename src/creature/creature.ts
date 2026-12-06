@@ -7,6 +7,7 @@ import { clamp01 } from '../util/math';
 import { CLEAR, INK, Raster } from '../render/raster';
 import type { Pt } from '../render/raster';
 import { CORPSE_MINUTES } from '../world/constants';
+import type { Stage } from '../world/constants';
 import { hungerOf, lengthFor } from '../world/biology';
 import type { WorldState } from '../world/types';
 import {
@@ -17,6 +18,7 @@ import {
   nightness,
   nudgeSnail,
   recordBurst,
+  recordRide,
   reportFishPosition,
   retracted,
   wantsFood,
@@ -50,6 +52,25 @@ export const anticipationOf = (s: WorldState): number => {
     if (until <= 1.25) a = Math.max(a, (hist[b] / max) * (1 - until / 2.5));
   }
   return clamp01(a);
+};
+
+/** How fast the stream of bubbles from the air stone lifts a small fish, in pixels a second; a big fish feels it less. */
+export const STREAM_LIFT = 14;
+
+/**
+ * The upward pull of the bubble stream on a fish whose snout is in it, in the front layer: a
+ * gentle current, strongest in the middle of the column, fading toward its edges, at the stone
+ * and toward the back, and felt less by a long fish than by a small one.
+ */
+export const streamLift = (g: TankGeom, scene: TankScene, body: FishBody, stage: Stage): number => {
+  const ax = toX(g, scene.aeratorFx);
+  const W = maxHalfWidth(body.length, stage);
+  const half = 3 + 0.4 * W;
+  const across = Math.abs(body.x - ax);
+  if (across >= half || body.z >= 0.4 || body.y <= g.surfaceY + 1 || body.y >= g.gravelY - 3) return 0;
+  const middle = 1 - (across / half) * 0.6;
+  const rising = clamp01((g.gravelY - 3 - body.y) / 6);
+  return STREAM_LIFT * middle * rising * clamp01(1 - body.z / 0.4) * Math.min(1, Math.max(0.25, 16 / body.length));
 };
 
 export class Creature {
@@ -130,7 +151,7 @@ export class Creature {
     speed = 1,
   ): BrainOutputs {
     this.time += dt;
-    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [] };
+    const out: BrainOutputs = { eat: [], pops: [], ripples: [], bursts: [], nudges: [], rides: 0 };
     const fish = s.fish;
     const body = this.body;
     if (!fish || !body) return out;
@@ -138,6 +159,7 @@ export class Creature {
     if (!fish.alive) this.brain.die(body, senses);
     body.buoyancy = fish.illness.swimBladder * 3;
     body.headDown = fish.illness.swimBladder * 0.8;
+    body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
     this.chooseLook(body);
     body.update(dt, cmd, senses.bounds, this.time);
@@ -164,6 +186,10 @@ export class Creature {
     }
     for (let i = 0; i < out.pops.length; i++) this.telemetry.event('popped');
     for (const id of out.nudges) if (nudgeSnail(s, id)) this.telemetry.event('nudged');
+    for (let i = 0; i < out.rides; i++) {
+      recordRide(s);
+      this.telemetry.event('rode');
+    }
     for (const strength of out.bursts) {
       recordBurst(s, strength);
       this.telemetry.event('burst');
@@ -262,6 +288,7 @@ export class Creature {
       want: wishesOpen(s) && this.askable ? s.want?.kind ?? null : null,
       askX: this.askX,
       abilities: effectiveAbilities(fish, s.ledger),
+      rides: fish.habits.rides,
     };
   }
 

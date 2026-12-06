@@ -184,7 +184,7 @@ describe('report helpers', () => {
     insideShare: 0,
     holeVisits: 0,
     longestStay: 0,
-    events: { startled: 0, curious: 0, ignored: 0, ate: 0, refused: 0, surfaced: 0, popped: 0, burst: 0, nudged: 0 },
+    events: { startled: 0, curious: 0, ignored: 0, ate: 0, refused: 0, surfaced: 0, popped: 0, burst: 0, nudged: 0, rode: 0 },
     seen: ['rest', 'cruise'],
     foodEpisodes: 0,
     noticeMedian: null,

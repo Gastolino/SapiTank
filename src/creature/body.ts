@@ -55,6 +55,11 @@ export interface MoveCommand {
   /** How quickly a burst gets the fish up to speed, as a factor on the usual: a behemoth is slow to get going. */
   accel?: number;
   /**
+   * Riding a current: the fish holds itself level, tail still, and the current carries it whole,
+   * with this many pixels a second of gentle finning added, as up the stream of bubbles.
+   */
+  ride?: number;
+  /**
    * How much tighter than usual the fish may turn at speed, as a factor, for an agile fish in a
    * burst of energy. It never turns tighter than keeps its body from folding (see FOLD_SAFE).
    */
@@ -119,6 +124,8 @@ export class FishBody {
   private coastThreshold = 0.7;
   /** Upward drift from a swollen swim bladder, in pixels per second. */
   buoyancy = 0;
+  /** Upward drift from a current, as in the stream of bubbles from the air stone, in pixels per second. */
+  stream = 0;
   /** Extra downward pitch from swim bladder trouble. */
   headDown = 0;
   /** Whether the body is swimming under its own power. */
@@ -219,6 +226,14 @@ export class FishBody {
     this.holding = !this.limp && !!cmd.hold;
     if (this.limp) this.updateLimp(dt, b);
     else this.steer(dt, cmd, b, time);
+    // A current carries the whole fish up with it, keeping its shape, unless it is nosing into something
+    // or holding still to show you something; a fish riding it adds a little finning of its own.
+    const carry = this.limp || cmd.pin || (cmd.hold && cmd.ride === undefined) ? 0 : this.stream + (cmd.ride ?? 0);
+    if (carry > 0) {
+      const dy = Math.min(carry * dt, Math.max(0, this.y - b.top));
+      this.y -= dy;
+      for (const j of this.joints) j.y -= dy;
+    }
     this.updateDepth(dt, cmd);
     this.updateFace(dt);
     if (this.easeX) this.slide(clamp(this.easeX, -90 * dt, 90 * dt));

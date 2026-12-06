@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, nudgeSnail, recordBurst, recordGame, retracted } from '../src/world/world';
+import { CURIOSITY_BUMP, TRAIT_DRIFT_REACH, advance, buy, createWorld, nudgeSnail, recordBurst, recordGame, recordRide, retracted } from '../src/world/world';
 import { ABILITY_HALF_LIFE_DAYS, STAMINA_PER_DAY, effectiveAbilities } from '../src/world/abilities';
 import { recordWish } from '../src/world/wishes';
 import { migrate } from '../src/world/save';
@@ -226,5 +226,22 @@ describe('snails and a fish that nudges them', () => {
     const FIX = JSON.parse(readFileSync(new URL('./fixtures/saves-f4fddf8.json', import.meta.url), 'utf8')) as Record<string, WorldState>;
     const old = migrate(JSON.parse(JSON.stringify(FIX.juvenile)) as WorldState);
     expect(old.fish!.habits.nudges).toBe(0);
+  });
+});
+
+describe('rides up the bubble stream', () => {
+  it('are counted, kept in a save, and start at nothing for a fish from an older save', () => {
+    const s = hatched();
+    recordRide(s);
+    recordRide(s);
+    expect(s.fish!.habits.rides).toBe(2);
+    const back = migrate(JSON.parse(JSON.stringify(s)) as WorldState);
+    expect(back.fish!.habits.rides).toBe(2);
+    // A save from before rides were counted has the other habits but not this one.
+    const partial = JSON.parse(JSON.stringify(s)) as WorldState;
+    delete (partial.fish!.habits as unknown as Record<string, unknown>).rides;
+    expect(migrate(partial).fish!.habits).toEqual({ ...s.fish!.habits, rides: 0 });
+    const r = buildReport({ world: s, brain: null, body: null, telemetry: null, flags: [], build: 't', realNow: START, speed: 1, fps: 60, windowSec: 600 });
+    expect(r.sections.find((x) => x.id === 'abilities')!.lines.find((l) => l.label.trim() === 'RIDES UP THE BUBBLES')!.value).toBe('2');
   });
 });

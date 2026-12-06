@@ -43,7 +43,7 @@ import {
 } from '../world/abilities';
 import { CURIOSITY_STALE_DAYS } from '../world/world';
 import { anticipationOf } from '../creature/creature';
-import { BEHAVIOUR_GATES } from '../creature/brain';
+import { BEHAVIOUR_GATES, RIDES_LEARNED } from '../creature/brain';
 import type { Brain } from '../creature/brain';
 import type { FishBody } from '../creature/body';
 import { REPERTOIRE } from '../creature/telemetry';
@@ -911,6 +911,7 @@ const behaviourLines = (b: BehaviourStats, title: string): RLine[] => {
   if (e.surfaced) lines.push({ label: 'SURFACED', value: String(e.surfaced) });
   if (e.burst) lines.push({ label: 'BURSTS OF ENERGY', value: String(e.burst) });
   if (e.nudged) lines.push({ label: 'SNAILS NUDGED', value: String(e.nudged) });
+  if (e.rode) lines.push({ label: 'RODE THE BUBBLES', value: String(e.rode) });
   return lines;
 };
 
@@ -1035,6 +1036,19 @@ const abilitiesSection = (s: WorldState): RSection => {
     label: 'CURIOSITY',
     value: `${f(fish.traits.curiosity)} (HATCHED ${f(born)})`,
     note: `EACH WISH IT TAKES AND EACH NEW THING BOUGHT FOR THE TANK RAISES IT A LITTLE; A TANK UNCHANGED FOR ${CURIOSITY_STALE_DAYS} DAYS LOWERS IT SLOWLY. UNCHANGED FOR ${f(unchanged, 1)} DAYS.`,
+  });
+  const hb = fish.habits;
+  lines.push({ label: 'HABITS', note: 'WHAT IT HAS TAKEN TO DOING, COUNTED SINCE IT HATCHED.' });
+  lines.push({
+    label: '  RIDES UP THE BUBBLES',
+    value: String(hb.rides),
+    bar: Math.min(1, hb.rides / RIDES_LEARNED),
+    note: `A PLAYFUL FISH LEARNS TO LET THE STREAM FROM THE AIR STONE CARRY IT UP; EACH RIDE MAKES THE NEXT MORE LIKELY, UP TO ${RIDES_LEARNED} RIDES.`,
+  });
+  lines.push({
+    label: '  SNAILS NUDGED',
+    value: String(hb.nudges),
+    note: `A BOLD, PLAYFUL FISH NUDGES A SNAIL IT WATCHES; THE SNAIL HIDES IN ITS SHELL. SNAILS WARY NOW ${f(s.snailWary ?? 0)}; ABOVE 0.50 THEY KEEP TO THE BACK.`,
   });
   return { id: 'abilities', title: 'ABILITIES', lines };
 };

@@ -306,7 +306,7 @@ const newFish = (s: WorldState, egg: EggState): FishState => ({
   habits: noHabits(),
 });
 
-export const noHabits = (): FishState['habits'] => ({ nudges: 0 });
+export const noHabits = (): FishState['habits'] => ({ nudges: 0, rides: 0 });
 
 // ---------------------------------------------------------------- derived values
 
@@ -1673,6 +1673,11 @@ export const recordGame = (s: WorldState, score: number, fishScore = 0): number 
   logCare(s, 'game', score);
   if (s.fish?.alive) s.fish.bond = clamp01(s.fish.bond + 0.02);
   return pearls;
+};
+
+/** The fish rode the bubble stream up to the surface; it learns to, and each ride makes the next more likely. */
+export const recordRide = (s: WorldState): void => {
+  if (s.fish?.alive) s.fish.habits.rides += 1;
 };
 
 /** The fish made a burst of energy on its own, which trains its stamina a little; strength is how full a burst it was. */

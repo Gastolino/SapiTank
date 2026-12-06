@@ -69,6 +69,8 @@ export interface Abilities {
 export interface Habits {
   /** Snails it has nudged with its snout. */
   nudges: number;
+  /** Times it rode the bubble stream from the air stone to the surface; each makes the next more likely. */
+  rides: number;
 }
 
 export interface FishState {

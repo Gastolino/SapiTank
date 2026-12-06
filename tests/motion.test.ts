@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
-import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt } from '../src/tank/geom';
+import { BACK_SCALE, floorAt, leftAt, makeGeom, rightAt, scaleAt, toX } from '../src/tank/geom';
 import { TankScene } from '../src/tank/scene';
-import { Creature } from '../src/creature/creature';
+import { Creature, streamLift } from '../src/creature/creature';
 import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
 import type { Bounds, MoveCommand } from '../src/creature/body';
 import { maxHalfWidth } from '../src/creature/fishRender';
@@ -629,5 +629,61 @@ describe('a snail', () => {
     // While it watches, its head is turned to the snail.
     expect(facing / watching).toBeGreaterThan(0.8);
     expect(Math.max(...folds)).toBeLessThan((5 * Math.PI) / 6);
+  });
+});
+
+describe('the stream of bubbles from the air stone', () => {
+  const real = Math.random;
+  afterEach(() => {
+    Math.random = real;
+  });
+
+  it('lifts a fish in it, a small one more than a big one, and not one at the back or beside it', () => {
+    const g = makeGeom(225, 160, 22, 7);
+    const scene = new TankScene();
+    const ax = toX(g, scene.aeratorFx);
+    const at = (x: number, length: number, z = 0) => {
+      const b = new FishBody(x, (g.surfaceY + g.gravelY) / 2, length, 0, 7);
+      b.z = z;
+      return streamLift(g, scene, b, length > 40 ? 'adult' : 'juvenile');
+    };
+    expect(at(ax, 20)).toBeGreaterThan(5);
+    expect(at(ax, 64)).toBeGreaterThan(0);
+    expect(at(ax, 64)).toBeLessThan(at(ax, 20));
+    expect(at(ax + 20, 20)).toBe(0);
+    expect(at(ax, 20, 1)).toBe(0);
+    // A current carries the whole fish: its shape does not change as it rises.
+    const b = new FishBody(ax, 90, 26, 0, 7);
+    const bounds: Bounds = { left: 4, right: 220, top: 12, bottom: 120, glassLeft: 2, glassRight: 222 };
+    const shape = () => b.joints.map((j) => j.y - b.y);
+    for (let f = 0; f < 30; f++) b.update(1 / 60, { tx: b.x, ty: b.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, hold: true }, bounds, f / 60);
+    const before = shape();
+    const y0 = b.y;
+    b.stream = 10;
+    for (let f = 30; f < 90; f++) b.update(1 / 60, { tx: b.x, ty: b.y, speed: 0, arrive: 6, urgency: 0, steep: true, wander: 0, hold: true, ride: 0 }, bounds, f / 60);
+    expect(y0 - b.y).toBeGreaterThan(9);
+    const after = shape();
+    expect(Math.max(...after.map((v, i) => Math.abs(v - before[i])))).toBeLessThan(0.5);
+  });
+
+  it('is ridden level to the surface by a playful fish, which counts the ride', () => {
+    Math.random = seeded(17);
+    for (const growth of [9, 22]) {
+      const { s, g, scene, c, step } = tank(11, 10, growth);
+      Object.assign(s.fish!.traits, { playfulness: 0.9 });
+      step(1);
+      const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; sub: number; lastCheck: number };
+      br.force('ride', 'done', c.body!, c.senses(s, g, scene, null, null));
+      br.lastCheck = 1e9;
+      const folds: number[] = [];
+      expect(step(60, () => {
+        if (br.sub === 1 && !c.body!.flipping) folds.push(foldOf(c.body!));
+        return s.fish!.habits.rides > 0;
+      })).toBe(true);
+      // Carried up whole, it barely bends as it rides.
+      folds.sort((a, b) => a - b);
+      expect(folds[Math.floor(folds.length / 2)]).toBeLessThan(0.2);
+      expect(c.body!.y).toBeLessThan(g.surfaceY + 12);
+    }
   });
 });
