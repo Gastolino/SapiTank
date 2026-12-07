@@ -617,11 +617,31 @@ const grayScott = (a: Float32Array, b: Float32Array, a2: Float32Array, b2: Float
  * loops are made fast: the grid is padded with cells at rest, each cell's
  * neighbours are fixed offsets, and only the dome's own cells are stepped.
  */
-const brain = (seed: number, W: number, H: number): CoralBitmap => {
+/** A brain coral's maze part way grown: the buffers of its reaction and diffusion, resumed a slice at a time. */
+export interface BrainJob {
+  w: number;
+  h: number;
+  mask: Uint8Array;
+  pw: number;
+  a: Float32Array;
+  bb: Float32Array;
+  a2: Float32Array;
+  b2: Float32Array;
+  spans: Int32Array;
+  DA: number;
+  DB: number;
+  f: number;
+  k: number;
+  /** The steps the maze takes, and the steps taken so far. */
+  iters: number;
+  it: number;
+}
+
+/** Lays out a brain's dome and its noisy start, ready to step. */
+const brainStart = (seed: number, W: number, H: number): BrainJob => {
   const rand = coralRng(seed);
   const w = Math.max(8, Math.round(W));
   const h = Math.max(5, Math.round(H));
-  const b = bitmap(w, h);
   const lobes = rand() < 0.45 ? 2 : 1;
   const sk = (rand() - 0.5) * 0.3;
   const ph = rand() * 6.28;
@@ -645,10 +665,10 @@ const brain = (seed: number, W: number, H: number): CoralBitmap => {
   // The grid padded by a cell all round; a cell outside the dome stays at rest, A 1 and B 0, in both buffers.
   const pw = w + 2;
   const size = pw * (h + 2);
-  let a = new Float32Array(size).fill(1);
-  let bb = new Float32Array(size);
-  let a2 = new Float32Array(size).fill(1);
-  let b2 = new Float32Array(size);
+  const a = new Float32Array(size).fill(1);
+  const bb = new Float32Array(size);
+  const a2 = new Float32Array(size).fill(1);
+  const b2 = new Float32Array(size);
   // The dome's cells as runs along each row, in the padded grid; the random start in the prototype's order.
   const runs: number[] = [];
   for (let y = 0; y < h; y++)
@@ -660,21 +680,35 @@ const brain = (seed: number, W: number, H: number): CoralBitmap => {
       else runs.push(p, p + 1);
       if (rand() < 0.08) bb[p] = 1;
     }
-  const spans = Int32Array.from(runs);
-  const DA = h < 30 ? 0.15 : 0.25,
-    DB = DA / 2,
-    f = 0.055,
-    k = 0.062;
-  const ITER = h < 30 ? 6000 : 2200;
-  for (let it = 0; it < ITER; it++) {
-    grayScott(a, bb, a2, b2, spans, pw, DA, DB, f, k + f);
-    const ta = a;
-    a = a2;
-    a2 = ta;
-    const tb = bb;
-    bb = b2;
-    b2 = tb;
+  const DA = h < 30 ? 0.15 : 0.25;
+  return { w, h, mask, pw, a, bb, a2, b2, spans: Int32Array.from(runs), DA, DB: DA / 2, f: 0.055, k: 0.062, iters: h < 30 ? 6000 : 2200, it: 0 };
+};
+
+/**
+ * Steps a brain's maze on for up to `budgetMs` (the clock is read every 50
+ * steps), or to the end with no budget; true once it is done. Sliced or not,
+ * the steps are the same, so the maze comes out the same.
+ */
+export const brainStep = (j: BrainJob, budgetMs = Infinity): boolean => {
+  const deadline = budgetMs === Infinity ? Infinity : performance.now() + budgetMs;
+  while (j.it < j.iters) {
+    grayScott(j.a, j.bb, j.a2, j.b2, j.spans, j.pw, j.DA, j.DB, j.f, j.k + j.f);
+    const ta = j.a;
+    j.a = j.a2;
+    j.a2 = ta;
+    const tb = j.bb;
+    j.bb = j.b2;
+    j.b2 = tb;
+    j.it++;
+    if (j.it % 50 === 0 && performance.now() >= deadline) break;
   }
+  return j.it >= j.iters;
+};
+
+/** The dome as it stands now: its rim light, and the maze so far cut in dark. Its outline is the same at every step. */
+export const brainPicture = (j: BrainJob): CoralBitmap => {
+  const { w, h, mask, pw, bb } = j;
+  const b = bitmap(w, h);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
@@ -684,6 +718,28 @@ const brain = (seed: number, W: number, H: number): CoralBitmap => {
     }
   tidy(b);
   return b;
+};
+
+/**
+ * Brain coral: a dome, one lobe or two, filled with the meanders of
+ * Gray-Scott reaction and diffusion (DA 0.25, DB 0.125, feed 0.055, kill
+ * 0.062) from a seeded noisy start, the cells outside the dome held at rest,
+ * which leaves a light rim inside its edge. A small dome takes a finer maze,
+ * so it still shows several grooves across. The arithmetic is the
+ * prototype's, step for step, so the maze is the one the owner chose; only the
+ * loops are made fast: the grid is padded with cells at rest, each cell's
+ * neighbours are fixed offsets, and only the dome's own cells are stepped.
+ */
+const brain = (seed: number, W: number, H: number): CoralBitmap => {
+  const j = brainStart(seed, W, H);
+  brainStep(j);
+  return brainPicture(j);
+};
+
+/** The size a brain is grown at for a stage: a young dome is never drawn lower than BRAIN_MIN_H, unless it is lower than that full grown, so its maze stays readable. */
+const brainBox = (W: number, H: number, st: number): { w: number; h: number } => {
+  const h = Math.max(Math.min(H, BRAIN_MIN_H), H * stageScale(W, H, st));
+  return { w: (W * h) / H, h };
 };
 
 // ------------------------------------------------------------ table
@@ -969,9 +1025,8 @@ export const growCoral = (type: CoralType, seed: number, W: number, H: number, s
     case 'fan':
       return trimCoral(fan(seed, W, H, { stage: st, first: CORAL_START_PX }));
     case 'brain': {
-      // A young dome is never drawn lower than BRAIN_MIN_H, unless it is lower than that full grown, so its maze stays readable.
-      const h = Math.max(Math.min(H, BRAIN_MIN_H), H * k);
-      return trimCoral(brain(seed, (W * h) / H, h));
+      const bx = brainBox(W, H, st);
+      return trimCoral(brain(seed, bx.w, bx.h));
     }
     case 'table':
       return trimCoral(ground(table(seed, W * k, H * k)));
@@ -1203,11 +1258,39 @@ export const coralArt = (type: CoralType, seed: number, W: number, H: number, st
     ARTS.set(key, a);
     return a;
   }
-  a = artOf(growCoral(type, seed, W, H, stage, sparse));
+  if (type === 'brain' && !sparse) {
+    // The maze takes longer than a frame to settle, so it is stepped a few milliseconds a frame, and the dome
+    // is drawn as it stands each time, the grooves forming over a second or so; the finished maze is kept.
+    const st = Math.max(0, Math.min(CORAL_LAST_STAGE, Math.round(stage)));
+    const bx = brainBox(Math.max(8, Math.round(W)), Math.max(8, Math.round(H)), st);
+    let j = BRAINS.get(key);
+    if (!j) BRAINS.set(key, (j = brainStart(seed, bx.w, bx.h)));
+    const done = brainStep(j, BRAIN_SLICE_MS);
+    a = artOf(trimTo(brainPicture(j)));
+    if (!done) return a;
+    BRAINS.delete(key);
+  } else a = artOf(growCoral(type, seed, W, H, stage, sparse));
   if (ARTS.size >= ARTS_KEPT) ARTS.delete(ARTS.keys().next().value!);
   ARTS.set(key, a);
   return a;
 };
+
+/** Brain mazes part way grown, by the art's key. */
+const BRAINS = new Map<string, BrainJob>();
+/** How long a frame gives a brain's maze: a 150 ms maze forms over about 40 frames. */
+export const BRAIN_SLICE_MS = 4;
+/** Finishes every brain maze under way, for tests and tools. */
+export const settleBrains = (): void => {
+  for (const [key, j] of BRAINS) {
+    brainStep(j);
+    const a = artOf(trimTo(brainPicture(j)));
+    BRAINS.delete(key);
+    if (ARTS.size >= ARTS_KEPT) ARTS.delete(ARTS.keys().next().value!);
+    ARTS.set(key, a);
+  }
+};
+/** How many brain mazes are still forming, for tests. */
+export const brainsForming = (): number => BRAINS.size;
 
 /** How many coral arts are grown and kept now, for tests. */
 export const coralArtsKept = (): number => ARTS.size;

@@ -11,8 +11,22 @@ import {
   coralThumb,
   growCoral,
   inkIn,
+  brainsForming,
+  settleBrains,
+  coralRows,
 } from '../src/art/coral';
 import type { CoralBitmap, CoralType } from '../src/art/coral';
+
+/** A bitmap's rows and the first drawn row of each column, to compare with a kept art. */
+const artOfBitmap = (b: CoralBitmap): { w: number; h: number; rows: string[]; top: number[] } => {
+  const top: number[] = [];
+  for (let x = 0; x < b.w; x++) {
+    let y = 0;
+    while (y < b.h && !b.px[y * b.w + x]) y++;
+    top.push(y);
+  }
+  return { w: b.w, h: b.h, rows: coralRows(b), top };
+};
 import { advance, createWorld, placeStored, removeDecor, rollWant, settleWant } from '../src/world/world';
 import { CORAL_FLOOR, CORAL_STAGE_DAYS, coralFloor, coralStageAt, coralStands, decorStage, stepCorals } from '../src/world/coral';
 import { CORAL_OFFER, buyWish, devCoral, judge, priceFor, recordWish, wantOffer, wishFacts } from '../src/world/wishes';
@@ -233,6 +247,35 @@ describe('coral grown from a seed', () => {
     growCoral('brain', 11, CORAL_SPEC.brain.maxW, CORAL_SPEC.brain.maxH, CORAL_LAST_STAGE);
     // About 60 to 100 ms on a desktop; generous for a busy test machine.
     expect(performance.now() - t0).toBeLessThan(1500);
+  });
+
+  it('forms the brain coral’s maze a slice a frame, the same maze in the end, so no frame is held up', () => {
+    const W = CORAL_SPEC.brain.maxW, H = CORAL_SPEC.brain.maxH;
+    // The first asks each take a few milliseconds and give the dome as it stands, its outline whole from the first.
+    const t0 = performance.now();
+    const first = coralArt('brain', 11, W, H, CORAL_LAST_STAGE);
+    const ms = performance.now() - t0;
+    expect(ms).toBeLessThan(60);
+    expect(brainsForming()).toBe(1);
+    const whole = artOfBitmap(growCoral('brain', 11, W, H, CORAL_LAST_STAGE));
+    expect([first.w, first.h]).toEqual([whole.w, whole.h]);
+    expect(Array.from(first.top)).toEqual(Array.from(whole.top));
+    let frames = 1;
+    while (brainsForming() > 0 && frames < 400) {
+      coralArt('brain', 11, W, H, CORAL_LAST_STAGE);
+      frames++;
+    }
+    expect(brainsForming()).toBe(0);
+    expect(frames).toBeGreaterThan(1);
+    // Settled, it is the one maze, kept from then on.
+    const done = coralArt('brain', 11, W, H, CORAL_LAST_STAGE);
+    expect(done.rows).toEqual(whole.rows);
+    expect(coralArt('brain', 11, W, H, CORAL_LAST_STAGE)).toBe(done);
+    // Finished in one go, for tools and tests, it is the same maze too.
+    coralArt('brain', 12, W, H, 3);
+    settleBrains();
+    expect(brainsForming()).toBe(0);
+    expect(coralArt('brain', 12, W, H, 3).rows).toEqual(artOfBitmap(growCoral('brain', 12, W, H, 3)).rows);
   });
 
   it('keeps what it grew, by type, seed, stage, size and part, and never grows it twice', () => {
