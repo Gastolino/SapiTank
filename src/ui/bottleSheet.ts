@@ -112,9 +112,9 @@ export class BottleSheet {
     ta.rows = 4;
     ta.placeholder = `Write to ${name}`;
     ta.setAttribute('aria-label', `A message for ${name}`);
-    ta.style.cssText = 'min-height:6em;max-height:30vh;font-size:16px;resize:none';
+    ta.style.cssText = 'min-height:6em;max-height:30vh;resize:none';
     const count = document.createElement('div');
-    count.style.cssText = 'text-align:right;font-size:11px';
+    count.style.cssText = 'text-align:right;font-size:12px;line-height:16px';
     const recount = () => (count.textContent = `${ta.value.length} / ${OWNER_MAX}`);
     ta.addEventListener('input', recount);
     recount();
@@ -158,7 +158,7 @@ export class BottleSheet {
       if (msg.mark) {
         wrapEl.append(pixelMark(MARKS[msg.mark], `A drawing: ${MARK_WORDS[msg.mark] ?? msg.mark}`));
         const cap = document.createElement('div');
-        cap.style.cssText = 'text-align:center;margin-top:8px;font-size:11px;text-transform:uppercase';
+        cap.style.cssText = 'text-align:center;margin-top:8px;font-size:12px;line-height:16px;text-transform:uppercase';
         cap.textContent = `${name} drew this.`;
         wrapEl.append(cap);
       } else wrapEl.append(pixelLetter(msg.text ?? '', width));

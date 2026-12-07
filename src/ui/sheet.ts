@@ -28,22 +28,26 @@ export interface SheetOptions {
   hideSecondary?: boolean;
 }
 
-const CSS = `
+import { pixelFontCss } from './pixelFont';
+
+const CSS = `${pixelFontCss}
 #sheet { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
 #sheet.open { display: flex; }
-#sheet .box { display: flex; flex-direction: column; gap: 10px; width: min(640px, 100%); max-height: 100%; padding: 14px; border: 3px solid var(--ink); background: var(--paper); color: var(--ink); font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; }
-#sheet .title { text-transform: uppercase; letter-spacing: 1px; }
-#sheet textarea { flex: 1 1 auto; min-height: 40vh; resize: none; font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 6px; white-space: pre-wrap; overflow: auto; }
-#sheet input { font: 16px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 8px; outline: none; }
+#sheet .box { display: flex; flex-direction: column; gap: 10px; width: min(640px, 100%); max-height: 100%; padding: 14px; border: 3px solid var(--ink); background: var(--paper); color: var(--ink); font: 18px/24px 'Aquarimo Pixel', ui-monospace, monospace; -webkit-font-smoothing: none; text-transform: uppercase; }
+#sheet .title { text-transform: uppercase; }
+#sheet textarea { flex: 1 1 auto; min-height: 40vh; resize: none; font: 18px/24px 'Aquarimo Pixel', ui-monospace, monospace; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 6px; white-space: pre-wrap; overflow: auto; }
+#sheet input { font: 18px/24px 'Aquarimo Pixel', ui-monospace, monospace; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 8px; outline: none; }
 #sheet .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-#sheet button { flex: 1 1 auto; min-height: 44px; font: 14px ui-monospace, Menlo, Consolas, monospace; text-transform: uppercase; letter-spacing: 1px; border: 2px solid var(--ink); cursor: pointer; }
+#sheet button { flex: 1 1 auto; min-height: 44px; font: 18px/24px 'Aquarimo Pixel', ui-monospace, monospace; text-transform: uppercase; border: 2px solid var(--ink); cursor: pointer; }
 #sheet button.primary { color: var(--paper); background: var(--ink); }
 #sheet button.secondary { color: var(--ink); background: var(--paper); }
 #sheet button:focus-visible, #sheet input:focus-visible, #sheet textarea:focus-visible { outline: 2px dashed var(--ink); outline-offset: 2px; }
 #sheet .hint { min-height: 1.3em; text-transform: uppercase; }
 #sheet .extra { display: flex; gap: 6px; flex-wrap: wrap; }
-#sheet .extra button { flex: 1 1 auto; min-height: 40px; font-size: 12px; color: var(--ink); background: var(--paper); }
-#sheet .extra-label { text-transform: uppercase; font-size: 11px; }
+#sheet .extra button { flex: 1 1 auto; min-height: 40px; font-size: 12px; line-height: 16px; color: var(--ink); background: var(--paper); }
+#sheet .extra-label { text-transform: uppercase; font-size: 12px; line-height: 16px; }
+/* On a narrow phone the font's pixel is two screen pixels, as the menus' is; the writing box keeps 16px so the phone does not zoom in on it. */
+@media (max-width: 371px) { #sheet .box, #sheet button { font-size: 12px; line-height: 16px; } #sheet textarea, #sheet input { font-size: 16px; line-height: 20px; } }
 #sheet .body { flex: 0 1 auto; min-height: 0; overflow: auto; }
 `;
 

@@ -103,8 +103,14 @@ input[type='range']:disabled { opacity: 0.45; cursor: default; }
 canvas#tank { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; image-rendering: pixelated; }
 .in-tank {
   position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
-  padding: calc(var(--p) * 20) calc(var(--p) * 4) calc(var(--p) * 30);
+  /* The title starts under the water's back edge, which the tank draws at about 11 per cent of the screen's shorter side. */
+  padding: max(calc(var(--p) * 20), 14vmin, 11vmax) calc(var(--p) * 4) calc(var(--p) * 30);
 }
 .in-tank > * { width: 100%; max-width: calc(var(--p) * 4 * 46); }
-.in-tank h1 { font-size: calc(var(--p) * 12); line-height: calc(var(--p) * 14); margin-bottom: calc(var(--p) * 5); }
+.in-tank h1 { line-height: 0; margin-bottom: calc(var(--p) * 5); }
+/* The logo is drawn at one logo pixel a font pixel in the title and half a one in the bar: its name is the font at two pixels a glyph pixel. */
+.in-tank h1 .logo { width: calc(var(--p) * 100); height: calc(var(--p) * 18); }
+.logo { display: block; image-rendering: pixelated; }
+.bar .home { display: block; line-height: 0; }
+.bar .logo { width: calc(var(--p) * 50); height: calc(var(--p) * 9); }
 .in-tank .lines { margin-bottom: calc(var(--p) * 6); }

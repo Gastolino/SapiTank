@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="theme-color" content="#15101e" />
     <link rel="icon" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>Aquarimo</title>
     <style>
       html, body { margin: 0; height: 100%; background: #15101e; overflow: hidden; }
@@ -13,8 +15,9 @@
       canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; image-rendering: pixelated; }
       #name-prompt { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; }
       #name-prompt.open { display: flex; }
-      #name-prompt form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 3px solid var(--ink); background: var(--paper); color: var(--ink); font: 14px/1.3 ui-monospace, Menlo, Consolas, monospace; text-transform: uppercase; letter-spacing: 1px; max-width: 80vw; }
-      #name-prompt input { font: inherit; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 6px 8px; outline: none; text-transform: none; }
+      #name-prompt form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 3px solid var(--ink); background: var(--paper); color: var(--ink); font: 18px/24px 'Aquarimo Pixel', ui-monospace, monospace; -webkit-font-smoothing: none; text-transform: uppercase; max-width: 80vw; }
+      #name-prompt input { font: inherit; font-size: 18px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); padding: 6px 8px; outline: none; text-transform: none; }
+      @media (max-width: 371px) { #name-prompt form { font-size: 12px; line-height: 16px; } #name-prompt input { font-size: 16px; } }
       #name-prompt button { font: inherit; color: var(--paper); background: var(--ink); border: 0; padding: 6px 8px; cursor: pointer; }
     </style>
   </head>
