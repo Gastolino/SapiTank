@@ -1215,6 +1215,7 @@ function devAction(action: string): void {
       talk.cancel();
       wipe(storage);
       world = SANDBOX ? sandboxWorld(freshSeed(), Date.now(), tzNow()) : createWorld(freshSeed(), Date.now(), tzNow());
+      clockLead = Date.now() - world.simTime;
       creature = new Creature();
       game = null;
       lesson = null;
@@ -1353,6 +1354,14 @@ window.addEventListener('pagehide', () => {
 // ------------------------------------------------------------ frame loop
 
 let lastFrame = performance.now();
+/**
+ * How far the real clock is ahead of the tank's, in milliseconds: nought once the tank has caught
+ * up, and negative while the tank runs ahead of real time (the developer's speeds and jumps).
+ * Set again whenever the tank is moved on purpose, so an ordinary frame measures only the lag.
+ */
+let clockLead = Date.now() - world.simTime;
+/** The most one frame moves the tank on when it finds itself behind: an hour, as a return from a hidden page is handled apart. */
+const MAX_CLOCK_CATCH_UP_S = 3600;
 
 const frame = (now: number): void => {
   const raw = now - lastFrame;
@@ -1372,7 +1381,19 @@ const frame = (now: number): void => {
 
   const visible = document.visibilityState === 'visible';
   // The tank pauses while a sheet is open, so a note typed at high speed does not cost the fish hours.
-  if (!sheet.isOpen) advance(world, dt * speed, { ownerPresent: visible, speed });
+  if (!sheet.isOpen) {
+    if (speed === 1) {
+      // At the ordinary pace the tank keeps the real clock: it moves on by however far the real time
+      // has gone past it, so long frames, a sheet that was open and a page throttled but not hidden
+      // never leave the tank's clock behind. The tank may be ahead of real time by what the developer
+      // ran it ahead; that lead is kept, never caught up on.
+      const lag = (Date.now() - clockLead - world.simTime) / 1000;
+      if (lag > 0) advance(world, Math.min(lag, MAX_CLOCK_CATCH_UP_S), { ownerPresent: visible, speed });
+    } else {
+      advance(world, dt * speed, { ownerPresent: visible, speed });
+      clockLead = Date.now() - world.simTime;
+    }
+  }
   forecast.step(6);
   const watchingNow = visible && hud.panel === 'none' && !sheet.isOpen && !namePromptOpen;
   if (watchingNow) {
@@ -1582,7 +1603,10 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     grow: (n: number) => {
       if (world.fish) world.fish.growth += n;
     },
-    advance: (seconds: number) => advance(world, seconds, { ownerPresent: true }),
+    advance: (seconds: number) => {
+      advance(world, seconds, { ownerPresent: true });
+      clockLead = Date.now() - world.simTime;
+    },
     feed: (fx: number) => dropFood(world, fx),
     tap: (x: number, y: number) => tankTap(x, y),
     report: () => makeReport(),
