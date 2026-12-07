@@ -1340,7 +1340,10 @@ document.addEventListener('visibilitychange', () => {
   hiddenAt = null;
   if (away < 2) return;
   const seq = world.eventSeq;
-  advance(world, away, { ownerPresent: false });
+  // The tank moves on to the real time, by however far it is behind it: never by the time away on
+  // top of a catch-up a frame has already made, which would run it ahead.
+  const lag = clockLag();
+  if (lag > 0) advance(world, lag, { ownerPresent: false });
   if (away > 600) {
     hud.away = { seconds: away, events: [...eventsSince(world, seq).map((e) => e.text), ...noticeLines(world)] };
     hud.panel = 'away';
@@ -1360,10 +1363,14 @@ window.addEventListener('pagehide', () => {
 let lastFrame = performance.now();
 /**
  * How far the real clock is ahead of the tank's, in milliseconds: nought once the tank has caught
- * up, and negative while the tank runs ahead of real time (the developer's speeds and jumps).
- * Set again whenever the tank is moved on purpose, so an ordinary frame measures only the lag.
+ * up, and negative while the tank runs ahead of real time by the developer's speeds and jumps,
+ * which are kept. A save that arrives ahead of this device's clock (saved on a device whose
+ * clock runs fast, or replayed twice) is not kept ahead: the tank's clock stands until the real
+ * one has caught it up, so the tank shows the real time again by itself.
  */
-let clockLead = Date.now() - world.simTime;
+let clockLead = 0;
+/** The tank's clock is behind the real one by this many seconds (negative while it is ahead). */
+const clockLag = (): number => (Date.now() - clockLead - world.simTime) / 1000;
 /** The most one frame moves the tank on when it finds itself behind: an hour, as a return from a hidden page is handled apart. */
 const MAX_CLOCK_CATCH_UP_S = 3600;
 
@@ -1391,7 +1398,7 @@ const frame = (now: number): void => {
       // has gone past it, so long frames, a sheet that was open and a page throttled but not hidden
       // never leave the tank's clock behind. The tank may be ahead of real time by what the developer
       // ran it ahead; that lead is kept, never caught up on.
-      const lag = (Date.now() - clockLead - world.simTime) / 1000;
+      const lag = clockLag();
       if (lag > 0) advance(world, Math.min(lag, MAX_CLOCK_CATCH_UP_S), { ownerPresent: visible, speed });
     } else {
       advance(world, dt * speed, { ownerPresent: visible, speed });
