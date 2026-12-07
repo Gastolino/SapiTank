@@ -40,17 +40,20 @@ export const headingTilt = (heading: number): number => {
  * then shrunk toward the head by `scale` for depth. The pivot itself stays where it is drawn,
  * whatever the squash, which is what lets the body mirror a turn about that point.
  */
-export const projectJoints = (joints: readonly Pt[], pivot: Pt, head: Pt, heading: number, squash: number, scale: number, scales?: readonly number[]): Pt[] => {
+export const projectJoints = (joints: readonly Pt[], pivot: Pt, head: Pt, heading: number, squash: number, scale: number, scales?: readonly number[], anchor: Pt = pivot): Pt[] => {
   const ux = Math.cos(heading);
   const uy = Math.sin(heading);
   return joints.map((p, i) => {
-    const along = (p.x - pivot.x) * ux + (p.y - pivot.y) * uy;
+    // Measured from the anchor, the point held still: the turn's pivot in a turn, which the body
+    // mirrors about, and the head in a crossing, which arrives at the new layer first and stays
+    // where it is while the body lays itself out behind it.
+    const along = (p.x - anchor.x) * ux + (p.y - anchor.y) * uy;
     const k = along * (squash - 1);
-    // Foreshortened along the heading, then, where there is perspective, drawn out from the pivot
+    // Foreshortened along the heading, then, where there is perspective, drawn out from the anchor
     // by the joint's own size, so the nearer end of the body stands larger and the farther smaller.
     const g = scales?.[i] ?? 1;
-    const xs = pivot.x + (p.x + k * ux - pivot.x) * g;
-    const ys = pivot.y + (p.y + k * uy - pivot.y) * g;
+    const xs = anchor.x + (p.x + k * ux - anchor.x) * g;
+    const ys = anchor.y + (p.y + k * uy - anchor.y) * g;
     return { x: head.x + (xs - head.x) * scale, y: head.y + (ys - head.y) * scale };
   });
 };
@@ -166,6 +169,8 @@ export class FishViewModel {
   eyes: Eyes = 'side';
   /** Whether the last crossing was toward the viewer, which picks the parameter set in force. */
   toward = false;
+  /** Whether the approach, not a turn or a held view, leads the view now, so the drawing is anchored at the head. */
+  approachLed = false;
   /** The perspective in force, body lengths, for the drawing. */
   perspective = VIEW.perspective;
   /** The share of the view's foreshortening the drawn body takes, for the drawing. */
@@ -235,6 +240,8 @@ export class FishViewModel {
     const hold = mode === 'free';
     const yaw = composeYaw(mode, turnYaw, sign, this.approach);
     this.yaw = yaw;
+    // The approach leads the view while the fish is not turning or holding a view: the drawing is then anchored at the head.
+    this.approachLed = mode === 'free' && Math.abs(this.approach) >= turnYaw && this.approach !== 0;
     const raw = Math.max(0.05, Math.cos(Math.abs(yaw)));
     const want = P.stepped ? nearestView(raw, P.views) : raw;
     this.holdLeft -= i.dt;

@@ -466,3 +466,31 @@ describe('a crossing each way has its own parameters', () => {
     expect(JSON.parse(viewParamsJson(DEFAULT_VIEW)).front.perspective).toBe(DEFAULT_VIEW.front.perspective);
   });
 });
+
+describe('the anchor of the projection', () => {
+  it('holds the head still in a crossing and the pivot still in a turn', () => {
+    const h = 0.2;
+    const head = { x: 120, y: 70 };
+    const j = Array.from({ length: JOINTS }, (_, i) => ({ x: head.x - Math.cos(h) * 2 * i, y: head.y - Math.sin(h) * 2 * i }));
+    const pivot = j[MID_PIVOT];
+    const scales = perspectiveScales(j, pivot, h, 0.9, 78, 1)!;
+    const crossing = projectJoints(j, pivot, head, h, 0.7, 1, scales, head);
+    expect(crossing[0].x).toBeCloseTo(head.x, 9);
+    expect(crossing[0].y).toBeCloseTo(head.y, 9);
+    // The tail still comes in behind the head, and is drawn smaller under the perspective.
+    const d = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+    expect(d(crossing[JOINTS - 1], head)).toBeLessThan(d(j[JOINTS - 1], head));
+    const turning = projectJoints(j, pivot, head, h, 0.7, 1, scales);
+    expect(turning[MID_PIVOT].x).toBeCloseTo(pivot.x, 9);
+    expect(turning[0].x).not.toBeCloseTo(head.x, 1);
+  });
+  it('is led by the approach only while the fish is not turning or holding a view', () => {
+    const m = new FishViewModel();
+    m.reset(1);
+    const inputs = { dt: 1 / 60, speed: 12, vz: -0.6, z: 0.8, spanPx: 100, flipping: false, flipAway: false, face: 1, held: false, heldAway: false };
+    for (let f = 0; f < 30; f++) m.update(inputs);
+    expect(m.approachLed).toBe(true);
+    for (let f = 0; f < 5; f++) m.update({ ...inputs, flipping: true, face: 0.3 });
+    expect(m.approachLed).toBe(false);
+  });
+});

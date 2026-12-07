@@ -117,6 +117,8 @@ interface Shown {
   /** The perspective in force, body lengths, and the share of foreshortening the body takes. */
   perspective?: number;
   foreshorten?: number;
+  /** Whether the approach leads the view, so the drawing is anchored at the head rather than the pivot. */
+  approachLed?: boolean;
   joints: Pt[];
   heading: number;
   squash: number;
@@ -148,7 +150,7 @@ const manualView = (): Shown => {
   const squash = VIEW.stepped ? nearestView(raw, VIEW.views) : raw;
   const eyes: Eyes = squash <= VIEW.endOn ? (yaw < 0 ? 'none' : 'front') : 'side';
   const scale = VIEW.sizeMode === 'steps' ? steppedScale(S.z) : scaleAt(S.z);
-  return { joints: layBody(heading, S.bend, S.pivot), heading, squash, eyes, scale, yaw, approach, z: S.z, pivot: S.pivot };
+  return { joints: layBody(heading, S.bend, S.pivot), heading, squash, eyes, scale, yaw, approach, z: S.z, pivot: S.pivot, approachLed: !flipping && approach !== 0 && Math.abs(approach) >= turnYaw };
 };
 
 // ------------------------------------------------------------ a run
@@ -265,6 +267,7 @@ class Run {
     return {
       perspective: this.model.perspective,
       foreshorten: this.model.foreshorten,
+      approachLed: this.model.approachLed && !this.flipping,
       joints: this.joints,
       heading: this.heading,
       squash: this.model.squash,
@@ -328,7 +331,8 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
   const pivot = shown.joints[pivotIndex];
   const scales = perspectiveScales(shown.joints, pivot, shown.heading, shown.yaw, length, shown.perspective ?? directional(VIEW, shown.yaw > 0).perspective);
   const fore = shown.foreshorten ?? directional(VIEW, shown.yaw > 0).foreshorten;
-  const joints = projectJoints(shown.joints, pivot, head, shown.heading, bodySquash(shown.squash, fore), shown.scale, scales);
+  const anchor = shown.approachLed ? head : pivot;
+  const joints = projectJoints(shown.joints, pivot, head, shown.heading, bodySquash(shown.squash, fore), shown.scale, scales, anchor);
   if (S.floor > 0) {
     for (let x = 0; x < W; x += 2) raster.seti(x, S.floor, INK);
     restAboveFloor(joints, segLen * shown.scale, S.floor, maxHalfWidth(length * shown.scale, look.stage));
