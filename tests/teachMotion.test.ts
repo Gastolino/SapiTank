@@ -64,6 +64,13 @@ const play = (toyKind: ToyKind, role: TeachRole, skill: number, lessonMode: bool
   const scene = new TankScene();
   const c = new Creature();
   c.sync(s, g, scene);
+  // The fish goes about its business for ten seconds first, as it has whenever a lesson or a game begins.
+  for (let f = 0; f < 600; f++) {
+    c.sync(s, g, scene);
+    c.update(1 / 60, s, g, scene, null, null, 1);
+    scene.update(1 / 60, s, g);
+    if (f % 60 === 0) advance(s, 1, { ownerPresent: true });
+  }
   const made = makeTaughtGame(s, { toy: toyKind, role, end: 'time60' }, 'TEST', 'parts');
   if (!made.ok) throw new Error(made.text);
   const id = made.game.id;

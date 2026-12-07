@@ -171,12 +171,20 @@ export class Creature {
       this.identity = id;
       this.brain = new Brain();
       this.telemetry.reset(this.time);
-      const x = toX(g, fish.lastFx);
-      const y = g.gravelY - 5;
-      // A newly hatched fish starts where the egg lay, in the front layer.
-      this.body = new FishBody(x, y, lengthFor(fish.growth), -Math.PI / 2 + (Math.random() - 0.5), fish.genes.seed % 1000);
+      const hatching = s.simTime - fish.bornAt < 60_000;
+      const length = lengthFor(fish.growth);
+      const half = maxHalfWidth(length, fish.stage);
+      // A newly hatched fish starts where the egg lay, in the front layer, just above the gravel; a fish
+      // the owner comes back to is found swimming in the upper two thirds of the water, well clear of it.
+      const x = hatching ? toX(g, fish.lastFx) : toX(g, 0.25 + Math.random() * 0.5);
+      const water = g.gravelY - g.surfaceY;
+      const y = hatching ? g.gravelY - 3 - half : g.surfaceY + water * (0.15 + Math.random() * 0.45);
+      // Level, facing the nearer glass, so the body is laid out along the water towards the middle of the
+      // tank, never down into the gravel and never out through the glass.
+      const heading = x < (g.left + g.right) / 2 ? Math.PI : 0;
+      this.body = new FishBody(x, y, length, heading, fish.genes.seed % 1000);
       this.turnsAtSnout = false;
-      if (s.simTime - fish.bornAt < 60_000) scene.hatchAt(x, y + 1);
+      if (hatching) scene.hatchAt(x, g.gravelY - 4);
       else if (nightness(s) > 0.5 || effectiveStress(fish) > 0.5) {
         // At night, or on edge, the owner may come back to find the fish in its hole.
         const sn = this.senses(s, g, scene, null, null);
