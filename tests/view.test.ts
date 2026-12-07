@@ -238,15 +238,16 @@ describe('the approach view', () => {
   });
 
   it('is quantised to the stepped views, holding each a moment, and may be drawn at its own angle instead', () => {
-    expect(nearestView(0.9, VIEW.views)).toBe(1);
-    expect(nearestView(0.5, VIEW.views)).toBe(0.62);
+    // The views as the owner set them: 1, 0.89, 0.58 and 0.15.
+    expect(nearestView(0.95, VIEW.views)).toBe(1);
+    expect(nearestView(0.5, VIEW.views)).toBe(VIEW.views[2]);
     expect(nearestView(0.2, VIEW.views)).toBe(0.15);
     const m = new FishViewModel();
     m.reset(0.5);
-    // A cruise-speed crossing: about 60 degrees with the default gain, the three-quarter view.
+    // A cruise-speed crossing to the back: about 60 degrees with the default gain, the three-quarter view.
     for (let f = 0; f < 120; f++) m.update({ ...inputs(0.67, 17), spanPx: 101 });
     expect(VIEW.views).toContain(m.squash);
-    expect(m.squash).toBe(0.62);
+    expect(m.squash).toBe(VIEW.views[2]);
     // Views change no faster than the hold.
     m.reset(0.5);
     const seen: number[] = [];
@@ -397,7 +398,7 @@ describe('the parameter set', () => {
       return { faces, turned, flips: body.flips };
     };
     const plain = turn();
-    expect([...plain.faces].sort()).toEqual([0.15, 0.3, 0.62].sort());
+    expect([...plain.faces].sort()).toEqual(DEFAULT_VIEW.views.slice(1).sort());
     expect(plain.turned).toBe(-1);
     setViewParams({ ...DEFAULT_VIEW, views: [1, 0.8, 0.5, 0.25, 0.1] });
     const five = turn();

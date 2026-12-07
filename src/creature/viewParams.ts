@@ -97,7 +97,7 @@ export const bodySquash = (squash: number, foreshorten: number): number => 1 - (
 export const directional = (p: Readonly<ViewParams>, toward: boolean): Readonly<Directional> => (toward ? p.front : p);
 
 export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
-  views: [1, 0.62, 0.3, 0.15],
+  views: [1, 0.89, 0.58, 0.15],
   endOn: 0.3,
   stepBase: 0.055,
   stepPerPx: 0.0011,
@@ -114,11 +114,13 @@ export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   sizeSteps: [1, 0.91, BACK_SCALE],
   sizeUp: [0.37, 0.7],
   sizeDown: [0.29, 0.62],
-  eyeGain: 1,
-  eyeMin: 0.3,
+  eyeGain: 0.26,
+  eyeMin: 0.86,
   perspective: 2,
   foreshorten: 1,
-  front: { approachGain: 0.35, approachSmooth: 0.12, approachHold: 0.12, stepped: true, sizeMode: 'steps' as const, sizeLag: 0, sizeRate: 3.5, perspective: 1, foreshorten: 0.5 },
+  // The front's set as the owner tuned it in the lab on 7 December 2026: a fish coming toward the
+  // viewer keeps almost all its length, with a strong perspective and a quick size.
+  front: { approachGain: 0.25, approachSmooth: 0.12, approachHold: 0.12, stepped: true, sizeMode: 'steps' as const, sizeLag: 0, sizeRate: 13.3, perspective: 1.7, foreshorten: 0.14 },
 });
 
 /** The parameters in force. The game and the lab read this one object; `setViewParams` changes it in place. */
