@@ -155,6 +155,29 @@ export class Creature {
     this.stage = fish.stage;
   }
 
+  /**
+   * The tank's geometry has changed (the page laid itself out after the first
+   * frames, a phone turned, a window resized): the fish keeps its place in the
+   * water as a share of it, so it is not left under the gravel or in the air.
+   */
+  refit(from: TankGeom, to: TankGeom): void {
+    const body = this.body;
+    if (!body || from.w <= 1 || from === to) return;
+    const fw = from.right - from.left || 1;
+    const fh = from.gravelY - from.surfaceY || 1;
+    const mx = (x: number) => to.left + ((x - from.left) / fw) * (to.right - to.left);
+    const my = (y: number) => to.surfaceY + ((y - from.surfaceY) / fh) * (to.gravelY - to.surfaceY);
+    const dx = mx(body.x) - body.x;
+    const dy = my(body.y) - body.y;
+    body.x += dx;
+    body.y += dy;
+    // The joints move as one, so the body keeps its shape and its heading.
+    for (const j of body.joints) {
+      j.x += dx;
+      j.y += dy;
+    }
+  }
+
   /** The owner has just offered the fish something. */
   onAsked(s: WorldState): void {
     if (this.body) this.brain.onAsked(nightness(s));
@@ -182,6 +205,23 @@ export class Creature {
     body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
     this.chooseLook(body);
+    // A fish found under the floor or beyond the glass by half its length or more (left there by a
+    // change the walls made without it) is carried back whole; a leap above the surface, a nose in
+    // the gravel and the soft walls at the edge are left to the body.
+    if (body.z <= 1) {
+      const b = senses.bounds;
+      const far = body.length * 0.5;
+      const dx = body.x < b.left - far ? b.left - body.x : body.x > b.right + far ? b.right - body.x : 0;
+      const dy = body.y > b.bottom + far ? b.bottom - body.y : 0;
+      if (dx || dy) {
+        body.x += dx;
+        body.y += dy;
+        for (const j of body.joints) {
+          j.x += dx;
+          j.y += dy;
+        }
+      }
+    }
     body.update(dt, cmd, senses.bounds, this.time);
     if (fish.alive) {
       this.telemetry.pellets(this.time, s.pellets.map((p) => p.id));

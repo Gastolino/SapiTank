@@ -785,7 +785,11 @@ const resize = (): void => {
     tankCanvas.width = tw;
     tankCanvas.height = th;
     tankImage = tankCtx.createImageData(tw, th);
+    const before = geom;
     geom = makeGeom(tw, th, reserve, reserveTop);
+    // The fish keeps its place in the water, so a layout that settles after the first frames, or a
+    // phone turned, does not leave it under the gravel.
+    creature.refit(before, geom);
   }
 };
 
