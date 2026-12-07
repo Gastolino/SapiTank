@@ -9,6 +9,8 @@ import { maxHalfWidth } from '../src/creature/fishRender';
 import { lengthFor } from '../src/world/biology';
 import { CLEAR, INK, Raster } from '../src/render/raster';
 import { angleDiff } from '../src/util/math';
+import { devCoral } from '../src/world/wishes';
+import type { CoralType } from '../src/art/coral';
 
 /**
  * Runs a fish without a screen for a few minutes and measures how it moves.
@@ -16,12 +18,13 @@ import { angleDiff } from '../src/util/math';
  * reversals made by turning through the depth, and a cave that is used, not
  * lived in.
  */
-const watch = (seed: number, growth: number, minutes: number, wanting = false, askable = true) => {
+const watch = (seed: number, growth: number, minutes: number, wanting = false, askable = true, corals: CoralType[] = []) => {
   const s = createWorld(seed, Date.UTC(2026, 0, 1, 10), 0);
   s.egg!.progress = 1;
   advance(s, 60, { ownerPresent: true });
   s.fish!.growth = growth;
   s.fish!.name = 'T';
+  corals.forEach((t, i) => devCoral(s, t, 7, i ? 0.2 : 0.62, 1));
   if (wanting) {
     s.debug.wishesEarly = true;
     s.want = { kind: 'food', since: s.simTime };
@@ -100,6 +103,17 @@ describe('how the fish moves', () => {
     }
     // It comes to show its want. A shy fish may not get round to it in three minutes, so the two are taken together.
     expect(asking).toBeGreaterThan(0);
+  });
+
+  it('swims as it always has with a full-grown coral colony and its stands in the tank, and a table coral', () => {
+    for (const seed of [11, 23]) {
+      const m = watch(seed, 9, 2, false, true, ['staghorn', 'table']);
+      expect(m.circles).toBe(0);
+      expect(m.pastVertical).toBe(0);
+      expect(m.flipsPerMin).toBeLessThan(12);
+      expect(m.decisionsPerMin).toBeLessThan(14);
+      expect(m.back).toBeLessThan(0.65);
+    }
   });
 
   it('does not ask in a view where the owner cannot be asked', () => {

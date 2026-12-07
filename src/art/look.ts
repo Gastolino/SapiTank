@@ -49,10 +49,17 @@ export interface Look {
   id?: number;
 }
 
-/** A coral's rows to fit a square, full grown, where the thing is a coral this build knows; else null. */
+/**
+ * A coral's rows to fit a square, full grown, where the thing is a coral this
+ * build knows; else null. Its branches grow in pixels, so a coral grown smaller
+ * than a wished decoration has hardly any: it is grown at that size at least,
+ * and shrunk to fit, light winning, as a big sprite is.
+ */
 const coralWithin = (look: Look, size: number): string[] | null => {
   const type = coralTypeOf(look);
-  return type && look.id !== undefined ? coralThumb(type, look.id, size) : null;
+  if (!type || look.id === undefined) return null;
+  const n = Math.max(1, Math.floor(size));
+  return n >= ART_SIZE.decor ? coralThumb(type, look.id, n) : fitRows(coralThumb(type, look.id, ART_SIZE.decor), n);
 };
 
 const cache = new WeakMap<Drawing, Map<string, string[]>>();

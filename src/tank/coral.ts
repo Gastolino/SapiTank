@@ -58,7 +58,8 @@ const colonyOf = (s: Pick<WorldState, 'decor' | 'wishes'>): Decor | null =>
 
 /**
  * The stands in front of the tank's colony, if it has one: one or two, each
- * at a depth from 0.2 to 0.35, on the sand there, a share of the room there,
+ * at a depth from 0.2 to 0.35, on the sand there, a share of the room there
+ * and lower than the colony,
  * to one side of the colony's middle or the other, clear of every cave's
  * mouth, and grown, sparse, from stage STAND_STAGE to full as the colony grows.
  */
@@ -83,8 +84,10 @@ export const frontStands = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' 
     const k = 0.2 + 0.15 * rand();
     const r = coralRoom(g, k);
     // Narrower than about 30 pixels a stand is a bare stick; wider than about 50 it hides too much of the fish.
-    const W = Math.round(Math.min(0.3 * r.room, Math.max(30, Math.min(52, (0.15 + 0.05 * rand()) * r.room))));
-    const H = Math.round(Math.min(120, (0.42 + 0.14 * rand()) * r.depth));
+    const fw = 0.15 + 0.05 * rand();
+    // Lower than its colony, so it reads as a nearer part of it, not a tree of its own.
+    const H = Math.round(Math.min(120, (0.42 + 0.14 * rand()) * r.depth, 0.75 * main.h));
+    const W = Math.round(Math.min(0.3 * r.room, Math.max(30, 0.4 * H, Math.min(52, fw * r.room))));
     const off = (0.18 + 0.2 * rand()) * main.w;
     const art = coralArt('staghorn', subSeed(seed, 10 + i), W, H, stage, true);
     const y0 = Math.round(floorAt(g, k)) + 1 - art.h;

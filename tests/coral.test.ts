@@ -438,8 +438,14 @@ describe('a colony’s stands in front of the fish', () => {
       const id = devCoral(s, 'staghorn', 7, 0.3 + (seed % 7) * 0.08, 1);
       const stands = frontStands(g, s);
       const cave = rockShape(g, s.decor.find((d) => d.kind === 'cave')!).hole!;
+      const colony = wishShape(g, s.decor.find((d) => d.id === id)!, s.wishes[s.wishes.length - 1]);
       expect(stands.length).toBeLessThanOrEqual(2);
+      // A phone's tall tank too: a stand stays lower than its colony there.
+      const phone = device(390, 844, 3, 150);
+      const tall = wishShape(phone, s.decor.find((d) => d.id === id)!, s.wishes[s.wishes.length - 1]);
+      for (const sl of frontStands(phone, s)) expect(sl.art.h).toBeLessThanOrEqual(Math.ceil(0.75 * tall.h));
       for (const sl of stands) {
+        expect(sl.art.h).toBeLessThanOrEqual(Math.ceil(0.75 * colony.h));
         expect(sl.k).toBeGreaterThanOrEqual(0.2);
         expect(sl.k).toBeLessThanOrEqual(0.35);
         expect(sl.decorId).toBe(id);
