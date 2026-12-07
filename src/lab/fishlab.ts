@@ -60,6 +60,13 @@ const S = {
   playSpeed: 0.5,
   /** Whether the eyes look at the pointer. */
   lookAt: true,
+  /**
+   * Scrubbing a crossing by hand: how far through a crossing to the back, or to the front, the
+   * fish is shown, 0 to 100 per cent of the whole run (the crossing and the settling after it);
+   * -1 leaves the view to the other sliders. Moving one puts the other back to -1.
+   */
+  scrubBack: -1,
+  scrubFront: -1,
 };
 type Key = keyof typeof S;
 
@@ -268,6 +275,28 @@ class Run {
 let run: Run | null = null;
 let lastRun: Run | null = null;
 
+/**
+ * The frame of a crossing at a share of its run, from a fresh run stepped there without painting:
+ * first counted to its end, then stepped again to the frame, so a slider lands on the same frame
+ * the play would have drawn at that moment. Null when no crossing is being scrubbed.
+ */
+const scrubView = (): { shown: Shown; t: number; frames: number; at: number } | null => {
+  const kind: PlayKind | null = S.scrubBack >= 0 ? 'back' : S.scrubFront >= 0 ? 'front' : null;
+  if (!kind) return null;
+  const share = Math.min(100, Math.max(0, kind === 'back' ? S.scrubBack : S.scrubFront)) / 100;
+  const count = new Run(kind);
+  let frames = 0;
+  while (!count.done && frames < 2000) {
+    count.step(1 / 60);
+    frames++;
+  }
+  const at = Math.round(share * Math.max(0, frames - 1));
+  const r = new Run(kind);
+  let shown = r.step(1 / 60);
+  for (let f = 1; f <= at && !r.done; f++) shown = r.step(1 / 60);
+  return { shown, t: r.t, frames, at };
+};
+
 // ------------------------------------------------------------ drawing
 
 const raster = new Raster(W, H);
@@ -322,8 +351,10 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
   readout.textContent =
     `squash ${shown.squash.toFixed(2)}${at >= 0 ? ` (view ${at + 1} of ${VIEW.views.length})` : ''}  yaw ${deg(shown.yaw)}  approach ${deg(shown.approach)}  eyes ${shown.eyes}\n` +
     `scale ${shown.scale.toFixed(3)}  z ${shown.z.toFixed(2)}  heading ${deg(shown.heading)}  tilt ${deg(headingTilt(shown.heading))}  ${look.stage} ${length.toFixed(0)} px` +
-    (run ? `  |  running ${run.kind} t=${run.t.toFixed(2)}s` : lastRun ? `  |  last run: ${lastRun.kind}, ${lastRun.frames.length} frames` : '');
+    (run ? `  |  running ${run.kind} t=${run.t.toFixed(2)}s` : scrubNote ? `  |  ${scrubNote}` : lastRun ? `  |  last run: ${lastRun.kind}, ${lastRun.frames.length} frames` : '');
 };
+/** What the scrub sliders show, for the readout: which crossing, the frame and its time. */
+let scrubNote = '';
 
 const blit = (): void => {
   const zoom = Math.max(1, Math.round(S.zoom));
@@ -399,7 +430,9 @@ const frame = (now: number): void => {
   } else {
     S.tailPhase = (S.tailPhase + TAU * 0.9 * real) % TAU;
     S.finPhase = (S.finPhase + TAU * 1.6 * real) % TAU;
-    paint(manualView(), S.tailPhase, S.finPhase, S.tailAmp);
+    const scrub = scrubView();
+    scrubNote = scrub ? `scrubbing: cross to ${S.scrubBack >= 0 ? 'back' : 'front'}, frame ${scrub.at + 1} of ${scrub.frames}, t=${scrub.t.toFixed(2)}s` : '';
+    paint(scrub ? scrub.shown : manualView(), S.tailPhase, S.finPhase, S.tailAmp);
     syncOutputs();
   }
   requestAnimationFrame(frame);
@@ -544,6 +577,32 @@ toggle(viewControls, 'turn view snapped to steps', () => S.turnStepped, (v) => (
 toggle(viewControls, 'turn shows the tail end', () => S.turnAway, (v) => (S.turnAway = v));
 slider(viewControls, 'approach (-90 tail, +90 nose)', -90, 90, 1, num('approach'), setNum('approach'), 'The angle the fish swims toward (+) or away from (-) the viewer');
 slider(viewControls, 'depth z (0 front, 1 back)', 0, 1, 0.01, num('z'), setNum('z'));
+slider(
+  viewControls,
+  'scrub: cross to back, % of the run (-1 off)',
+  -1,
+  100,
+  1,
+  () => S.scrubBack,
+  (v) => {
+    S.scrubBack = v;
+    if (v >= 0) S.scrubFront = -1;
+  },
+  'Shows the frame the crossing to the back would draw this far through its run, settling included; the sliders above are not read while this is on',
+);
+slider(
+  viewControls,
+  'scrub: cross to front, % of the run (-1 off)',
+  -1,
+  100,
+  1,
+  () => S.scrubFront,
+  (v) => {
+    S.scrubFront = v;
+    if (v >= 0) S.scrubBack = -1;
+  },
+  'Shows the frame the crossing to the front would draw this far through its run, settling included',
+);
 
 const playControls = el('play-controls');
 slider(playControls, 'playback speed', 0.05, 1, 0.05, num('playSpeed'), setNum('playSpeed'), '1 is real time');
