@@ -941,22 +941,41 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   if (body.eyes === 'none') return;
   // From the front both eyes show, one on each side of the head.
   const spots = body.eyes === 'front' ? [ex - Math.max(1, Math.round(W * 0.55)), ex + Math.max(1, Math.round(W * 0.55))] : [ex];
+  // Turned part way through the depth, the eye is seen from an angle: an oval, narrowed across
+  // the body by the same share as the body is, its ring and its pupil with it.
+  const sq = body.eyes === 'side' ? Math.min(1, Math.max(0.3, squash)) : 1;
+  const oval = (cx: number, cy: number, rad: number, v: Pixel) => {
+    if (rad <= 0) return;
+    if (sq >= 0.98) r.fillCircle(cx, cy, rad, v);
+    else r.ellipseFn(cx + 0.5, cy + 0.5, Math.max(0.6, rad * sq) + 0.4, rad + 0.4, () => v);
+  };
   for (const sx of spots) {
     if (shape.eyeRing && body.eyes === 'side') {
       // A ring round the eye, a pixel or two out from it.
       const ring = re < 1.6 ? 2 : Math.round(re) + 2;
-      r.fillCircle(sx, ey, ring, PAPER);
-      r.circle(sx, ey, ring, INK);
+      if (sq >= 0.98) {
+        r.fillCircle(sx, ey, ring, PAPER);
+        r.circle(sx, ey, ring, INK);
+      } else {
+        oval(sx, ey, ring, INK);
+        oval(sx, ey, ring - 1, PAPER);
+      }
     }
     if (re < 1.6 || body.eyes === 'front') {
       r.fillCircle(sx, ey, 1, PAPER);
-      r.seti(sx + Math.round(lx), ey + Math.round(ly), INK);
+      r.seti(sx + Math.round(lx * sq), ey + Math.round(ly), INK);
     } else {
       const rr = Math.round(re);
-      r.fillCircle(sx, ey, rr + 1, PAPER);
-      r.circle(sx, ey, rr, INK);
-      r.fillCircle(sx + Math.round(lx), ey + Math.round(ly), Math.max(0, rr - 2), INK);
-      if (rr >= 3) r.seti(sx - 1, ey - 1, PAPER);
+      if (sq >= 0.98) {
+        r.fillCircle(sx, ey, rr + 1, PAPER);
+        r.circle(sx, ey, rr, INK);
+      } else {
+        oval(sx, ey, rr + 1, PAPER);
+        oval(sx, ey, rr, INK);
+        oval(sx, ey, rr - 1, PAPER);
+      }
+      oval(sx + Math.round(lx * sq), ey + Math.round(ly), Math.max(0, rr - 2), INK);
+      if (rr >= 3 && sq >= 0.98) r.seti(sx - 1, ey - 1, PAPER);
     }
   }
   if (look.gulp > 0.5) {
