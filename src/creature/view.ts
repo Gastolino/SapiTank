@@ -168,6 +168,8 @@ export class FishViewModel {
   toward = false;
   /** The perspective in force, body lengths, for the drawing. */
   perspective = VIEW.perspective;
+  /** The share of the view's foreshortening the drawn body takes, for the drawing. */
+  foreshorten = VIEW.foreshorten;
   /** Whether the fish shows its tail end rather than its face. */
   away = false;
   /** The scale the fish is drawn at for its depth, 1 at the front down to BACK_SCALE. */
@@ -213,8 +215,9 @@ export class FishViewModel {
     if (i.vz < -1e-4) this.toward = true;
     else if (i.vz > 1e-4) this.toward = false;
     const d = directional(base, this.toward);
-    const P: ViewParams = { ...base, approachGain: d.approachGain, approachSmooth: d.approachSmooth, approachHold: d.approachHold, stepped: d.stepped, sizeMode: d.sizeMode, sizeLag: d.sizeLag, sizeRate: d.sizeRate, perspective: d.perspective };
+    const P: ViewParams = { ...base, approachGain: d.approachGain, approachSmooth: d.approachSmooth, approachHold: d.approachHold, stepped: d.stepped, sizeMode: d.sizeMode, sizeLag: d.sizeLag, sizeRate: d.sizeRate, perspective: d.perspective, foreshorten: d.foreshorten };
     this.perspective = P.perspective;
+    this.foreshorten = P.foreshorten;
     // The speeds the approach reads are smoothed, so a frame's hitch does not twitch the fish.
     const k = P.approachSmooth > 0 ? 1 - Math.exp(-dt / P.approachSmooth) : 1;
     this.vzS += (i.vz - this.vzS) * k;

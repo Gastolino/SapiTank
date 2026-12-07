@@ -463,6 +463,6 @@ describe('a crossing each way has its own parameters', () => {
     expect(parseViewParams({ front: 3 }).ok).toBe(false);
     const r = parseViewParams({ approachGain: 0.5 });
     expect(r.ok && r.params.front.approachGain).toBe(DEFAULT_VIEW.front.approachGain);
-    expect(JSON.parse(viewParamsJson(DEFAULT_VIEW)).front.perspective).toBe(2);
+    expect(JSON.parse(viewParamsJson(DEFAULT_VIEW)).front.perspective).toBe(DEFAULT_VIEW.front.perspective);
   });
 });

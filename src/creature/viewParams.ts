@@ -61,6 +61,8 @@ export interface ViewParams {
    * lengths, so the nearer end is drawn larger and the farther end smaller (0 turns it off).
    */
   perspective: number;
+  /** See Directional.foreshorten; this is the base set's. */
+  foreshorten: number;
   /**
    * The parameters that differ by the way the fish crosses: the fields above apply to a crossing to
    * the back (and to a fish at rest), these to a crossing to the front, toward the viewer.
@@ -78,8 +80,18 @@ export interface Directional {
   sizeLag: number;
   sizeRate: number;
   perspective: number;
+  /**
+   * How much of the view's foreshortening the drawn body takes along its length: 1 is the full
+   * cosine of the yaw, which flattens a fish into a short wedge; less keeps the body longer and
+   * leaves the perspective to tell the near end from the far. The view itself (which end shows,
+   * when the end-on drawing takes over) still follows the full yaw.
+   */
+  foreshorten: number;
 }
-export const DIRECTIONAL_KEYS = ['approachGain', 'approachSmooth', 'approachHold', 'stepped', 'sizeMode', 'sizeLag', 'sizeRate', 'perspective'] as const;
+export const DIRECTIONAL_KEYS = ['approachGain', 'approachSmooth', 'approachHold', 'stepped', 'sizeMode', 'sizeLag', 'sizeRate', 'perspective', 'foreshorten'] as const;
+
+/** The squash the body is drawn at for a view's squash and a share of foreshortening to take. */
+export const bodySquash = (squash: number, foreshorten: number): number => 1 - (1 - squash) * Math.min(1, Math.max(0, foreshorten));
 
 /** The parameters in force for a crossing one way: the front's own for a fish coming toward the viewer, the base set otherwise. */
 export const directional = (p: Readonly<ViewParams>, toward: boolean): Readonly<Directional> => (toward ? p.front : p);
@@ -105,7 +117,8 @@ export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   eyeGain: 1,
   eyeMin: 0.3,
   perspective: 2,
-  front: { approachGain: 0.35, approachSmooth: 0.12, approachHold: 0.12, stepped: true, sizeMode: 'steps' as const, sizeLag: 0, sizeRate: 3.5, perspective: 2 },
+  foreshorten: 1,
+  front: { approachGain: 0.35, approachSmooth: 0.12, approachHold: 0.12, stepped: true, sizeMode: 'steps' as const, sizeLag: 0, sizeRate: 3.5, perspective: 1, foreshorten: 0.5 },
 });
 
 /** The parameters in force. The game and the lab read this one object; `setViewParams` changes it in place. */
@@ -118,7 +131,11 @@ function cloneView(p: Readonly<ViewParams>): ViewParams {
 /** Applies a set of parameters in place, so every module holding `VIEW` sees them. */
 export const setViewParams = (p: Readonly<ViewParams>): void => {
   const c = cloneView(p);
-  for (const k of Object.keys(VIEW) as (keyof ViewParams)[]) (VIEW as unknown as Record<string, unknown>)[k] = c[k];
+  for (const k of Object.keys(VIEW) as (keyof ViewParams)[]) {
+    // The front's set stays the same object, filled afresh, so a control holding it keeps hold of it.
+    if (k === 'front') Object.assign(VIEW.front, c.front);
+    else (VIEW as unknown as Record<string, unknown>)[k] = c[k];
+  }
 };
 
 /** Puts the defaults back. */
@@ -174,6 +191,7 @@ export const parseViewParams = (raw: unknown): { ok: true; params: ViewParams } 
     ['eyeGain', 0, 1],
     ['eyeMin', 0.1, 1],
     ['perspective', 0, 12],
+    ['foreshorten', 0, 1],
   ] as [keyof ViewParams, number, number][]) {
     const e = take(k, lo, hi);
     if (e) errors.push(e);
@@ -210,6 +228,7 @@ export const parseViewParams = (raw: unknown): { ok: true; params: ViewParams } 
         ['sizeLag', 0, 3],
         ['sizeRate', 0.1, 60],
         ['perspective', 0, 12],
+        ['foreshorten', 0, 1],
       ] as [keyof Directional, number, number][]) {
         if (f[k] === undefined) continue;
         const v = num(f[k], lo, hi);

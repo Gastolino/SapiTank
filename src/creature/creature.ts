@@ -41,7 +41,7 @@ import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
 import { FishViewModel, headingTilt, perspectiveScales, projectJoints, restAboveFloor } from './view';
-import { VIEW } from './viewParams';
+import { VIEW, bodySquash } from './viewParams';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
 import { effectiveAbilities } from '../world/abilities';
@@ -582,7 +582,7 @@ export class Creature {
     // out of a hole and out of the air, laid along the gravel where the swimming would have taken the
     // body under it. The pivot stays where it is drawn, so a turn mirrored about it does not hop.
     const scales = perspectiveScales(body.joints, pivot, body.heading, this.view.yaw, body.length, this.view.perspective);
-    const joints = projectJoints(body.joints, pivot, head, body.heading, sq, scale, scales);
+    const joints = projectJoints(body.joints, pivot, head, body.heading, bodySquash(sq, this.view.foreshorten), scale, scales);
     if (inside === 0 && !body.airborne) restAboveFloor(joints, body.segLen * scale, this.floorNow, maxHalfWidth(body.length * scale, fish.stage));
     const view: FishView = {
       joints,

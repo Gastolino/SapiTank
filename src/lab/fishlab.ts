@@ -12,7 +12,7 @@ import { drawFish, maxHalfWidth } from '../creature/fishRender';
 import type { FishLook, FishView } from '../creature/fishRender';
 import { FishViewModel, composeYaw, headingTilt, nearestView, perspectiveScales, projectJoints, restAboveFloor } from '../creature/view';
 import type { Eyes } from '../creature/view';
-import { DEFAULT_VIEW, VIEW, parseViewParams, setViewParams, viewParamsJson, directional } from '../creature/viewParams';
+import { DEFAULT_VIEW, VIEW, parseViewParams, setViewParams, viewParamsJson, directional, bodySquash } from '../creature/viewParams';
 import type { Directional } from '../creature/viewParams';
 import { BACK_SCALE, scaleAt } from '../tank/geom';
 import { MOODS, blitToImageData } from '../render/palette';
@@ -114,8 +114,9 @@ const layBody = (heading: number, bend: number, pivot: number): Pt[] => {
 
 /** How the fish is drawn this frame, from the sliders or from a run. */
 interface Shown {
-  /** The perspective in force, body lengths. */
+  /** The perspective in force, body lengths, and the share of foreshortening the body takes. */
   perspective?: number;
+  foreshorten?: number;
   joints: Pt[];
   heading: number;
   squash: number;
@@ -263,6 +264,7 @@ class Run {
     if (this.t > 12) this.done = true;
     return {
       perspective: this.model.perspective,
+      foreshorten: this.model.foreshorten,
       joints: this.joints,
       heading: this.heading,
       squash: this.model.squash,
@@ -325,7 +327,8 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
   const pivotIndex = Math.min(JOINTS - 1, Math.max(0, shown.pivot));
   const pivot = shown.joints[pivotIndex];
   const scales = perspectiveScales(shown.joints, pivot, shown.heading, shown.yaw, length, shown.perspective ?? directional(VIEW, shown.yaw > 0).perspective);
-  const joints = projectJoints(shown.joints, pivot, head, shown.heading, shown.squash, shown.scale, scales);
+  const fore = shown.foreshorten ?? directional(VIEW, shown.yaw > 0).foreshorten;
+  const joints = projectJoints(shown.joints, pivot, head, shown.heading, bodySquash(shown.squash, fore), shown.scale, scales);
   if (S.floor > 0) {
     for (let x = 0; x < W; x += 2) raster.seti(x, S.floor, INK);
     restAboveFloor(joints, segLen * shown.scale, S.floor, maxHalfWidth(length * shown.scale, look.stage));
@@ -489,6 +492,37 @@ interface Ctl {
 }
 const ctls: Ctl[] = [];
 
+/** The lab's own state as it started, for the reset buttons. */
+const S0 = JSON.parse(JSON.stringify(S)) as typeof S;
+/**
+ * What a control's getter gives with everything at its defaults: the defaults are put in place for
+ * a moment, read through the control's own getter, and the live values put back, so every control
+ * has a reset without naming its default twice.
+ */
+const defaultOf = <T,>(get: () => T): T => {
+  const liveView = JSON.parse(viewParamsJson()) as string;
+  const liveS = JSON.parse(JSON.stringify(S)) as typeof S;
+  setViewParams(DEFAULT_VIEW);
+  Object.assign(S, S0);
+  const d = get();
+  const back = parseViewParams(liveView);
+  if (back.ok) setViewParams(back.params);
+  Object.assign(S, liveS);
+  return d;
+};
+const resetButton = (parent: HTMLElement, reset: () => void): void => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'reset';
+  b.textContent = '↺';
+  b.title = 'Back to the default';
+  b.addEventListener('click', () => {
+    reset();
+    onParamsChanged();
+  });
+  parent.append(b);
+};
+
 const slider = (parent: HTMLElement, label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, title = ''): void => {
   const row = document.createElement('div');
   row.className = 'ctl';
@@ -510,6 +544,7 @@ const slider = (parent: HTMLElement, label: string, min: number, max: number, st
     onParamsChanged();
   });
   row.append(lab, input, out);
+  resetButton(row, () => set(defaultOf(get)));
   parent.append(row);
   ctls.push({
     refresh: () => {
@@ -533,6 +568,7 @@ const toggle = (parent: HTMLElement, label: string, get: () => boolean, set: (v:
     onParamsChanged();
   });
   row.append(lab, input, document.createElement('span'));
+  resetButton(row, () => set(defaultOf(get)));
   parent.append(row);
   ctls.push({ refresh: () => (input.checked = get()) });
 };
@@ -556,6 +592,7 @@ const choice = (parent: HTMLElement, label: string, options: string[], get: () =
     onParamsChanged();
   });
   row.append(lab, sel, document.createElement('span'));
+  resetButton(row, () => set(defaultOf(get)));
   parent.append(row);
   ctls.push({ refresh: () => (sel.value = get()) });
 };
@@ -658,6 +695,7 @@ const buildParamControls = (): void => {
     slider(paramControls, 'size lag (s)', 0, 2, 0.01, () => D.sizeLag, (v) => (D.sizeLag = v), 'How long the size change trails the depth, so the tilt shows first');
     slider(paramControls, 'size ease rate (/s)', 0.1, 30, 0.1, () => D.sizeRate, (v) => (D.sizeRate = v));
     slider(paramControls, 'perspective (viewer distance, body lengths; 0 off)', 0, 12, 0.1, () => D.perspective, (v) => (D.perspective = v), 'The near end of a turned or tilted body drawn larger, the far end smaller');
+    slider(paramControls, 'body foreshortening (share of the view\'s)', 0, 1, 0.01, () => D.foreshorten, (v) => (D.foreshorten = v), '1 flattens the body by the full cosine of the yaw; less keeps it longer and leaves the perspective to show the depth');
   }
   const h2 = document.createElement('div');
   h2.className = 'sub';
