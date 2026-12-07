@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Fish lab</title>
+    <style>
+      :root { --paper: #15101e; --ink: #dbe9cf; --dim: #7a8a74; --line: #3a3348; }
+      html, body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/18px ui-monospace, Menlo, Consolas, monospace; }
+      body { display: grid; grid-template-columns: minmax(420px, 1fr) 420px; gap: 16px; padding: 12px 16px; box-sizing: border-box; min-height: 100vh; }
+      h1 { font-size: 14px; margin: 0 0 4px; letter-spacing: 1px; text-transform: uppercase; }
+      p.note { margin: 0 0 10px; color: var(--dim); }
+      canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; border: 1px solid var(--line); background: var(--paper); }
+      #fish { max-width: 100%; }
+      #strip { margin-top: 10px; max-width: 100%; }
+      #readout { margin: 8px 0; color: var(--dim); white-space: pre-wrap; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+      button { font: inherit; color: var(--paper); background: var(--ink); border: 0; padding: 4px 10px; cursor: pointer; text-transform: uppercase; letter-spacing: 0.5px; }
+      button.quiet { background: var(--line); color: var(--ink); }
+      fieldset { border: 1px solid var(--line); margin: 0 0 12px; padding: 8px 10px; }
+      legend { color: var(--dim); text-transform: uppercase; letter-spacing: 1px; font-size: 11px; padding: 0 4px; }
+      .ctl { display: grid; grid-template-columns: 150px 1fr 56px; gap: 8px; align-items: center; margin: 3px 0; }
+      .ctl label { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ctl input[type=range] { width: 100%; accent-color: var(--ink); margin: 0; }
+      .ctl output { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+      .ctl select, .ctl input[type=checkbox] { justify-self: start; font: inherit; background: var(--paper); color: var(--ink); border: 1px solid var(--line); }
+      textarea { width: 100%; box-sizing: border-box; min-height: 200px; font: 11px/14px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: #0e0a16; border: 1px solid var(--line); resize: vertical; }
+      #err { color: #e6a06a; min-height: 18px; }
+      aside { overflow-y: auto; max-height: calc(100vh - 24px); }
+      @media (max-width: 900px) { body { grid-template-columns: 1fr; } aside { max-height: none; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Fish lab</h1>
+      <p class="note">One fish, drawn by the game's own renderer through its view model. Nothing here is part of the game; the parameter set below is what <code>src/creature/viewParams.ts</code> reads.</p>
+      <canvas id="fish"></canvas>
+      <div id="readout"></div>
+      <div class="row" id="play">
+        <button data-play="turn">Turn</button>
+        <button data-play="back">Cross to back</button>
+        <button data-play="front">Cross to front</button>
+        <button data-play="both">Both at once</button>
+        <button data-play="stop" class="quiet">Stop</button>
+      </div>
+      <div id="play-controls"></div>
+      <p class="note" id="strip-note">The last run, frame by frame, under the fish.</p>
+      <canvas id="strip"></canvas>
+    </main>
+    <aside>
+      <fieldset><legend>The fish</legend><div id="fish-controls"></div></fieldset>
+      <fieldset><legend>The view by hand</legend><div id="view-controls"></div></fieldset>
+      <fieldset><legend>View model parameters</legend><div id="param-controls"></div></fieldset>
+      <fieldset>
+        <legend>Parameter set</legend>
+        <textarea id="json" spellcheck="false"></textarea>
+        <div class="row"><button id="load">Load</button><button id="copy" class="quiet">Copy</button><button id="reset" class="quiet">Defaults</button></div>
+        <div id="err"></div>
+      </fieldset>
+    </aside>
+    <script type="module" src="/src/lab/fishlab.ts"></script>
+  </body>
+</html>

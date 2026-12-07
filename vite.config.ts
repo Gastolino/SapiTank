@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
@@ -12,9 +13,16 @@ const commit = (() => {
   }
 })();
 
+// LAB=1 builds the fish lab (fishlab.html, a developer's page for the fish's view model) into
+// dist/fishlab, as its own build after the tank's: a second input in one build would split the
+// code they share into a chunk, which the single-file tank cannot inline, so the lab is built
+// apart and nothing of it reaches the game's bundle (npm run build:lab; npm run build runs both).
+const lab = process.env.LAB === '1';
+
 export default defineConfig({
   // Relative asset paths, so the built tank runs from any folder or static host.
   base: './',
+  build: lab ? { outDir: 'dist/fishlab', rollupOptions: { input: fileURLToPath(new URL('./fishlab.html', import.meta.url)) } } : {},
   // Build identifiers for the developer report.
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),

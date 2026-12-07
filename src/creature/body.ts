@@ -12,6 +12,7 @@
 import { TAU, angleDiff, clamp } from '../util/math';
 import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
+import { VIEW } from './viewParams';
 
 export const JOINTS = 40;
 const MAX_BEND = 0.32;
@@ -76,9 +77,14 @@ export interface MoveCommand {
  */
 export const FOLD_SAFE = 1.2;
 
-/** The stepped views of a turn through the depth, from side-on to head-on. */
-export const FACE_STEPS = [1, 0.62, 0.3, 0.15];
-const HEAD_ON = FACE_STEPS.length - 1;
+/**
+ * The stepped views of a turn through the depth, from side-on to head-on, as how side-on the
+ * fish is at each: the view model's (viewParams.ts), read live so a set the lab hands over is
+ * the one the turn steps through.
+ */
+const faceSteps = (): readonly number[] => VIEW.views;
+/** The index of the head-on view, the last step, where the turn mirrors the heading. */
+const headOn = (): number => VIEW.views.length - 1;
 
 export interface Bounds {
   left: number;
@@ -145,12 +151,14 @@ export class FishBody {
   /** Depth: 0 the front layer, 1 the back layer, above 1 inside a cave. */
   z = 0;
   zTarget = 0;
-  /** How side-on the fish is drawn, one of FACE_STEPS. */
+  /** The depth speed over the last frame, in z a second, positive going deeper; the drawing reads it. */
+  vz = 0;
+  /** How side-on the fish is turned, one of the view model's stepped views (VIEW.views). */
   face = 1;
   private faceStep = 0;
   private faceGoal = 0;
   private faceTimer = 0;
-  /** A view into the depth the brain asks to hold, as an index into FACE_STEPS, or null. */
+  /** A view into the depth the brain asks to hold, as an index into the stepped views, or null. */
   private faceGoalHeld: number | null = null;
   /** A turn through the depth in progress, and the count of them. */
   flipping = false;
@@ -206,10 +214,10 @@ export class FishBody {
   settleInHole(): void {
     this.z = 1.35;
     this.zTarget = 1.35;
-    this.faceStep = FACE_STEPS.length - 1;
+    this.faceStep = headOn();
     this.faceGoal = this.faceStep;
     this.faceGoalHeld = this.faceStep;
-    this.face = FACE_STEPS[this.faceStep];
+    this.face = faceSteps()[this.faceStep];
     this.speed = 0;
   }
 
@@ -298,12 +306,12 @@ export class FishBody {
 
   /** Seconds each stepped view of a turn lasts, on average: a long body turns more slowly, a startled one fast. */
   private get meanStep(): number {
-    return this.flipFast ? 0.035 : Math.min(0.12, 0.055 + this.length * 0.0011);
+    return this.flipFast ? VIEW.stepFast : Math.min(VIEW.stepMax, VIEW.stepBase + this.length * VIEW.stepPerPx);
   }
 
   /** Seconds the next stepped view of a turn lasts. */
   private get stepSeconds(): number {
-    if (this.flipFast) return 0.035;
+    if (this.flipFast) return VIEW.stepFast;
     // A little unevenness keeps any two turns from matching frame for frame.
     return this.meanStep * (0.85 + Math.random() * 0.3);
   }
@@ -314,7 +322,10 @@ export class FishBody {
     const inCave = this.z > 1 || this.zTarget > 1;
     const rate = inCave ? 0.3 : 0.22 + 0.45 * Math.min(1, this.speed / Math.max(1, this.cruise));
     const dz = this.zTarget - this.z;
-    this.z += Math.sign(dz) * Math.min(Math.abs(dz), rate * dt);
+    const step = Math.sign(dz) * Math.min(Math.abs(dz), rate * dt);
+    this.z += step;
+    // The depth speed this frame, which the drawing reads to tilt the fish into its approach.
+    this.vz = dt > 0 ? step / dt : 0;
   }
 
   private updateFace(dt: number): void {
@@ -330,10 +341,10 @@ export class FishBody {
     this.faceTimer = this.stepSeconds;
     let next = this.faceStep + (this.faceGoal > this.faceStep ? 1 : -1);
     // A startled fish snaps round, skipping the three-quarter view.
-    if (this.flipFast && next === 1) next = this.faceGoal > this.faceStep ? 2 : 0;
+    if (this.flipFast && next === 1) next = this.faceGoal > this.faceStep ? Math.min(2, headOn()) : 0;
     this.faceStep = next;
-    this.face = FACE_STEPS[this.faceStep];
-    if (this.flipping && this.faceStep === HEAD_ON && this.faceGoal === HEAD_ON) {
+    this.face = faceSteps()[this.faceStep];
+    if (this.flipping && this.faceStep === headOn() && this.faceGoal === headOn()) {
       // Head-on: the body has turned through the depth and now faces the other way.
       this.mirror();
       this.faceGoal = 0;
@@ -369,10 +380,10 @@ export class FishBody {
     }
     // Near the front glass it turns away from the viewer; at the back, toward them; between, either way.
     this.flipAway = this.z < 0.35 ? true : this.z > 0.65 ? false : Math.random() < 0.5;
-    if (this.faceStep === HEAD_ON) {
+    if (this.faceStep === headOn()) {
       this.mirror();
       this.faceGoal = 0;
-    } else this.faceGoal = HEAD_ON;
+    } else this.faceGoal = headOn();
   }
 
   /** The middle of the body: the mean of its joints. */
@@ -521,7 +532,7 @@ export class FishBody {
     this.backing = !!cmd.back;
     this.nosing = !!cmd.pin;
     this.faceGoalHeld =
-      cmd.face === undefined ? null : FACE_STEPS.reduce((best, v, i) => (Math.abs(v - cmd.face!) < Math.abs(FACE_STEPS[best] - cmd.face!) ? i : best), 0);
+      cmd.face === undefined ? null : faceSteps().reduce((best, v, i) => (Math.abs(v - cmd.face!) < Math.abs(faceSteps()[best] - cmd.face!) ? i : best), 0);
     // A dip that ends with the hold leaves the fish where it is.
     if (!cmd.hold) this.dipped = 0;
     if (cmd.pin) {

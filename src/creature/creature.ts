@@ -27,7 +27,7 @@ import {
   wantsFood,
   wishesOpen,
 } from '../world/world';
-import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
+import { floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
 import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
@@ -40,6 +40,8 @@ import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
+import { FishViewModel, headingTilt, projectJoints, restAboveFloor } from './view';
+import { VIEW } from './viewParams';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
 import { effectiveAbilities } from '../world/abilities';
@@ -80,48 +82,7 @@ export const streamLift = (g: TankGeom, scene: TankScene, body: FishBody, stage:
   return STREAM_LIFT * middle * rising * clamp01(1 - body.z / 0.4) * Math.min(1, Math.max(0.25, 16 / body.length));
 };
 
-/**
- * Lays a drawn body again so that nothing of it lies under the floor. The snout may lie on the
- * gravel; behind it the limit climbs a segment's length a joint, as fast as a chain can climb,
- * to the body's half width and the fins below it. A head under the gravel carries the whole body
- * up by the difference. Then, from the head back, a joint that would lie under its limit turns
- * the rest of the body up about the joint before it, by the least that lifts it and at most
- * DRAW_BEND a joint, so the bend is spread along the body as a fish bends its spine rather than
- * creased at one joint; whatever is still under after that is lifted whole. This touches only what
- * is drawn: the body the brain steers, and every measure of its swimming, are left as they were.
- */
-const DRAW_BEND = 0.3;
-export const restAboveFloor = (j: Pt[], segLen: number, floor: number, half: number): void => {
-  if (!Number.isFinite(floor) || j.length < 2) return;
-  const limitAt = (i: number) => floor - 1 - Math.min(half + 1, i * segLen);
-  const over = j[0].y - limitAt(0);
-  if (over > 0) for (const p of j) p.y -= over;
-  for (let i = 1; i < j.length; i++) {
-    const limit = limitAt(i);
-    if (j[i].y <= limit) continue;
-    const prev = j[i - 1];
-    const vx = j[i].x - prev.x;
-    const vy = j[i].y - prev.y;
-    const len = Math.hypot(vx, vy) || segLen;
-    // The direction, at this length, that puts the joint on its limit, keeping its side.
-    const t = Math.max(-len, Math.min(len, limit - prev.y));
-    const wx = Math.sign(vx || 1) * Math.sqrt(Math.max(0, len * len - t * t));
-    let phi = Math.atan2(t, wx) - Math.atan2(vy, vx);
-    phi = ((phi + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-    phi = Math.max(-DRAW_BEND, Math.min(DRAW_BEND, phi));
-    const c = Math.cos(phi);
-    const sn = Math.sin(phi);
-    for (let k = i; k < j.length; k++) {
-      const dx = j[k].x - prev.x;
-      const dy = j[k].y - prev.y;
-      j[k].x = prev.x + dx * c - dy * sn;
-      j[k].y = prev.y + dx * sn + dy * c;
-    }
-  }
-  let rest = 0;
-  for (let i = 0; i < j.length; i++) rest = Math.max(rest, j[i].y - limitAt(i));
-  if (rest > 0) for (const p of j) p.y -= rest;
-};
+export { restAboveFloor } from './view';
 
 export class Creature {
   body: FishBody | null = null;
@@ -199,8 +160,8 @@ export class Creature {
           this.brain.startInDen(den, sn);
         }
       }
-      this.depthLook = 0;
-      this.chooseLook(this.body);
+      this.view.reset(this.body.z);
+      this.chooseLook(this.body, 0, g, false);
     }
     this.body!.setLength(lengthFor(fish.growth));
     this.stage = fish.stage;
@@ -255,7 +216,7 @@ export class Creature {
     body.headDown = fish.illness.swimBladder * 0.8;
     body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
-    this.chooseLook(body);
+    this.chooseLook(body, dt, g, cmd.face !== undefined);
     // A fish found under the floor or beyond the glass by half its length or more (left there by a
     // change the walls made without it) is carried back whole; a leap above the surface, a nose in
     // the gravel and the soft walls at the edge are left to the body.
@@ -461,37 +422,45 @@ export class Creature {
     return { x: sh.mouth.x, y: sh.mouth.y, dir: sh.dir, task, since: this.time - this.bottleSeen.at };
   }
 
-  /** Which of three depth looks the fish is drawn with: front, between, back. Steps, not a slide, with a margin so it does not flicker. */
   /** The floor of the layer the fish swims in, at its depth as of the last update: the drawn fish never lies under it. */
   private floorNow = Infinity;
-  private depthLook = 0;
-  /** The scale the fish is drawn at: a step smaller for the depth look, and smaller still inside a hole. */
+  /**
+   * How the fish is drawn for its depth and its way through it: the yaw that composes a turn
+   * through the depth with its swimming toward or away from the viewer, quantised to the
+   * stepped views, and the size it is drawn at, which follows the depth (see view.ts).
+   */
+  readonly view = new FishViewModel();
+  /** The scale the fish is drawn at: smaller toward the back, and smaller still inside a hole. */
   private lookScale = 1;
   /** Whether the turn now drawn pivots about the snout (at a hole) rather than the middle; chosen while side-on and kept until side-on again. */
   private turnsAtSnout = false;
-
-  private depthLevel(z: number): number {
-    if (this.depthLook === 0 && z > 0.37) this.depthLook = 1;
-    if (this.depthLook === 1 && z > 0.7) this.depthLook = 2;
-    else if (this.depthLook === 1 && z < 0.29) this.depthLook = 0;
-    if (this.depthLook === 2 && z < 0.62) this.depthLook = 1;
-    return this.depthLook;
-  }
 
   /**
    * Chooses how the fish is drawn, once a frame before its body moves, and tells
    * the body: a turn through the depth mirrors the body about the point where its
    * pivot is drawn, so the fish seen end-on does not hop sideways.
    */
-  private chooseLook(body: FishBody): void {
+  private chooseLook(body: FishBody, dt: number, g: TankGeom, held: boolean): void {
     // A fish turning in open water pivots where its turn does; at a hole it turns about its snout,
     // which stays at the mouth. The choice is made while it is side-on and held through the turn.
     const den = this.brain.den;
     if (body.face >= 1 && !body.flipping) this.turnsAtSnout = !!den && den.phase !== 'approach';
-    // The depth look holds through a turn, so the fish does not change size while it turns.
-    if (!body.flipping) this.depthLevel(Math.min(1, body.z));
+    // Into a hole it shows its back; coming out, its face; in open water, whichever way it goes.
+    const heldAway = !!den && (den.phase === 'turn' || den.phase === 'in' || den.phase === 'inside');
+    this.view.update({
+      dt,
+      speed: body.airborne ? 0 : body.speed,
+      vz: body.vz,
+      z: body.z,
+      spanPx: (g.right - g.left) * VIEW.depthSpan,
+      flipping: body.flipping,
+      flipAway: body.flipAway,
+      face: body.face,
+      held,
+      heldAway,
+    });
     const inside = Math.max(0, body.z - 1);
-    this.lookScale = [1, 0.91, BACK_SCALE][this.depthLook] * (1 - Math.min(0.45, inside * 1.3));
+    this.lookScale = this.view.scale * (1 - Math.min(0.45, inside * 1.3));
     body.snoutTurn = this.turnsAtSnout;
     body.drawScale = this.lookScale;
   }
@@ -603,22 +572,16 @@ export class Creature {
     const fade = fish.alive || fish.diedAt === null ? 0 : clamp01((s.simTime - fish.diedAt) / (CORPSE_MINUTES * 60_000) * 1.4 - 0.2);
     const inside = Math.max(0, body.z - 1);
     // The look and the pivot were chosen before the body moved, so the body's turns agree with them.
-    const level = this.depthLook;
     const scale = this.lookScale;
-    const haze = inside > 0 ? Math.min(0.8, BACK_HAZE * 0.6 + inside * 1.4) : [0, BACK_HAZE / 2, BACK_HAZE][level];
-    const sq = body.face;
+    const haze = inside > 0 ? Math.min(0.8, BACK_HAZE * 0.6 + inside * 1.4) : BACK_HAZE * this.view.depthK;
+    const sq = this.view.squash;
     const den = this.brain.den;
     const head = body.joints[0];
     const pivot = this.turnsAtSnout ? head : body.joints[body.flipping ? body.flipPivot : MID_PIVOT];
-    // Into a hole it shows its back; coming out, its face; in open water, whichever way it turns.
-    const away = (!!den && (den.phase === 'turn' || den.phase === 'in' || den.phase === 'inside')) || (body.flipping && body.flipAway);
-    const place = (x: number, y: number): Pt => {
-      const xs = pivot.x + (x - pivot.x) * sq;
-      return { x: head.x + (xs - head.x) * scale, y: head.y + (y - head.y) * scale };
-    };
-    // Foreshortened about the pivot, then shrunk toward the snout for depth; and, out of a hole and
-    // out of the air, laid along the gravel where the swimming would have taken the body under it.
-    const joints = body.joints.map((j) => place(j.x, j.y));
+    // Foreshortened along its own heading about the pivot, then shrunk toward the snout for depth; and,
+    // out of a hole and out of the air, laid along the gravel where the swimming would have taken the
+    // body under it. The pivot stays where it is drawn, so a turn mirrored about it does not hop.
+    const joints = projectJoints(body.joints, pivot, head, body.heading, sq, scale);
     if (inside === 0 && !body.airborne) restAboveFloor(joints, body.segLen * scale, this.floorNow, maxHalfWidth(body.length * scale, fish.stage));
     const view: FishView = {
       joints,
@@ -629,9 +592,11 @@ export class Creature {
       tailPhase: body.tailPhase,
       finPhase: body.finPhase,
       squash: sq,
-      eyes: sq < 0.35 ? (away ? 'none' : 'front') : 'side',
+      eyes: this.view.eyes,
       haze,
-      centre: joints[body.joints.indexOf(pivot)] ?? place(pivot.x, pivot.y),
+      centre: joints[body.joints.indexOf(pivot)],
+      tilt: headingTilt(body.heading),
+      yaw: this.view.yaw,
     };
     const look = {
       stage: fish.stage,

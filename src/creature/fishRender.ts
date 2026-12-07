@@ -12,6 +12,7 @@ import type { AdultForm, Illness } from '../world/types';
 import type { Barbels, DorsalShape, FinBands, Genome, HeadShape, Lateral, Membrane, Pattern, PelvicShape, Scales, TailShape } from '../world/genome';
 import { JOINTS } from './body';
 import type { FishBody } from './body';
+import { VIEW } from './viewParams';
 
 /**
  * The body as it is drawn: its spine already placed for depth and for a turn
@@ -27,6 +28,17 @@ export type FishView = Pick<FishBody, 'joints' | 'length' | 'segLen' | 'tailAmp'
   haze: number;
   /** The point the fish turns about, where an end-on fish is drawn. */
   centre: Pt;
+  /**
+   * How far the body's up axis is turned from the screen's, in radians, for the end-on drawing:
+   * a fish coming at you nose-up shows its face tilted. Level when left out.
+   */
+  tilt?: number;
+  /**
+   * The yaw the fish is drawn at, radians, positive toward the viewer, so a three-quarter view
+   * shows which way it goes: toward you, its far eye shows at the snout; away, its tail fin
+   * stands over its body. Left out, a three-quarter view shows neither.
+   */
+  yaw?: number;
 };
 
 export interface FishLook {
@@ -335,8 +347,10 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
 
 /**
  * A fish seen end-on, from the front or from behind, at the middle of a turn
- * through the depth or in the mouth of a hole: an upright oval with its fins,
- * and both eyes when it faces you.
+ * through the depth, swimming straight at you or away, or in the mouth of a
+ * hole: an oval with its fins, and both eyes when it faces you. The oval stands
+ * up the body's own up axis, so a fish coming at you nose-up shows its face
+ * tilted by its heading (`view.tilt`); level, every pixel is as it always was.
  */
 const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null): void => {
   const W = maxHalfWidth(view.length, look.stage);
@@ -348,31 +362,69 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
   const ink = (x: number, y: number): Pixel => (hazeDrops(x, y, t) ? PAPER : INK);
   const cx = Math.round(c.x);
   const cy = Math.round(c.y);
+  const tilt = view.tilt ?? 0;
+  const level = Math.abs(tilt) < 0.02;
+  const cs = Math.cos(tilt);
+  const sn = Math.sin(tilt);
+  /** A point in the drawing's own frame (x across the face, y down it) placed on the screen. */
+  const at = (x: number, y: number): Pt => (level ? { x: cx + x, y: cy + y } : { x: cx + x * cs - y * sn, y: cy + x * sn + y * cs });
+  const dot = (x: number, y: number, v: Pixel): void => {
+    const p = at(x, y);
+    r.seti(Math.round(p.x), Math.round(p.y), v);
+  };
   // Dorsal and ventral fins stand up and down from the oval.
   const fin = Math.max(1, Math.round(0.55 * W * (look.form?.finScale ?? 1) * shape.finLength));
+  const top = Math.round(cy - ry) - cy;
+  const bottom = Math.round(cy + ry) - cy;
   for (let k = 1; k <= fin; k++) {
-    r.seti(cx, Math.round(cy - ry) - k, ink(cx, cy - k));
-    if (look.stage !== 'fry') r.seti(cx, Math.round(cy + ry) + k, ink(cx, cy + k));
+    const up = at(0, top - k);
+    dot(0, top - k, ink(Math.round(up.x), Math.round(up.y) - top));
+    if (look.stage !== 'fry') {
+      const dn = at(0, bottom + k);
+      dot(0, bottom + k, ink(Math.round(dn.x), Math.round(dn.y) - bottom));
+    }
   }
   // The pectoral fins paddle out to either side.
   const flap = Math.sin(view.finPhase) > 0 ? 1 : 0;
-  for (const side of [-1, 1]) r.line(cx + side * rx, cy + ry * 0.2, cx + side * (rx + 2 + flap), cy + ry * 0.2 + 1 + flap, INK);
-  r.ellipseFn(cx, cy, rx, ry, (x, y, u, v) => (u * u + v * v > 0.62 ? ink(x, y) : dither(x + 1, y + 2, 2) ? ink(x, y) : PAPER));
+  for (const side of [-1, 1]) {
+    const a = at(side * rx, ry * 0.2);
+    const b = at(side * (rx + 2 + flap), ry * 0.2 + 1 + flap);
+    r.line(a.x, a.y, b.x, b.y, INK);
+  }
+  const fill = (x: number, y: number, u: number, v: number): Pixel => (u * u + v * v > 0.62 ? ink(x, y) : dither(x + 1, y + 2, 2) ? ink(x, y) : PAPER);
+  if (level) r.ellipseFn(cx, cy, rx, ry, fill);
+  else {
+    // The oval turned by the tilt: each pixel's centre taken back into the drawing's frame.
+    const reach = Math.ceil(Math.max(rx, ry) + 1);
+    for (let y = cy - reach; y <= cy + reach; y++)
+      for (let x = cx - reach; x <= cx + reach; x++) {
+        const dx = x + 0.5 - cx;
+        const dy = y + 0.5 - cy;
+        const u = (dx * cs + dy * sn) / Math.max(rx, 0.5);
+        const v = (-dx * sn + dy * cs) / Math.max(ry, 0.5);
+        if (u * u + v * v <= 1) r.seti(x, y, fill(x, y, u, v));
+      }
+  }
   if (view.eyes === 'none') {
     // From behind, the forked tail shows over the body.
     const tl = Math.round(ry * 1.3);
-    r.line(cx, cy - tl, cx, cy + tl, INK);
-    r.seti(cx - 1, cy - tl - 1, INK);
-    r.seti(cx + 1, cy - tl - 1, INK);
-    r.seti(cx - 1, cy + tl + 1, INK);
-    r.seti(cx + 1, cy + tl + 1, INK);
+    const a = at(0, -tl);
+    const b = at(0, tl);
+    r.line(a.x, a.y, b.x, b.y, INK);
+    dot(-1, -tl - 1, INK);
+    dot(1, -tl - 1, INK);
+    dot(-1, tl + 1, INK);
+    dot(1, tl + 1, INK);
     return;
   }
   if (look.dead) return;
   // From the front, an eye on each side of the head, looking where the fish looks.
-  const ey = Math.round(cy - ry * (0.25 + 0.3 * shape.eyeHeight));
+  const eyeDy = Math.round(cy - ry * (0.25 + 0.3 * shape.eyeHeight)) - cy;
   const off = Math.max(1, Math.round(rx - 0.5));
-  for (const sx of [cx - off, cx + off]) {
+  for (const side of [-1, 1]) {
+    const e = at(side * off, eyeDy);
+    const sx = Math.round(e.x);
+    const ey = Math.round(e.y);
     const dx = lookAt ? Math.sign(lookAt.x - sx) : 0;
     const dy = lookAt ? Math.sign(lookAt.y - ey) : 0;
     if (W >= 4) {
@@ -529,7 +581,7 @@ const markedShader = (
 
 export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt | null, time: number): void => {
   const squash = body.squash;
-  if (squash <= 0.3 && !look.dead) {
+  if (squash <= VIEW.endOn && !look.dead) {
     drawEndOn(r, body, look, lookAt);
     return;
   }
@@ -667,8 +719,12 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     for (const run of runs) drawFin(run.rays, run.spiny ? 'spiny' : 'fold', run.salt);
   }
 
-  // Tail fin: a fan of rays, forked in the middle.
-  {
+  // Which way a fish turned part way through the depth goes: toward the viewer or away, or neither known.
+  const toward = squash < 0.98 && (body.yaw ?? 0) > 0;
+  const away = squash < 0.98 && (body.yaw ?? 0) < 0;
+  // Tail fin: a fan of rays, forked in the middle. Behind the body, unless the fish goes away from the
+  // viewer, when the tail is the nearer end and stands over the body.
+  const drawTail = (): void => {
     const end = q[JOINTS - 1];
     const before = q[JOINTS - 4];
     const a = Math.atan2(end.y - before.y, end.x - before.x);
@@ -691,7 +747,8 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       fan.push({ base: end, tip: { x: end.x + Math.cos(ra) * len * squash, y: end.y + Math.sin(ra) * len }, k: k * 7 });
     }
     drawFin(fan, look.stage === 'fry' ? 'bare' : 'fold', 5);
-  }
+  };
+  if (!away) drawTail();
 
   // The pectoral fin, paddling low on the flank: seen side-on it shows below the belly, never on the back.
   // A plain fish, drawn the same top and bottom, keeps one on each edge.
@@ -942,8 +999,8 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   // From the front both eyes show, one on each side of the head.
   const spots = body.eyes === 'front' ? [ex - Math.max(1, Math.round(W * 0.55)), ex + Math.max(1, Math.round(W * 0.55))] : [ex];
   // Turned part way through the depth, the eye is seen from an angle: an oval, narrowed across
-  // the body by the same share as the body is, its ring and its pupil with it.
-  const sq = body.eyes === 'side' ? Math.min(1, Math.max(0.3, squash)) : 1;
+  // the body by the body's own share (eyeGain of it, never under eyeMin), its ring and its pupil with it.
+  const sq = body.eyes === 'side' ? clamp(1 - (1 - squash) * VIEW.eyeGain, VIEW.eyeMin, 1) : 1;
   const oval = (cx: number, cy: number, rad: number, v: Pixel) => {
     if (rad <= 0) return;
     if (sq >= 0.98) r.fillCircle(cx, cy, rad, v);
@@ -978,8 +1035,14 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
       if (rr >= 3 && sq >= 0.98) r.seti(sx - 1, ey - 1, PAPER);
     }
   }
+  // Coming toward the viewer, the far eye shows at the front of the head, as a dark point beside the snout.
+  if (toward && body.eyes === 'side' && W >= 3 && fade <= 0.6) {
+    const far = { x: q[1].x + n[1].x * eyeOff, y: q[1].y + n[1].y * eyeOff };
+    r.set(far.x, far.y, PAPER);
+  }
   if (look.gulp > 0.5) {
     const sn = q[0];
     r.set(sn.x, sn.y, PAPER);
   }
+  if (away) drawTail();
 };
