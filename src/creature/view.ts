@@ -106,12 +106,23 @@ export const composeYaw = (mode: 'flip' | 'held' | 'free', turnYaw: number, sign
  * of its swimming, are left as they were.
  */
 const DRAW_BEND = 0.3;
+/**
+ * The most the whole body may be turned up above the floor, in radians: past this a fish would
+ * be standing on its head, so whatever is still under the floor is lifted whole instead of bent.
+ */
+const MAX_PITCH = 0.7;
 export const restAboveFloor = (j: Pt[], segLen: number, floor: number, half: number): void => {
   if (!Number.isFinite(floor) || j.length < 2) return;
   const limitAt = (i: number) => floor - 1 - Math.min(half + 1, i * segLen);
   const over = j[0].y - limitAt(0);
   if (over > 0) for (const p of j) p.y -= over;
-  for (let i = 1; i < j.length; i++) {
+  // The body may be turned up only until it would lie MAX_PITCH from level, counted from the pitch
+  // it already has, so a level fish bends at most 40 degrees and one already nosing down bends less.
+  const tail = j[j.length - 1];
+  const pitch = Math.abs(Math.atan2(Math.abs(tail.y - j[0].y), Math.abs(tail.x - j[0].x) || 1e-6));
+  const maxTurn = Math.max(0.12, MAX_PITCH - pitch);
+  let turned = 0;
+  for (let i = 1; i < j.length && turned < maxTurn; i++) {
     const limit = limitAt(i);
     if (j[i].y <= limit) continue;
     const prev = j[i - 1];
@@ -124,6 +135,9 @@ export const restAboveFloor = (j: Pt[], segLen: number, floor: number, half: num
     let phi = Math.atan2(t, wx) - Math.atan2(vy, vx);
     phi = ((phi + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     phi = Math.max(-DRAW_BEND, Math.min(DRAW_BEND, phi));
+    // Every such turn raises the body; together they stop at the cap, and the rest is lifted below.
+    if (turned + Math.abs(phi) > maxTurn) phi = Math.sign(phi) * Math.max(0, maxTurn - turned);
+    turned += Math.abs(phi);
     const c = Math.cos(phi);
     const sn = Math.sin(phi);
     for (let k = i; k < j.length; k++) {
