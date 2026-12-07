@@ -97,7 +97,7 @@ export const bodySquash = (squash: number, foreshorten: number): number => 1 - (
 export const directional = (p: Readonly<ViewParams>, toward: boolean): Readonly<Directional> => (toward ? p.front : p);
 
 export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
-  views: [1, 0.89, 0.58, 0.15],
+  views: [1, 0.62, 0.3, 0.15],
   endOn: 0.3,
   stepBase: 0.055,
   stepPerPx: 0.0011,
@@ -114,8 +114,8 @@ export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   sizeSteps: [1, 0.91, BACK_SCALE],
   sizeUp: [0.37, 0.7],
   sizeDown: [0.29, 0.62],
-  eyeGain: 0.26,
-  eyeMin: 0.86,
+  eyeGain: 1,
+  eyeMin: 0.3,
   perspective: 2,
   foreshorten: 1,
   // The front's set as the owner tuned it in the lab on 7 December 2026: a fish coming toward the

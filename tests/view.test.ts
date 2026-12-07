@@ -238,16 +238,15 @@ describe('the approach view', () => {
   });
 
   it('is quantised to the stepped views, holding each a moment, and may be drawn at its own angle instead', () => {
-    // The views as the owner set them: 1, 0.89, 0.58 and 0.15.
     expect(nearestView(0.95, VIEW.views)).toBe(1);
-    expect(nearestView(0.5, VIEW.views)).toBe(VIEW.views[2]);
+    expect(nearestView(0.5, VIEW.views)).toBe(VIEW.views[1]);
     expect(nearestView(0.2, VIEW.views)).toBe(0.15);
     const m = new FishViewModel();
     m.reset(0.5);
     // A cruise-speed crossing to the back: about 60 degrees with the default gain, the three-quarter view.
     for (let f = 0; f < 120; f++) m.update({ ...inputs(0.67, 17), spanPx: 101 });
     expect(VIEW.views).toContain(m.squash);
-    expect(m.squash).toBe(VIEW.views[2]);
+    expect(m.squash).toBe(VIEW.views[1]);
     // Views change no faster than the hold.
     m.reset(0.5);
     const seen: number[] = [];
