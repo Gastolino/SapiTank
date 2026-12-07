@@ -12,7 +12,8 @@ import { drawFish, maxHalfWidth } from '../creature/fishRender';
 import type { FishLook, FishView } from '../creature/fishRender';
 import { FishViewModel, composeYaw, headingTilt, nearestView, perspectiveScales, projectJoints, restAboveFloor } from '../creature/view';
 import type { Eyes } from '../creature/view';
-import { DEFAULT_VIEW, VIEW, parseViewParams, setViewParams, viewParamsJson } from '../creature/viewParams';
+import { DEFAULT_VIEW, VIEW, parseViewParams, setViewParams, viewParamsJson, directional } from '../creature/viewParams';
+import type { Directional } from '../creature/viewParams';
 import { BACK_SCALE, scaleAt } from '../tank/geom';
 import { MOODS, blitToImageData } from '../render/palette';
 import { INK, PAPER, Raster } from '../render/raster';
@@ -113,6 +114,8 @@ const layBody = (heading: number, bend: number, pivot: number): Pt[] => {
 
 /** How the fish is drawn this frame, from the sliders or from a run. */
 interface Shown {
+  /** The perspective in force, body lengths. */
+  perspective?: number;
   joints: Pt[];
   heading: number;
   squash: number;
@@ -259,6 +262,7 @@ class Run {
     if (turnDone && crossDone && this.settle > 0.8) this.done = true;
     if (this.t > 12) this.done = true;
     return {
+      perspective: this.model.perspective,
       joints: this.joints,
       heading: this.heading,
       squash: this.model.squash,
@@ -320,7 +324,7 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
   const head = shown.joints[0];
   const pivotIndex = Math.min(JOINTS - 1, Math.max(0, shown.pivot));
   const pivot = shown.joints[pivotIndex];
-  const scales = perspectiveScales(shown.joints, pivot, shown.heading, shown.yaw, length, VIEW.perspective);
+  const scales = perspectiveScales(shown.joints, pivot, shown.heading, shown.yaw, length, shown.perspective ?? directional(VIEW, shown.yaw > 0).perspective);
   const joints = projectJoints(shown.joints, pivot, head, shown.heading, shown.squash, shown.scale, scales);
   if (S.floor > 0) {
     for (let x = 0; x < W; x += 2) raster.seti(x, S.floor, INK);
@@ -638,19 +642,32 @@ const buildParamControls = (): void => {
   slider(paramControls, 'step seconds: cap', 0.01, 1, 0.01, () => VIEW.stepMax, (v) => (VIEW.stepMax = v));
   slider(paramControls, 'step seconds: startled', 0.01, 0.5, 0.005, () => VIEW.stepFast, (v) => (VIEW.stepFast = v));
   slider(paramControls, 'depth span (share of width)', 0.05, 2, 0.01, () => VIEW.depthSpan, (v) => (VIEW.depthSpan = v), 'The tank\'s front-to-back depth as a share of its inner width');
-  slider(paramControls, 'approach gain', 0, 3, 0.01, () => VIEW.approachGain, (v) => (VIEW.approachGain = v), 'atan(gain x depth speed / planar speed)');
-  slider(paramControls, 'approach smoothing (s)', 0, 1, 0.01, () => VIEW.approachSmooth, (v) => (VIEW.approachSmooth = v));
-  slider(paramControls, 'approach view hold (s)', 0, 1, 0.01, () => VIEW.approachHold, (v) => (VIEW.approachHold = v));
-  toggle(paramControls, 'approach snapped to steps', () => VIEW.stepped, (v) => (VIEW.stepped = v));
-  choice(paramControls, 'size mode', ['smooth', 'steps'], () => VIEW.sizeMode, (v) => (VIEW.sizeMode = v as 'smooth' | 'steps'));
-  slider(paramControls, 'size lag (s)', 0, 2, 0.01, () => VIEW.sizeLag, (v) => (VIEW.sizeLag = v), 'How long the size change trails the depth, so the tilt shows first');
-  slider(paramControls, 'size ease rate (/s)', 0.1, 30, 0.1, () => VIEW.sizeRate, (v) => (VIEW.sizeRate = v));
+  for (const [title, D] of [
+    ['CROSSING TO THE BACK (and at rest)', VIEW as Directional],
+    ['CROSSING TO THE FRONT (toward you)', VIEW.front],
+  ] as [string, Directional][]) {
+    const h = document.createElement('div');
+    h.className = 'sub';
+    h.textContent = title;
+    paramControls.append(h);
+    slider(paramControls, 'approach gain', 0, 3, 0.01, () => D.approachGain, (v) => (D.approachGain = v), 'atan(gain x depth speed / planar speed)');
+    slider(paramControls, 'approach smoothing (s)', 0, 1, 0.01, () => D.approachSmooth, (v) => (D.approachSmooth = v));
+    slider(paramControls, 'approach view hold (s)', 0, 1, 0.01, () => D.approachHold, (v) => (D.approachHold = v));
+    toggle(paramControls, 'approach snapped to steps', () => D.stepped, (v) => (D.stepped = v));
+    choice(paramControls, 'size mode', ['smooth', 'steps'], () => D.sizeMode, (v) => (D.sizeMode = v as 'smooth' | 'steps'));
+    slider(paramControls, 'size lag (s)', 0, 2, 0.01, () => D.sizeLag, (v) => (D.sizeLag = v), 'How long the size change trails the depth, so the tilt shows first');
+    slider(paramControls, 'size ease rate (/s)', 0.1, 30, 0.1, () => D.sizeRate, (v) => (D.sizeRate = v));
+    slider(paramControls, 'perspective (viewer distance, body lengths; 0 off)', 0, 12, 0.1, () => D.perspective, (v) => (D.perspective = v), 'The near end of a turned or tilted body drawn larger, the far end smaller');
+  }
+  const h2 = document.createElement('div');
+  h2.className = 'sub';
+  h2.textContent = 'BOTH WAYS';
+  paramControls.append(h2);
   for (let i = 1; i < VIEW.sizeSteps.length; i++) {
     slider(paramControls, `size step ${i + 1}`, 0.3, 1, 0.01, () => VIEW.sizeSteps[i], (v) => (VIEW.sizeSteps[i] = v));
     slider(paramControls, `  deeper than (going back)`, 0, 1, 0.01, () => VIEW.sizeUp[i - 1], (v) => (VIEW.sizeUp[i - 1] = v));
     slider(paramControls, `  nearer than (coming forward)`, 0, 1, 0.01, () => VIEW.sizeDown[i - 1], (v) => (VIEW.sizeDown[i - 1] = v));
   }
-  slider(paramControls, 'perspective (viewer distance, body lengths; 0 off)', 0, 12, 0.1, () => VIEW.perspective, (v) => (VIEW.perspective = v), 'The near end of a turned or tilted body drawn larger, the far end smaller');
   slider(paramControls, 'eye narrowing gain', 0, 1, 0.01, () => VIEW.eyeGain, (v) => (VIEW.eyeGain = v), 'How much of the body\'s squash the eye takes');
   slider(paramControls, 'eye narrowing floor', 0.1, 1, 0.01, () => VIEW.eyeMin, (v) => (VIEW.eyeMin = v));
 };

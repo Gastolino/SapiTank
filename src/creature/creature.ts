@@ -581,7 +581,7 @@ export class Creature {
     // Foreshortened along its own heading about the pivot, then shrunk toward the snout for depth; and,
     // out of a hole and out of the air, laid along the gravel where the swimming would have taken the
     // body under it. The pivot stays where it is drawn, so a turn mirrored about it does not hop.
-    const scales = perspectiveScales(body.joints, pivot, body.heading, this.view.yaw, body.length, VIEW.perspective);
+    const scales = perspectiveScales(body.joints, pivot, body.heading, this.view.yaw, body.length, this.view.perspective);
     const joints = projectJoints(body.joints, pivot, head, body.heading, sq, scale, scales);
     if (inside === 0 && !body.airborne) restAboveFloor(joints, body.segLen * scale, this.floorNow, maxHalfWidth(body.length * scale, fish.stage));
     const view: FishView = {

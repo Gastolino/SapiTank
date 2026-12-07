@@ -438,3 +438,31 @@ describe('perspective along the body', () => {
     expect(d(out[JOINTS - 1])).toBeCloseTo(d(j[JOINTS - 1]) * scales[JOINTS - 1], 6);
   });
 });
+
+describe('a crossing each way has its own parameters', () => {
+  afterEach(() => resetViewParams());
+  it('reads front.* for a fish coming toward the viewer and the base set going back, and keeps the last set at rest', () => {
+    const r = parseViewParams({ front: { perspective: 0, approachGain: 1.5 } });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    setViewParams(r.params);
+    const m = new FishViewModel();
+    m.reset(1);
+    const step = (vz: number, z: number) => m.update({ dt: 1 / 60, speed: 12, vz, z, spanPx: 100, flipping: false, flipAway: false, face: 1, held: false, heldAway: false });
+    step(-0.6, 0.8);
+    expect(m.toward).toBe(true);
+    expect(m.perspective).toBe(0);
+    step(0, 0.8);
+    expect(m.toward).toBe(true);
+    step(0.6, 0.9);
+    expect(m.toward).toBe(false);
+    expect(m.perspective).toBe(2);
+  });
+  it('refuses a bad front set and fills a missing one with the defaults', () => {
+    expect(parseViewParams({ front: { sizeMode: 'bouncy' } }).ok).toBe(false);
+    expect(parseViewParams({ front: 3 }).ok).toBe(false);
+    const r = parseViewParams({ approachGain: 0.5 });
+    expect(r.ok && r.params.front.approachGain).toBe(DEFAULT_VIEW.front.approachGain);
+    expect(JSON.parse(viewParamsJson(DEFAULT_VIEW)).front.perspective).toBe(2);
+  });
+});

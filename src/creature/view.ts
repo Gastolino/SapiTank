@@ -11,7 +11,7 @@
 import { clamp, clamp01 } from '../util/math';
 import type { Pt } from '../render/raster';
 import { BACK_SCALE, scaleAt } from '../tank/geom';
-import { VIEW } from './viewParams';
+import { VIEW, directional } from './viewParams';
 import type { ViewParams } from './viewParams';
 
 /**
@@ -164,6 +164,10 @@ export class FishViewModel {
   /** How side-on the fish is drawn, 1 side-on down to end-on. */
   squash = 1;
   eyes: Eyes = 'side';
+  /** Whether the last crossing was toward the viewer, which picks the parameter set in force. */
+  toward = false;
+  /** The perspective in force, body lengths, for the drawing. */
+  perspective = VIEW.perspective;
   /** Whether the fish shows its tail end rather than its face. */
   away = false;
   /** The scale the fish is drawn at for its depth, 1 at the front down to BACK_SCALE. */
@@ -201,9 +205,16 @@ export class FishViewModel {
     this.scale = P.sizeMode === 'steps' ? P.sizeSteps[this.level] : scaleAt(Math.min(1, z));
   }
 
-  update(i: ViewInputs, P: ViewParams = VIEW): void {
+  update(i: ViewInputs, base: ViewParams = VIEW): void {
     const dt = Math.max(0, i.dt);
     this.time += dt;
+    // Which way the fish is crossing decides which set of parameters is in force: the front's own
+    // coming toward the viewer, the base set going back; a fish not crossing keeps the last.
+    if (i.vz < -1e-4) this.toward = true;
+    else if (i.vz > 1e-4) this.toward = false;
+    const d = directional(base, this.toward);
+    const P: ViewParams = { ...base, approachGain: d.approachGain, approachSmooth: d.approachSmooth, approachHold: d.approachHold, stepped: d.stepped, sizeMode: d.sizeMode, sizeLag: d.sizeLag, sizeRate: d.sizeRate, perspective: d.perspective };
+    this.perspective = P.perspective;
     // The speeds the approach reads are smoothed, so a frame's hitch does not twitch the fish.
     const k = P.approachSmooth > 0 ? 1 - Math.exp(-dt / P.approachSmooth) : 1;
     this.vzS += (i.vz - this.vzS) * k;

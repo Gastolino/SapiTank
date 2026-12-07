@@ -61,7 +61,28 @@ export interface ViewParams {
    * lengths, so the nearer end is drawn larger and the farther end smaller (0 turns it off).
    */
   perspective: number;
+  /**
+   * The parameters that differ by the way the fish crosses: the fields above apply to a crossing to
+   * the back (and to a fish at rest), these to a crossing to the front, toward the viewer.
+   */
+  front: Directional;
 }
+
+/** The parameters a crossing has its own set of, one way and the other. */
+export interface Directional {
+  approachGain: number;
+  approachSmooth: number;
+  approachHold: number;
+  stepped: boolean;
+  sizeMode: 'smooth' | 'steps';
+  sizeLag: number;
+  sizeRate: number;
+  perspective: number;
+}
+export const DIRECTIONAL_KEYS = ['approachGain', 'approachSmooth', 'approachHold', 'stepped', 'sizeMode', 'sizeLag', 'sizeRate', 'perspective'] as const;
+
+/** The parameters in force for a crossing one way: the front's own for a fish coming toward the viewer, the base set otherwise. */
+export const directional = (p: Readonly<ViewParams>, toward: boolean): Readonly<Directional> => (toward ? p.front : p);
 
 export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   views: [1, 0.62, 0.3, 0.15],
@@ -84,13 +105,14 @@ export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   eyeGain: 1,
   eyeMin: 0.3,
   perspective: 2,
+  front: { approachGain: 0.35, approachSmooth: 0.12, approachHold: 0.12, stepped: true, sizeMode: 'steps' as const, sizeLag: 0, sizeRate: 3.5, perspective: 2 },
 });
 
 /** The parameters in force. The game and the lab read this one object; `setViewParams` changes it in place. */
 export const VIEW: ViewParams = cloneView(DEFAULT_VIEW);
 
 function cloneView(p: Readonly<ViewParams>): ViewParams {
-  return { ...p, views: [...p.views], sizeSteps: [...p.sizeSteps], sizeUp: [...p.sizeUp], sizeDown: [...p.sizeDown] };
+  return { ...p, views: [...p.views], sizeSteps: [...p.sizeSteps], sizeUp: [...p.sizeUp], sizeDown: [...p.sizeDown], front: { ...p.front } };
 }
 
 /** Applies a set of parameters in place, so every module holding `VIEW` sees them. */
@@ -175,6 +197,33 @@ export const parseViewParams = (raw: unknown): { ok: true; params: ViewParams } 
       p.sizeSteps = steps;
       p.sizeUp = up;
       p.sizeDown = down;
+    }
+  }
+  if (o.front !== undefined) {
+    if (!o.front || typeof o.front !== 'object') errors.push('front must be an object');
+    else {
+      const f = o.front as Record<string, unknown>;
+      for (const [k, lo, hi] of [
+        ['approachGain', 0, 4],
+        ['approachSmooth', 0, 2],
+        ['approachHold', 0, 2],
+        ['sizeLag', 0, 3],
+        ['sizeRate', 0.1, 60],
+        ['perspective', 0, 12],
+      ] as [keyof Directional, number, number][]) {
+        if (f[k] === undefined) continue;
+        const v = num(f[k], lo, hi);
+        if (v === null) errors.push(`front.${k} must be a number from ${lo} to ${hi}`);
+        else (p.front as unknown as Record<string, number>)[k] = v;
+      }
+      if (f.stepped !== undefined) {
+        if (typeof f.stepped !== 'boolean') errors.push('front.stepped must be true or false');
+        else p.front.stepped = f.stepped;
+      }
+      if (f.sizeMode !== undefined) {
+        if (f.sizeMode !== 'smooth' && f.sizeMode !== 'steps') errors.push('front.sizeMode must be smooth or steps');
+        else p.front.sizeMode = f.sizeMode;
+      }
     }
   }
   if (p.endOn >= p.views[0]) errors.push('endOn must lie under the side-on view');
