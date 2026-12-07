@@ -90,6 +90,8 @@ const app = createApp({
 app.use('/assets/*', serveStatic({ root: siteDir }));
 app.use('/fonts/*', serveStatic({ root: siteDir }));
 app.use('/favicon.svg', serveStatic({ root: siteDir }));
+// The logo and the icons, served one by one, as the favicon is: the pages name no other file at the root.
+for (const file of ['logo.svg', 'logo-stacked.svg', 'mark.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest']) app.use(`/${file}`, serveStatic({ root: siteDir }));
 
 serve({ fetch: app.fetch, port }, () => {
   console.log(`SapiTank at ${baseUrl}`);
