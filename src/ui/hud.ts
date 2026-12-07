@@ -460,23 +460,18 @@ export class Hud {
       leftEnd += 6 + textWidth(`GEN ${s.generation}`);
     }
 
-    const h = hourOfDay(s);
-    const clock = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
-    // An owner who is not a tester sees the clock where DEV would be.
+    // The tank shows no clock: the day and night of the water, and the fish's own day count, say the time.
     const devW = c.dev ? textWidth('DEV') + 4 : 0;
     const devX = r.w - devW - 3;
     if (c.dev)
       this.button(r, devX, y - 2, devW, 9, () => this.toggle('dev'), this.panel === 'dev', (bx, by, inv) =>
         drawText(r, 'DEV', bx + 2, by + 2, inv ? PAPER : INK),
       );
-    let clockEnd = devX - (c.dev ? 5 : 0);
     if (c.account) {
       const aw = textWidth('ME') + 4;
-      const ax = clockEnd - aw;
+      const ax = devX - (c.dev ? 5 : 0) - aw;
       this.button(r, ax, y - 2, aw, 9, () => this.onCommand({ kind: 'account' }), false, (bx, by, inv) => drawText(r, 'ME', bx + 2, by + 2, inv ? PAPER : INK));
-      clockEnd = ax - 5;
     }
-    this.label(r, clock, clockEnd - textWidth(clock), y);
     // Second row, right to left: the quick flag button, the time speed, the fish's age.
     let x2 = r.w - 3;
     if (c.dev && c.quickFlag) {
