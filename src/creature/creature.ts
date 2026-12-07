@@ -80,6 +80,49 @@ export const streamLift = (g: TankGeom, scene: TankScene, body: FishBody, stage:
   return STREAM_LIFT * middle * rising * clamp01(1 - body.z / 0.4) * Math.min(1, Math.max(0.25, 16 / body.length));
 };
 
+/**
+ * Lays a drawn body again so that nothing of it lies under the floor. The snout may lie on the
+ * gravel; behind it the limit climbs a segment's length a joint, as fast as a chain can climb,
+ * to the body's half width and the fins below it. A head under the gravel carries the whole body
+ * up by the difference. Then, from the head back, a joint that would lie under its limit turns
+ * the rest of the body up about the joint before it, by the least that lifts it and at most
+ * DRAW_BEND a joint, so the bend is spread along the body as a fish bends its spine rather than
+ * creased at one joint; whatever is still under after that is lifted whole. This touches only what
+ * is drawn: the body the brain steers, and every measure of its swimming, are left as they were.
+ */
+const DRAW_BEND = 0.3;
+export const restAboveFloor = (j: Pt[], segLen: number, floor: number, half: number): void => {
+  if (!Number.isFinite(floor) || j.length < 2) return;
+  const limitAt = (i: number) => floor - 1 - Math.min(half + 1, i * segLen);
+  const over = j[0].y - limitAt(0);
+  if (over > 0) for (const p of j) p.y -= over;
+  for (let i = 1; i < j.length; i++) {
+    const limit = limitAt(i);
+    if (j[i].y <= limit) continue;
+    const prev = j[i - 1];
+    const vx = j[i].x - prev.x;
+    const vy = j[i].y - prev.y;
+    const len = Math.hypot(vx, vy) || segLen;
+    // The direction, at this length, that puts the joint on its limit, keeping its side.
+    const t = Math.max(-len, Math.min(len, limit - prev.y));
+    const wx = Math.sign(vx || 1) * Math.sqrt(Math.max(0, len * len - t * t));
+    let phi = Math.atan2(t, wx) - Math.atan2(vy, vx);
+    phi = ((phi + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    phi = Math.max(-DRAW_BEND, Math.min(DRAW_BEND, phi));
+    const c = Math.cos(phi);
+    const sn = Math.sin(phi);
+    for (let k = i; k < j.length; k++) {
+      const dx = j[k].x - prev.x;
+      const dy = j[k].y - prev.y;
+      j[k].x = prev.x + dx * c - dy * sn;
+      j[k].y = prev.y + dx * sn + dy * c;
+    }
+  }
+  let rest = 0;
+  for (let i = 0; i < j.length; i++) rest = Math.max(rest, j[i].y - limitAt(i));
+  if (rest > 0) for (const p of j) p.y -= rest;
+};
+
 export class Creature {
   body: FishBody | null = null;
   brain = new Brain();
@@ -223,6 +266,8 @@ export class Creature {
       }
     }
     body.update(dt, cmd, senses.bounds, this.time);
+    // The floor of the layer the body is in now, for the drawing to rest on.
+    this.floorNow = floorAt(g, clamp01(body.z));
     if (fish.alive) {
       this.telemetry.pellets(this.time, s.pellets.map((p) => p.id));
       const cause = this.brain.decisions[this.brain.decisions.length - 1]?.trigger ?? 'done';
@@ -409,6 +454,8 @@ export class Creature {
   }
 
   /** Which of three depth looks the fish is drawn with: front, between, back. Steps, not a slide, with a margin so it does not flicker. */
+  /** The floor of the layer the fish swims in, at its depth as of the last update: the drawn fish never lies under it. */
+  private floorNow = Infinity;
   private depthLook = 0;
   /** The scale the fish is drawn at: a step smaller for the depth look, and smaller still inside a hole. */
   private lookScale = 1;
@@ -561,9 +608,12 @@ export class Creature {
       const xs = pivot.x + (x - pivot.x) * sq;
       return { x: head.x + (xs - head.x) * scale, y: head.y + (y - head.y) * scale };
     };
+    // Foreshortened about the pivot, then shrunk toward the snout for depth; and, out of a hole and
+    // out of the air, laid along the gravel where the swimming would have taken the body under it.
+    const joints = body.joints.map((j) => place(j.x, j.y));
+    if (inside === 0 && !body.airborne) restAboveFloor(joints, body.segLen * scale, this.floorNow, maxHalfWidth(body.length * scale, fish.stage));
     const view: FishView = {
-      // Foreshortened about the pivot, then shrunk toward the snout for depth.
-      joints: body.joints.map((j) => place(j.x, j.y)),
+      joints,
       length: body.length * scale,
       segLen: body.segLen * scale,
       baseSegLen: body.segLen,
@@ -573,7 +623,7 @@ export class Creature {
       squash: sq,
       eyes: sq < 0.35 ? (away ? 'none' : 'front') : 'side',
       haze,
-      centre: place(pivot.x, pivot.y),
+      centre: joints[body.joints.indexOf(pivot)] ?? place(pivot.x, pivot.y),
     };
     const look = {
       stage: fish.stage,
