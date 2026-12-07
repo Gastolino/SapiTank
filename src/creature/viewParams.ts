@@ -56,6 +56,11 @@ export interface ViewParams {
   /** The eye narrows with the body as the fish turns: by this share of the body's squash, and never under this. */
   eyeGain: number;
   eyeMin: number;
+  /**
+   * Perspective along the body as it turns or tilts into the depth: the viewer's distance in body
+   * lengths, so the nearer end is drawn larger and the farther end smaller (0 turns it off).
+   */
+  perspective: number;
 }
 
 export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
@@ -78,6 +83,7 @@ export const DEFAULT_VIEW: Readonly<ViewParams> = Object.freeze({
   sizeDown: [0.29, 0.62],
   eyeGain: 1,
   eyeMin: 0.3,
+  perspective: 2,
 });
 
 /** The parameters in force. The game and the lab read this one object; `setViewParams` changes it in place. */
@@ -145,6 +151,7 @@ export const parseViewParams = (raw: unknown): { ok: true; params: ViewParams } 
     ['sizeRate', 0.1, 60],
     ['eyeGain', 0, 1],
     ['eyeMin', 0.1, 1],
+    ['perspective', 0, 12],
   ] as [keyof ViewParams, number, number][]) {
     const e = take(k, lo, hi);
     if (e) errors.push(e);

@@ -10,7 +10,7 @@
 import { JOINTS, MID_PIVOT } from '../creature/body';
 import { drawFish, maxHalfWidth } from '../creature/fishRender';
 import type { FishLook, FishView } from '../creature/fishRender';
-import { FishViewModel, composeYaw, headingTilt, nearestView, projectJoints, restAboveFloor } from '../creature/view';
+import { FishViewModel, composeYaw, headingTilt, nearestView, perspectiveScales, projectJoints, restAboveFloor } from '../creature/view';
 import type { Eyes } from '../creature/view';
 import { DEFAULT_VIEW, VIEW, parseViewParams, setViewParams, viewParamsJson } from '../creature/viewParams';
 import { BACK_SCALE, scaleAt } from '../tank/geom';
@@ -291,13 +291,15 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
   const head = shown.joints[0];
   const pivotIndex = Math.min(JOINTS - 1, Math.max(0, shown.pivot));
   const pivot = shown.joints[pivotIndex];
-  const joints = projectJoints(shown.joints, pivot, head, shown.heading, shown.squash, shown.scale);
+  const scales = perspectiveScales(shown.joints, pivot, shown.heading, shown.yaw, length, VIEW.perspective);
+  const joints = projectJoints(shown.joints, pivot, head, shown.heading, shown.squash, shown.scale, scales);
   if (S.floor > 0) {
     for (let x = 0; x < W; x += 2) raster.seti(x, S.floor, INK);
     restAboveFloor(joints, segLen * shown.scale, S.floor, maxHalfWidth(length * shown.scale, look.stage));
   }
   const view: FishView = {
     joints,
+    scales,
     length: length * shown.scale,
     segLen: segLen * shown.scale,
     baseSegLen: segLen,
@@ -589,6 +591,7 @@ const buildParamControls = (): void => {
     slider(paramControls, `  deeper than (going back)`, 0, 1, 0.01, () => VIEW.sizeUp[i - 1], (v) => (VIEW.sizeUp[i - 1] = v));
     slider(paramControls, `  nearer than (coming forward)`, 0, 1, 0.01, () => VIEW.sizeDown[i - 1], (v) => (VIEW.sizeDown[i - 1] = v));
   }
+  slider(paramControls, 'perspective (viewer distance, body lengths; 0 off)', 0, 12, 0.1, () => VIEW.perspective, (v) => (VIEW.perspective = v), 'The near end of a turned or tilted body drawn larger, the far end smaller');
   slider(paramControls, 'eye narrowing gain', 0, 1, 0.01, () => VIEW.eyeGain, (v) => (VIEW.eyeGain = v), 'How much of the body\'s squash the eye takes');
   slider(paramControls, 'eye narrowing floor', 0.1, 1, 0.01, () => VIEW.eyeMin, (v) => (VIEW.eyeMin = v));
 };

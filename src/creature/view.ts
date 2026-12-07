@@ -40,15 +40,38 @@ export const headingTilt = (heading: number): number => {
  * then shrunk toward the head by `scale` for depth. The pivot itself stays where it is drawn,
  * whatever the squash, which is what lets the body mirror a turn about that point.
  */
-export const projectJoints = (joints: readonly Pt[], pivot: Pt, head: Pt, heading: number, squash: number, scale: number): Pt[] => {
+export const projectJoints = (joints: readonly Pt[], pivot: Pt, head: Pt, heading: number, squash: number, scale: number, scales?: readonly number[]): Pt[] => {
   const ux = Math.cos(heading);
   const uy = Math.sin(heading);
-  return joints.map((p) => {
+  return joints.map((p, i) => {
     const along = (p.x - pivot.x) * ux + (p.y - pivot.y) * uy;
     const k = along * (squash - 1);
-    const xs = p.x + k * ux;
-    const ys = p.y + k * uy;
+    // Foreshortened along the heading, then, where there is perspective, drawn out from the pivot
+    // by the joint's own size, so the nearer end of the body stands larger and the farther smaller.
+    const g = scales?.[i] ?? 1;
+    const xs = pivot.x + (p.x + k * ux - pivot.x) * g;
+    const ys = pivot.y + (p.y + k * uy - pivot.y) * g;
     return { x: head.x + (xs - head.x) * scale, y: head.y + (ys - head.y) * scale };
+  });
+};
+
+/**
+ * How large each joint is drawn under perspective, 1 at the pivot: a body yawed toward the viewer
+ * (positive yaw) brings its head nearer and its tail farther, by its distance along the heading
+ * from the pivot times the sine of the yaw, and a thing nearer the viewer by d of the viewer's
+ * distance D is drawn 1 / (1 - d / D) as large. D is `dist` body lengths; 0 gives no perspective.
+ * Held to 0.55 to 1.6, so a long fish at full yaw stays whole.
+ */
+export const perspectiveScales = (joints: readonly Pt[], pivot: Pt, heading: number, yaw: number, length: number, dist: number): number[] | undefined => {
+  if (!(dist > 0) || Math.abs(yaw) < 1e-3 || !(length > 0)) return undefined;
+  const ux = Math.cos(heading);
+  const uy = Math.sin(heading);
+  const D = dist * length;
+  const s = Math.sin(yaw);
+  return joints.map((p) => {
+    const along = (p.x - pivot.x) * ux + (p.y - pivot.y) * uy;
+    const nearer = along * s;
+    return Math.min(1.6, Math.max(0.55, 1 / (1 - nearer / D)));
   });
 };
 

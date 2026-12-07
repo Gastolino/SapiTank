@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FishViewModel, approachAngle, composeYaw, headingTilt, nearestView, projectJoints, restAboveFloor } from '../src/creature/view';
+import { FishViewModel, approachAngle, composeYaw, headingTilt, nearestView, perspectiveScales, projectJoints, restAboveFloor } from '../src/creature/view';
 import { DEFAULT_VIEW, VIEW, parseViewParams, resetViewParams, setViewParams, viewParamsJson } from '../src/creature/viewParams';
 import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
 import type { Bounds, MoveCommand } from '../src/creature/body';
@@ -405,5 +405,36 @@ describe('the parameter set', () => {
     expect(five.turned).toBe(-1);
     resetViewParams();
     expect(VIEW).toEqual(DEFAULT_VIEW);
+  });
+});
+
+describe('perspective along the body', () => {
+  const h = 0.3;
+  const head = { x: 100, y: 60 };
+  const j = Array.from({ length: JOINTS }, (_, i) => ({ x: head.x - Math.cos(h) * 2 * i, y: head.y - Math.sin(h) * 2 * i }));
+  const pivot = j[MID_PIVOT];
+  it('draws the head larger and the tail smaller coming toward the viewer, the other way going away, and nothing when off', () => {
+    const toward = perspectiveScales(j, pivot, h, Math.PI / 3, 78, 2)!;
+    expect(toward[0]).toBeGreaterThan(1);
+    expect(toward[MID_PIVOT]).toBeCloseTo(1, 9);
+    expect(toward[JOINTS - 1]).toBeLessThan(1);
+    for (let i = 1; i < JOINTS; i++) expect(toward[i]).toBeLessThanOrEqual(toward[i - 1] + 1e-9);
+    const away = perspectiveScales(j, pivot, h, -Math.PI / 3, 78, 2)!;
+    expect(away[0]).toBeLessThan(1);
+    expect(away[JOINTS - 1]).toBeGreaterThan(1);
+    expect(perspectiveScales(j, pivot, h, 0, 78, 2)).toBeUndefined();
+    expect(perspectiveScales(j, pivot, h, 1, 78, 0)).toBeUndefined();
+    // Held within bounds at full yaw for a long body.
+    const full = perspectiveScales(j, pivot, h, Math.PI / 2, 200, 1)!;
+    expect(Math.max(...full)).toBeLessThanOrEqual(1.6);
+    expect(Math.min(...full)).toBeGreaterThanOrEqual(0.55);
+  });
+  it('spreads the drawn joints out from the pivot by their size, the pivot itself unmoved', () => {
+    const scales = perspectiveScales(j, pivot, h, Math.PI / 3, 78, 2)!;
+    const out = projectJoints(j, pivot, head, h, 1, 1, scales);
+    expect(out[MID_PIVOT].x).toBeCloseTo(pivot.x, 9);
+    const d = (p: Pt) => Math.hypot(p.x - pivot.x, p.y - pivot.y);
+    expect(d(out[0])).toBeCloseTo(d(j[0]) * scales[0], 6);
+    expect(d(out[JOINTS - 1])).toBeCloseTo(d(j[JOINTS - 1]) * scales[JOINTS - 1], 6);
   });
 });

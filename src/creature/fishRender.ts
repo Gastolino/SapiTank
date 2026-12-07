@@ -39,6 +39,8 @@ export type FishView = Pick<FishBody, 'joints' | 'length' | 'segLen' | 'tailAmp'
    * stands over its body. Left out, a three-quarter view shows neither.
    */
   yaw?: number;
+  /** How large each joint is drawn under perspective, 1 at the pivot; every joint 1 when left out. */
+  scales?: readonly number[];
 };
 
 export interface FishLook {
@@ -308,7 +310,7 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
     const t = i / (JOINTS - 1);
     const off = Math.sin(phase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
     q.push({ x: j[i].x + n[i].x * off, y: j[i].y + n[i].y * off });
-    w.push(W * shape.depth * profile(t, stage, shape));
+    w.push(W * shape.depth * profile(t, stage, shape) * (body.scales?.[i] ?? 1));
   }
   // Recompute normals on the waved spine so the outline follows the wave.
   const normals = (to: number): void => {
@@ -356,8 +358,10 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
   const W = maxHalfWidth(view.length, look.stage);
   const shape = shapeOf(look);
   const c = view.centre;
-  const rx = Math.max(1.5, 0.55 * W, 0.5 * view.length * view.squash);
-  const ry = Math.max(1.5, W * shape.depth);
+  // End-on, the end shown is the near one: the face coming at you stands larger, the tail end going away smaller.
+  const near = view.scales ? ((view.yaw ?? 0) < 0 ? view.scales[view.scales.length - 1] : view.scales[0]) : 1;
+  const rx = Math.max(1.5, 0.55 * W * near, 0.5 * view.length * view.squash);
+  const ry = Math.max(1.5, W * shape.depth * near);
   const t = Math.round(view.haze * 16);
   const ink = (x: number, y: number): Pixel => (hazeDrops(x, y, t) ? PAPER : INK);
   const cx = Math.round(c.x);
@@ -732,7 +736,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
     const rays = look.stage === 'fry' ? 5 : fancy ? 9 : 7;
     const spread = look.stage === 'fry' ? 0.45 : shape.tail === 'veil' ? 0.85 : 0.62;
     // Head-on, the tail fin hides behind the body; only its tips show above and below.
-    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * shape.tailLength * (squash < 0.35 ? 0.55 : 1);
+    const baseLen = W * (look.stage === 'fry' ? 1.6 : 1.9) * tailScale * shape.tailLength * (squash < 0.35 ? 0.55 : 1) * (body.scales?.[JOINTS - 1] ?? 1);
     const en = n[JOINTS - 1];
     const fan: FinRay[] = [];
     for (let k = 0; k < rays; k++) {
@@ -971,7 +975,7 @@ export const drawFish = (r: Raster, body: FishView, look: FishLook, lookAt: Pt |
   // ---- the eye, set high or low on the head and kept inside it
   const ei = eyeIndex(look.stage, shape);
   const eyeScale = form?.eyeScale ?? 1;
-  const re = look.stage === 'fry' ? Math.max(1, W * 0.45) : Math.max(1, Math.min(W * 0.3 * eyeScale * shape.eye, W * shape.depth * 0.66));
+  const re = (look.stage === 'fry' ? Math.max(1, W * 0.45) : Math.max(1, Math.min(W * 0.3 * eyeScale * shape.eye, W * shape.depth * 0.66))) * (body.scales?.[ei] ?? 1);
   const eyeSide = shape.eyeHeight >= 0 ? backSide : -backSide;
   const room = wd(ei, eyeSide);
   const eyeOff = eyeSide * Math.min(Math.abs(shape.eyeHeight) * room * 0.5, Math.max(0, room - re - 1.2));
