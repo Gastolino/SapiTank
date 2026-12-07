@@ -185,6 +185,8 @@ export class FishViewModel {
   toward = false;
   /** Whether the approach, not a turn or a held view, leads the view now, so the drawing is anchored at the head. */
   approachLed = false;
+  /** Whether the brain holds the view, as at a hole or facing the owner. */
+  held = false;
   /** The perspective in force, body lengths, for the drawing. */
   perspective = VIEW.perspective;
   /** The share of the view's foreshortening the drawn body takes, for the drawing. */
@@ -249,6 +251,7 @@ export class FishViewModel {
   private updateYaw(i: ViewInputs, P: ViewParams): void {
     const turnYaw = Math.acos(clamp(i.face, 0, 1));
     const mode = i.flipping ? 'flip' : i.held ? 'held' : 'free';
+    this.held = i.held;
     const sign: 1 | -1 = mode === 'flip' ? (i.flipAway ? -1 : 1) : mode === 'held' ? (i.heldAway ? -1 : 1) : this.approach !== 0 ? (this.approach > 0 ? 1 : -1) : this.lastSign;
     this.lastSign = sign;
     const hold = mode === 'free';

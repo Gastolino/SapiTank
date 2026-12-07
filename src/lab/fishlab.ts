@@ -119,6 +119,8 @@ interface Shown {
   foreshorten?: number;
   /** Whether the approach leads the view, so the drawing is anchored at the head rather than the pivot. */
   approachLed?: boolean;
+  /** Whether the fish is moving or turning, which is when the end-on drawing tilts with the heading. */
+  moving?: boolean;
   joints: Pt[];
   heading: number;
   squash: number;
@@ -268,6 +270,7 @@ class Run {
       perspective: this.model.perspective,
       foreshorten: this.model.foreshorten,
       approachLed: this.model.approachLed && !this.flipping,
+      moving: this.flipping || this.speed > 0 || (this.crossing && this.z !== this.zEnd),
       joints: this.joints,
       heading: this.heading,
       squash: this.model.squash,
@@ -350,7 +353,7 @@ const paint = (shown: Shown, tailPhase: number, finPhase: number, tailAmp: numbe
     eyes: shown.eyes,
     haze: BACK_HAZE * Math.min(1, Math.max(0, (1 - shown.scale) / (1 - BACK_SCALE))),
     centre: joints[pivotIndex],
-    tilt: headingTilt(shown.heading),
+    tilt: shown.moving === false ? 0 : headingTilt(shown.heading),
     yaw: shown.yaw,
   };
   drawFish(raster, view, look, S.lookAt ? pointer : null, time);

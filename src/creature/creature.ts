@@ -599,7 +599,9 @@ export class Creature {
       eyes: this.view.eyes,
       haze,
       centre: joints[body.joints.indexOf(pivot)],
-      tilt: headingTilt(body.heading),
+      // Tilted with its heading only while it is moving or turning: at rest in its home, or holding
+      // still to show you something, the fish hangs straight.
+      tilt: inside === 0 && !this.view.held && (body.flipping || body.speed > 0.15 * body.cruise) ? headingTilt(body.heading) : 0,
       yaw: this.view.yaw,
     };
     const look = {

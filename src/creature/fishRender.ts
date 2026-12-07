@@ -410,21 +410,29 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
       }
   }
   if (view.eyes === 'none') {
-    // From behind, the forked tail shows over the body.
+    // From behind, the tail fin shows edge-on over the body: one thin line standing straight up the
+    // screen, swaying left and right with the tail's beat as the fish swims away, forked at its ends.
     const tl = Math.round(ry * 1.3);
-    const a = at(0, -tl);
-    const b = at(0, tl);
-    r.line(a.x, a.y, b.x, b.y, INK);
-    dot(-1, -tl - 1, INK);
-    dot(1, -tl - 1, INK);
-    dot(-1, tl + 1, INK);
-    dot(1, tl + 1, INK);
+    const sway = Math.round(Math.sin(view.tailPhase) * Math.max(1, ry * 0.45) * Math.min(1, view.tailAmp / 0.3 + 0.2));
+    const x = cx + sway;
+    // A clear edge either side of the line, so it reads over the body's shading.
+    for (let y = cy - tl; y <= cy + tl; y++) {
+      r.seti(x - 1, y, PAPER);
+      r.seti(x + 1, y, PAPER);
+    }
+    r.line(x, cy - tl, x, cy + tl, INK);
+    r.seti(x - 1, cy - tl - 1, INK);
+    r.seti(x + 1, cy - tl - 1, INK);
+    r.seti(x - 1, cy + tl + 1, INK);
+    r.seti(x + 1, cy + tl + 1, INK);
     return;
   }
   if (look.dead) return;
-  // From the front, an eye on each side of the head, looking where the fish looks.
+  // From the front, an eye on each side of the head, bulging out past the head's outline so the
+  // silhouette says which end this is, each looking where the fish looks.
   const eyeDy = Math.round(cy - ry * (0.25 + 0.3 * shape.eyeHeight)) - cy;
-  const off = Math.max(1, Math.round(rx - 0.5));
+  const re = Math.max(1, Math.round(W * 0.3 * (look.form?.eyeScale ?? 1) * shape.eye));
+  const off = Math.max(1, Math.round(rx - 0.5 + re * 0.5));
   for (const side of [-1, 1]) {
     const e = at(side * off, eyeDy);
     const sx = Math.round(e.x);
@@ -432,9 +440,14 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
     const dx = lookAt ? Math.sign(lookAt.x - sx) : 0;
     const dy = lookAt ? Math.sign(lookAt.y - ey) : 0;
     if (W >= 4) {
-      r.fillCircle(sx, ey, 1, PAPER);
-      r.seti(sx + dx, ey + dy, INK);
-    } else r.seti(sx, ey, INK);
+      r.fillCircle(sx, ey, re + 1, INK);
+      r.fillCircle(sx, ey, re, PAPER);
+      if (re >= 2) r.fillCircle(sx + dx, ey + dy, re - 1 > 1 ? 1 : 0, INK);
+      else r.seti(sx + dx, ey + dy, INK);
+    } else {
+      r.seti(sx, ey, INK);
+      r.seti(sx + side, ey, INK);
+    }
   }
 };
 
