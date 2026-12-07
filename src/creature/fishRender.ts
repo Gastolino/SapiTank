@@ -390,12 +390,15 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
   }
   // The pectoral fins paddle out to either side.
   const flap = Math.sin(view.finPhase) > 0 ? 1 : 0;
+  const spread = Math.max(2, Math.round(W * 0.7));
   for (const side of [-1, 1]) {
     const a = at(side * rx, ry * 0.2);
-    const b = at(side * (rx + 2 + flap), ry * 0.2 + 1 + flap);
+    const b = at(side * (rx + spread + flap), ry * 0.2 + Math.max(1, Math.round(W * 0.35)) + flap);
     r.line(a.x, a.y, b.x, b.y, INK);
   }
-  const fill = (x: number, y: number, u: number, v: number): Pixel => (u * u + v * v > 0.62 ? ink(x, y) : dither(x + 1, y + 2, 2) ? ink(x, y) : PAPER);
+  // A thin rim and a sparse stipple inside, so the face stays open rather than a solid lozenge.
+  const grain = W >= 4 ? 1 : 2;
+  const fill = (x: number, y: number, u: number, v: number): Pixel => (u * u + v * v > 0.62 ? ink(x, y) : dither(x + 1, y + 2, grain) ? ink(x, y) : PAPER);
   if (level) r.ellipseFn(cx, cy, rx, ry, fill);
   else {
     // The oval turned by the tilt: each pixel's centre taken back into the drawing's frame.
