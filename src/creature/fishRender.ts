@@ -428,25 +428,42 @@ const drawEndOn = (r: Raster, view: FishView, look: FishLook, lookAt: Pt | null)
     return;
   }
   if (look.dead) return;
-  // From the front, an eye on each side of the head, bulging out past the head's outline so the
-  // silhouette says which end this is, each looking where the fish looks.
+  // From the front, an eye on each side of the head: a small half-moon bump standing just proud of
+  // the head's outline, drawn only where it lies outside the head, with a pupil looking where the
+  // fish looks.
   const eyeDy = Math.round(cy - ry * (0.25 + 0.3 * shape.eyeHeight)) - cy;
-  const re = Math.max(1, Math.round(W * 0.3 * (look.form?.eyeScale ?? 1) * shape.eye));
-  const off = Math.max(1, Math.round(rx - 0.5 + re * 0.5));
+  const re = Math.max(1, Math.round(W * 0.22 * (look.form?.eyeScale ?? 1) * shape.eye));
+  const ex = rx - 0.5;
   for (const side of [-1, 1]) {
-    const e = at(side * off, eyeDy);
-    const sx = Math.round(e.x);
-    const ey = Math.round(e.y);
-    const dx = lookAt ? Math.sign(lookAt.x - sx) : 0;
-    const dy = lookAt ? Math.sign(lookAt.y - ey) : 0;
-    if (W >= 4) {
-      r.fillCircle(sx, ey, re + 1, INK);
-      r.fillCircle(sx, ey, re, PAPER);
-      if (re >= 2) r.fillCircle(sx + dx, ey + dy, re - 1 > 1 ? 1 : 0, INK);
-      else r.seti(sx + dx, ey + dy, INK);
-    } else {
-      r.seti(sx, ey, INK);
-      r.seti(sx + side, ey, INK);
+    const e = at(side * ex, eyeDy);
+    if (W < 4) {
+      // A small fish gets one pixel standing out of the outline on each side.
+      const o = at(side * (rx + 0.5), eyeDy);
+      r.seti(Math.round(o.x), Math.round(o.y), INK);
+      continue;
+    }
+    const reach = re + 1;
+    const ox = Math.round(e.x);
+    const oy = Math.round(e.y);
+    for (let y = oy - reach; y <= oy + reach; y++)
+      for (let x = ox - reach; x <= ox + reach; x++) {
+        const px = x + 0.5;
+        const py = y + 0.5;
+        const d = Math.hypot(px - e.x, py - e.y);
+        if (d > re) continue;
+        // Back into the drawing's frame: inside the head the bump is not drawn.
+        const dx = px - cx;
+        const dy = py - cy;
+        const u = (dx * cs + dy * sn) / Math.max(rx, 0.5);
+        const v = (-dx * sn + dy * cs) / Math.max(ry, 0.5);
+        if (u * u + v * v <= 1) continue;
+        r.seti(x, y, d > re - 0.6 ? INK : PAPER);
+      }
+    // The pupil sits in the bump, drawn toward whatever the fish looks at.
+    if (re >= 2) {
+      const sx = ox + side * Math.max(1, Math.round(re * 0.5)) + (lookAt ? Math.sign(lookAt.x - ox) : 0) * (re >= 3 ? 1 : 0);
+      const sy = oy + (lookAt ? Math.sign(lookAt.y - oy) : 0) * (re >= 3 ? 1 : 0);
+      r.seti(sx, sy, INK);
     }
   }
 };
