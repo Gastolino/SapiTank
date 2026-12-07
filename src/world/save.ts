@@ -10,6 +10,7 @@ import { soundAndSmart } from './wishes';
 import { validDrawing } from '../art/shapes';
 import { validSound } from '../audio/presets';
 import { migrateBottle } from './bottle';
+import { coralAtBack, stepCorals } from './coral';
 
 /** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. The sandbox keeps its own. */
 export const SAVE_KEY = SANDBOX ? 'sapitank.sandbox.v1' : 'sapitank.world.v1';
@@ -74,6 +75,7 @@ export const migrate = (state: WorldState): WorldState => {
   for (const w of s.wishes) {
     settleSound(w);
     settleDrawing(w);
+    settleCoral(w);
   }
   // A tank from before taught games has none; a game whose parts or name code would not accept is dropped.
   migrateTaught(state);
@@ -98,8 +100,10 @@ export const migrate = (state: WorldState): WorldState => {
   s.decor = s.decor.filter((d) => d.kind !== 'wish' || s.wishes.some((w) => w.id === d.wishId));
   for (const d of s.decor) {
     d.kind ??= 'rock';
-    d.z = d.kind === 'cave' || (d.kind === 'wish' && wishHasHole(state, d.wishId)) ? 1 : (d.z ?? 0) > 0.5 ? 1 : 0;
+    d.z = d.kind === 'cave' || (d.kind === 'wish' && (wishHasHole(state, d.wishId) || coralAtBack(s.wishes.find((w) => w.id === d.wishId)))) ? 1 : (d.z ?? 0) > 0.5 ? 1 : 0;
   }
+  // A coral's decoration carries its stage, read again from the clock.
+  stepCorals(state);
   // Once, when a save first reaches the layout with depth: its first rock becomes the cave at the back.
   if (from < 2 && !s.decor.some((d) => d.kind === 'cave') && !s.stored.some((i) => i.kind === 'cave')) {
     const first = [...s.decor].filter((d) => d.kind === 'rock').sort((a, b) => a.id - b.id)[0];
@@ -160,6 +164,24 @@ const settleDrawing = (w: WishItem): void => {
     else delete raw.drawing;
   }
   if (raw.art !== undefined && !(typeof raw.art === 'string' && /^[a-z0-9-]{1,40}$/.test(raw.art))) delete raw.art;
+};
+
+/**
+ * A wished coral is read again on every load: its version and its type are
+ * kept as they are, so a coral of a version or a type this build does not
+ * know waits for a later build and is drawn from its sprite meanwhile; a
+ * planting time that is not a number is dropped, and the coral grows from
+ * when the fish took it; anything that is not a coral at all is dropped.
+ */
+const settleCoral = (w: WishItem): void => {
+  const raw = w as WishItem & Record<string, unknown>;
+  if (raw.coral === undefined) return;
+  const c = raw.coral as unknown as Record<string, unknown> | null;
+  if (!c || typeof c !== 'object' || Array.isArray(c) || typeof c.v !== 'number' || typeof c.type !== 'string') {
+    delete raw.coral;
+    return;
+  }
+  if (c.planted !== undefined && !Number.isFinite(c.planted)) delete c.planted;
 };
 
 export const loadOrCreate = (storage: Storage, nowMs = Date.now(), make: (nowMs: number) => WorldState = (t) => createWorld(freshSeed(), t, tzOffset())): LoadResult => {

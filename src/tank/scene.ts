@@ -20,6 +20,7 @@ import { drawBottle } from './bottle';
 import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
 import { drawingRows, foodArtSize } from '../art/look';
+import { drawCoralArt, frontStands, markCoralLines } from './coral';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
 class Between extends Raster {
@@ -147,8 +148,10 @@ const behindWish = (g: TankGeom, s: Pick<WorldState, 'decor' | 'wishes' | 'fish'
     const sh = wishShape(g, d, item, openingNeed(s.fish));
     const c = Math.floor((x - sh.x0) / sh.px);
     if (c < 0 || c >= sh.w) continue;
+    // A coral keeps the top of each of its columns.
     let r = 0;
-    while (r < sh.h && !solidCell(sh.rows[r]?.[c])) r++;
+    if (sh.coral) r = sh.coral.top[c];
+    else while (r < sh.h && !solidCell(sh.rows[r]?.[c])) r++;
     if (r < sh.h && y > sh.y0 + r * sh.px) return true;
   }
   return false;
@@ -546,6 +549,8 @@ export class TankScene {
     const snails = s.snails.filter((n) => n.z < 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 0));
     for (const { n, at } of hidden) this.drawSnail(r, g, n, at, s);
+    // A coral colony's stands stand deeper than what is on the front gravel, so they are drawn first.
+    for (const sl of frontStands(g, s)) drawCoralArt(r, sl.art, sl.x0, sl.y0);
     for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
@@ -681,6 +686,12 @@ export class TankScene {
 
   private drawWishDecor(r: Raster, g: TankGeom, d: Decor, item: WishItem, s: WorldState): void {
     const shape = wishShape(g, d, item, openingNeed(s.fish));
+    if (shape.coral) {
+      // A coral has a dark rim too; at the back its one-pixel lines, kept with it, stay whole through the haze.
+      drawCoralArt(r, shape.coral, shape.x0, shape.y0);
+      if (r === this.scratch) markCoralLines(this.lines, r.w, r.h, shape.coral, shape.x0, shape.y0);
+      return;
+    }
     // A thing drawn as rows with a second frame moves between them; one drawn in shapes stands as it is.
     const frame = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : shape.rows;
     // A thing drawn in shapes has a dark rim, so its light outline reads against the gravel and the plants.

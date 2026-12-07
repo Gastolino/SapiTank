@@ -17,6 +17,7 @@ import { LIBRARY } from '../art/library';
 import type { ArtEntry } from '../art/library';
 import { matchScore, plainWords } from '../art/choose';
 import { hasDoor } from '../art/shapes';
+import { coralFromWords } from '../art/coral';
 import type { Shape } from '../art/shapes';
 
 /** Things the library does not hold, drawn by the stand-in in shapes in the house style, in the box 100 wide. */
@@ -141,7 +142,9 @@ export const stubJudge = (prompt: string): unknown => {
   } catch {
     offer = '';
   }
-  const found = find(offer);
+  // A coral, by the words that name its type, as Claude would choose one; a coral named only as coral is left to code.
+  const coral = coralFromWords(offer);
+  const found: ReturnType<typeof find> = coral ? { entry: LIBRARY.find((e) => e.id === 'coral')!, phrase: offer.replace(/^(?:an?|the|some)\s+/, '').trim() } : find(offer);
   if (!found) return { understood: false, safe: true };
   const kind = found.entry?.kind ?? found.drawn!.kind;
   const name = found.phrase.toUpperCase();
@@ -165,6 +168,7 @@ export const stubJudge = (prompt: string): unknown => {
     // The stand-in gives each thing the sound and the smart kind its name suggests, as Claude would choose.
     sound: keywordSound(name, kind),
     smart: keywordSmart(name, kind) ?? 'none',
+    ...(coral === 'any' ? {} : { coral: coral ?? 'none' }),
   };
 };
 

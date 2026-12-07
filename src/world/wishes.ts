@@ -20,6 +20,9 @@ import type { Drawing } from '../art/shapes';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
 import { decorLimit, effectiveStress, emit, logCare, meetNew, newId, settleWant, wishesOpen } from './world';
+import { CORAL_LAST_STAGE, coralBySeed, coralFromWords, coralThumb, isCoralType } from '../art/coral';
+import type { CoralType } from '../art/coral';
+import { CORAL_STAGE_DAYS, NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralTypeOf, plantCoral } from './coral';
 
 export { wishesOpen } from './world';
 
@@ -80,6 +83,8 @@ export interface Judgement {
   sound?: WishSound;
   /** The smart kind the mind chose from the registry, or null for none; otherwise code picks one from its name. */
   smart?: SmartId | null;
+  /** A coral, of the type the mind chose or the offer's words name; 'any' where they said only coral, so its seed picks. */
+  coral?: CoralType | 'any';
 }
 
 export type Judged = { ok: true; j: Judgement } | { ok: false; why: 'unclear' | 'unsafe' };
@@ -462,6 +467,19 @@ const pictureFor = (o: Record<string, unknown>, kind: WishKind, offer: string): 
   return { ...fitDrawing(e.art, kind, home), art: e.id };
 };
 
+/**
+ * Whether a decoration is a coral, and of what type: the type the mind chose
+ * from the list, kept only as code checks it; none where it said none; and
+ * where it gave no answer code reads, the type the offer's words name, or any
+ * type where they say only coral or the mind drew the library's coral.
+ */
+export const coralAnswer = (raw: unknown, offer: string, art?: string): CoralType | 'any' | null => {
+  const said = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (isCoralType(said)) return said;
+  if (said === 'none') return null;
+  return coralFromWords(offer) ?? (art === 'coral' ? 'any' : null);
+};
+
 /** Reads a mind's judgement of an offer; anything malformed counts as not understood. */
 export const judge = (raw: unknown, offer: string): Judged => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, why: 'unclear' };
@@ -490,6 +508,7 @@ export const judge = (raw: unknown, offer: string): Judged => {
   // The sound and the smart kind are kept only as code checks them: a preset or a kind from the lists.
   const sound = validSound(o.sound);
   const smart = validSmart(o.smart, kind);
+  const coral = kind === 'decor' ? coralAnswer(o.coral, offer, pic.art) : null;
   // A TV or a picture frame drawn without a screen gets one cut into its body, so it has somewhere to show a picture.
   const screen = soundAndSmart({ name, ident, kind }, { ...(sound ? { sound } : {}), ...(smart !== undefined ? { smart } : {}) }).smart?.kind;
   if (pic.drawing && (screen === 'screen' || screen === 'frame')) {
@@ -513,6 +532,7 @@ export const judge = (raw: unknown, offer: string): Judged => {
       ...(pic.art ? { art: pic.art } : {}),
       ...(sound ? { sound } : {}),
       ...(smart !== undefined ? { smart } : {}),
+      ...(coral ? { coral } : {}),
     },
   };
 };
@@ -658,20 +678,24 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     emit(s, 'info', 'THE "?" PAGES ARE FULL. FORGET SOMETHING ON THEM FIRST.');
     return { answer: 'full' };
   }
-  const wanted = s.want?.kind === j.kind;
+  // A want of a coral is met only by a coral.
+  const wanted = s.want?.kind === j.kind && (s.want.what !== 'coral' || !!j.coral);
   // The fish decides as the mind thought it through; a thing it turned down today stays turned down,
   // whatever words offer it again and whatever the mind thinks the second time.
   if (turnedDown(s, j, k) || !j.take) return turnAway(s, asked, source, 'no', j.kind, k);
+  const id = newId(s);
+  // A coral is grown by the tank from its id; it keeps its type, and its sprite is the coral small.
+  const coral = j.coral ? (j.coral === 'any' ? coralBySeed(id) : j.coral) : null;
+  const look = coral
+    ? { sprite: coralSprite(coral, id), coral: { v: 1 as const, type: coral } }
+    : { sprite: j.sprite, ...(j.frame2 ? { frame2: j.frame2 } : {}), ...(j.drawing ? { drawing: j.drawing } : {}), ...(j.art ? { art: j.art } : {}) };
   const item: WishItem = {
-    id: newId(s),
+    id,
     kind: j.kind,
     name: j.name,
     ident: k,
-    sprite: j.sprite,
-    ...(j.frame2 ? { frame2: j.frame2 } : {}),
-    ...(j.drawing ? { drawing: j.drawing } : {}),
-    ...(j.art ? { art: j.art } : {}),
-    price: priceFor(j.kind, j.sprite, j.frame2),
+    ...look,
+    price: priceFor(j.kind, look.sprite, coral ? undefined : j.frame2),
     asked,
     t: s.simTime,
     source,
@@ -745,19 +769,23 @@ export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, li
   if (s.stored.some((i) => i.wishId === wishId)) return { ok: false, text: `THE ${item.name} WAITS IN THE SHOP. PLACE IT FROM THERE, FREE.` };
   if (s.pearls < item.price) return { ok: false, text: `YOU NEED ${item.price} PEARLS.` };
   if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE.' };
-  s.pearls -= item.price;
-  s.ledger.pearlsSpent += item.price;
   // Things hang on the back glass; a home with an opening stands at the back, where the fish
-  // goes in; other decorations stand on the floor of the layer chosen.
+  // goes in, and so does a tall coral; other decorations stand on the floor of the layer chosen.
   const thing = item.kind === 'thing';
   const home = item.sprite.some((row) => row.includes('o'));
-  const back = thing || home || z > 0.5;
+  const back = thing || home || coralAtBack(item) || z > 0.5;
+  const coral = coralTypeOf(item);
+  if (coral && !coralFits(s, coral, back ? 1 : 0)) return { ok: false, text: NO_FLOOR };
+  s.pearls -= item.price;
+  s.ledger.pearlsSpent += item.price;
+  if (coral) plantCoral(s, item);
   s.decor.push({
     id: newId(s),
     kind: 'wish',
     fx: clamp(fx, 0.08, 0.92),
     seed: item.id,
-    scale: 1,
+    // A coral's decoration carries how far it has grown.
+    scale: coral ? coralStageAt(item, s.simTime) / CORAL_LAST_STAGE : 1,
     z: back ? 1 : 0,
     wishId,
     ...(thing ? { lift: clamp(lift, 0.15, 0.8) } : {}),
@@ -774,6 +802,9 @@ export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, li
 /** What an empty offer offers when the fish wants something by itself. */
 export const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a home', game: 'a toy', thing: 'something new to look at' };
 
+/** What an empty offer offers when the fish wants a coral. */
+export const CORAL_OFFER = 'a coral';
+
 /**
  * The words an empty offer stands for when the fish wants this kind of thing,
  * or null when they would get nowhere, so the owner types something new: the
@@ -781,8 +812,45 @@ export const WANT_OFFER: Record<WishKind, string> = { food: 'a treat', decor: 'a
  * down within the day.
  */
 export const wantOffer = (s: WorldState, kind: WishKind): string | null => {
+  if (kind === 'decor' && s.want?.what === 'coral') {
+    // A coral the fish has is one to place, not to offer again.
+    return s.wishes.some((w) => coralTypeOf(w)) || knownAnswer(s, CORAL_OFFER) ? null : CORAL_OFFER;
+  }
   const words = WANT_OFFER[kind];
   const name = core(nameFor(words, null, kind, kind === 'decor'));
   const has = s.wishes.some((w) => w.kind === kind && ((!generic(w) && sameKey(core(w.name), name)) || tidy(w.asked).toLowerCase() === words));
   return has || knownAnswer(s, words) ? null : words;
+};
+
+/** A coral's sprite: the coral small, at the size of any wished decoration, for the "?" pages and builds that know no coral. */
+export const coralSprite = (type: CoralType, id: number): string[] => coralThumb(type, id, ART_SIZE.decor);
+
+/**
+ * For checks and pictures: puts a coral of a type in the tank at once, as if
+ * the fish had taken it and the owner placed it, planted `stage` stages ago, so
+ * it shows that stage now. Free, and past the floor's room. Returns its decoration's id.
+ */
+export const devCoral = (s: WorldState, type: CoralType, stage = CORAL_LAST_STAGE, fx = 0.62, z = 1): number => {
+  const id = newId(s);
+  const st = clamp(Math.round(stage), 0, CORAL_LAST_STAGE);
+  const name = `${type === 'seapen' ? 'SEA PEN' : type.toUpperCase()} CORAL`;
+  const item: WishItem = {
+    id,
+    kind: 'decor',
+    name,
+    ident: name,
+    sprite: coralSprite(type, id),
+    coral: { v: 1, type, planted: s.simTime - st * CORAL_STAGE_DAYS * DAY_MS },
+    price: 0,
+    asked: `a ${type} coral`,
+    t: s.simTime,
+    source: 'dev',
+    sound: { preset: 'none' },
+    smart: null,
+  };
+  s.wishes.push(item);
+  const back = coralAtBack(item) || z > 0.5;
+  const d = { id: newId(s), kind: 'wish' as const, fx: clamp(fx, 0.08, 0.92), seed: id, scale: st / CORAL_LAST_STAGE, z: back ? 1 : 0, wishId: id };
+  s.decor.push(d);
+  return d.id;
 };

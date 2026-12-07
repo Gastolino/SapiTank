@@ -4,13 +4,16 @@
  */
 import { clamp, clamp01, hash2 } from '../util/math';
 import type { Pt } from '../render/raster';
-import type { Decor, FishState, WishKind } from '../world/types';
+import type { Decor, FishState, WishCoral, WishKind } from '../world/types';
 import { ART_SIZE, OLD_SPRITE, drawingRows } from '../art/look';
+import { coralArt, coralSize } from '../art/coral';
+import type { CoralArt, CoralType } from '../art/coral';
+import { coralTypeOf, decorStage } from '../world/coral';
 import type { Drawing } from '../art/shapes';
 import { rowsSize, solidCell } from '../render/sprite';
 import { lengthFor } from '../world/biology';
 import { maxHalfWidth } from '../creature/fishRender';
-import { floorAt, leftAt, rightAt, scaleAt, toXAt } from './geom';
+import { floorAt, leftAt, rightAt, scaleAt, surfaceAt, toXAt } from './geom';
 import type { TankGeom } from './geom';
 
 export interface Hole {
@@ -102,6 +105,8 @@ export interface WishShape {
   hole: Hole | null;
   /** The rows drawn there, `px` pixels a cell: the sprite, or the drawing at the size it stands at. */
   rows: string[];
+  /** For a coral, the coral as grown at that size and stage, with its mask and outline (see art/coral.ts). */
+  coral?: CoralArt;
 }
 
 /**
@@ -146,7 +151,14 @@ export const openingCells = (rows: string[]): { x0: number; y0: number; w: numbe
  * stands at, one cell a pixel, so a home that grows stays crisp; a thing drawn
  * as rows only takes two pixels a cell at the old sizes, and one when finer.
  */
-export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[]; drawing?: Drawing; kind?: WishKind }, need: { rx: number; ry: number } | null = null): WishShape => {
+export const wishShape = (
+  g: TankGeom,
+  d: Decor,
+  item: { sprite: string[]; drawing?: Drawing; kind?: WishKind; id?: number; coral?: WishCoral },
+  need: { rx: number; ry: number } | null = null,
+): WishShape => {
+  const grown = coralShape(g, d, item);
+  if (grown) return grown;
   const k = d.z > 0.5 ? 1 : 0;
   // Room for a home: under half the layer's width, and under three fifths of the water's depth.
   const room = (w: number, h: number) => Math.min(((rightAt(g, k) - leftAt(g, k)) * 0.45) / w, ((floorAt(g, k) - g.surfaceY) * 0.6) / h);
@@ -198,6 +210,58 @@ export const wishShape = (g: TankGeom, d: Decor, item: { sprite: string[]; drawi
  */
 export const SNAIL_ROOM = 6;
 
+/** How far a coral keeps from each side glass: a snail's room and a little more, so snails come down the glass past it. */
+export const CORAL_GLASS = SNAIL_ROOM + 2;
+
+/**
+ * The room a coral has at depth k: the layer's width between the glass, less
+ * CORAL_GLASS at each side, and the water's depth from the floor to the
+ * surface seen there. A coral's size is a share of these, so a bigger tank
+ * grows a bigger coral, as it brings a bigger cave.
+ */
+export const coralRoom = (g: TankGeom, k: number): { room: number; depth: number; lo: number; hi: number } => {
+  const lo = Math.ceil(leftAt(g, k)) + CORAL_GLASS;
+  const hi = Math.floor(rightAt(g, k)) - CORAL_GLASS;
+  return { room: hi - lo, depth: floorAt(g, k) - surfaceAt(g, k), lo, hi };
+};
+
+/** A coral grown for depth k at its stage: its size from the room there, its look from its type and seed. */
+export const coralPiece = (g: TankGeom, k: number, type: CoralType, seed: number, stage: number): CoralArt => {
+  const r = coralRoom(g, k);
+  const { W, H } = coralSize(type, seed, r.room, r.depth);
+  return coralArt(type, seed, W, H, stage);
+};
+
+/** Where each coral stands as last worked out, by decoration, so the tank does not work it out again every frame. */
+const coralShapes = new Map<number, { key: string; shape: WishShape }>();
+
+/** A geometry as a key, for what is kept by geometry. */
+export const geomKey = (g: TankGeom): string => `${g.w}x${g.h}:${g.surfaceY}:${g.gravelY}:${g.left}:${g.right}:${g.rise}:${g.inset}`;
+
+/**
+ * Where a wished coral stands, or null for anything else: grown at its stage
+ * to a share of its layer, standing on the floor there, kept a snail's room
+ * and more from each side glass.
+ */
+const coralShape = (g: TankGeom, d: Decor, item: { id?: number; coral?: WishCoral }): WishShape | null => {
+  const type = coralTypeOf(item);
+  if (!type) return null;
+  const k = d.z > 0.5 ? 1 : 0;
+  const seed = item.id ?? d.seed;
+  const stage = decorStage(d);
+  const key = `${geomKey(g)}:${k}:${d.fx}:${type}:${seed}:${stage}`;
+  const kept = coralShapes.get(d.id);
+  if (kept && kept.key === key) return kept.shape;
+  const art = coralPiece(g, k, type, seed, stage);
+  const r = coralRoom(g, k);
+  const x0 = Math.round(inside(toXAt(g, d.fx, k) - art.w / 2, art.w, r.lo, r.hi));
+  const y0 = Math.round(floorAt(g, k) + 1 - art.h);
+  const shape: WishShape = { x0, y0, px: 1, w: art.w, h: art.h, hole: null, rows: art.rows, coral: art };
+  if (coralShapes.size > 64) coralShapes.clear();
+  coralShapes.set(d.id, { key, shape });
+  return shape;
+};
+
 /**
  * The top of a wished thing standing on the floor, as an outline from left to
  * right for the snails that climb it. A snail keeps to what is drawn: it
@@ -213,6 +277,22 @@ export const SNAIL_ROOM = 6;
  * glass steps onto it rather than crawling down over its face.
  */
 export const wishTop = (g: TankGeom, d: Decor, shape: WishShape, rows: string[] = shape.rows): Pt[] => {
+  // Kept by the rows drawn and where they stand: snails read it many times a frame, and a coral's is big.
+  const key = `${geomKey(g)}:${d.z > 0.5 ? 1 : 0}:${shape.x0}:${shape.y0}:${shape.px}:${shape.w}:${shape.h}`;
+  let kept = topsKept.get(rows);
+  if (!kept) topsKept.set(rows, (kept = new Map()));
+  const top = kept.get(key);
+  if (top) return top;
+  const made = topOf(g, d, shape, rows);
+  if (kept.size > 7) kept.delete(kept.keys().next().value!);
+  kept.set(key, made);
+  return made;
+};
+
+/** Tops worked out, by the rows they were read from. */
+const topsKept = new WeakMap<string[], Map<string, Pt[]>>();
+
+const topOf = (g: TankGeom, d: Decor, shape: WishShape, rows: string[]): Pt[] => {
   const k = d.z > 0.5 ? 1 : 0;
   const ground = floorAt(g, k);
   const { x0, y0, px, w, h } = shape;

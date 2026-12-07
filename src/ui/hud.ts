@@ -21,6 +21,7 @@ import type { GameResult, MiniGame } from '../games/types';
 import { dither } from '../render/raster';
 import { drawRows, rowsSize } from '../render/sprite';
 import { fitLook } from '../art/look';
+import { coralAtBack } from '../world/coral';
 import type { Look } from '../art/look';
 import type { DevReport, RChart, RLine, RSection } from '../dev/report';
 
@@ -856,7 +857,7 @@ export class Hud {
     const GLASS = 'TAP THE BACK GLASS WHERE IT SHOULD HANG';
     const BACK = 'TAP WHERE IT SHOULD STAND AT THE BACK';
     const whereFor = (kind: string, item: WishItem | undefined): string =>
-      item?.kind === 'thing' ? GLASS : kind === 'cave' || item?.sprite.some((row) => row.includes('o')) ? BACK : GRAVEL;
+      item?.kind === 'thing' ? GLASS : kind === 'cave' || item?.sprite.some((row) => row.includes('o')) || coralAtBack(item) ? BACK : GRAVEL;
     if (this.feedMode) text = this.feedLook !== null ? `TAP THE WATER TO DROP ${wished(this.feedLook)?.name ?? 'FOOD'}` : 'TAP THE WATER TO DROP FOOD';
     else if (this.placingWish !== null) text = whereFor('wish', wished(this.placingWish));
     else if (this.trimMode) text = 'TAP A PLANT TO TRIM IT';

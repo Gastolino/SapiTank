@@ -254,6 +254,21 @@ export interface WishItem {
    * existed have none until a load gives them one from their name.
    */
   smart?: SmartState | null;
+  /**
+   * A coral the tank grows by itself from the thing's id (see art/coral.ts): its
+   * type, from a fixed list, and when it was first placed in the tank, by the
+   * tank clock. Its sprite is the coral small, for the "?" pages and for builds
+   * that know no coral. A type this build does not know is kept, for a later
+   * build, and the thing is drawn from its sprite. Old saves have none.
+   */
+  coral?: WishCoral;
+}
+
+/** What a wished coral keeps: its type and when it was planted; its look is grown afresh from the thing's id. */
+export interface WishCoral {
+  v: 1;
+  type: string;
+  planted?: number;
 }
 
 /** The toys a taught game is played with: a ball and a goal, a hoop, or a bell. What the fish does is fixed by the toy. */
@@ -329,6 +344,8 @@ export interface WishRecord {
 export interface Want {
   kind: WishKind;
   since: number;
+  /** A want of a decoration that only a coral meets. Old saves, and other wants, have none. */
+  what?: 'coral';
 }
 
 export interface Water {

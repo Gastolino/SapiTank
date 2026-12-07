@@ -6,7 +6,9 @@
  * thing drawn as a sprite only, as every thing was before shapes, is drawn
  * from its sprite, shrunk where a place is smaller than it.
  */
-import type { WishKind } from '../world/types';
+import type { WishCoral, WishKind } from '../world/types';
+import { coralThumb } from './coral';
+import { coralTypeOf } from '../world/coral';
 import { lengthFor } from '../world/biology';
 import { drawRows, fitRows, rowsSize } from '../render/sprite';
 import { INK, PAPER } from '../render/raster';
@@ -42,7 +44,16 @@ export interface Look {
   sprite: string[];
   frame2?: string[];
   drawing?: Drawing;
+  /** A coral is grown afresh at each size from its type and its id, as the tank grows it. */
+  coral?: WishCoral;
+  id?: number;
 }
+
+/** A coral's rows to fit a square, full grown, where the thing is a coral this build knows; else null. */
+const coralWithin = (look: Look, size: number): string[] | null => {
+  const type = coralTypeOf(look);
+  return type && look.id !== undefined ? coralThumb(type, look.id, size) : null;
+};
 
 const cache = new WeakMap<Drawing, Map<string, string[]>>();
 
@@ -63,6 +74,8 @@ export const drawingRows = (d: Drawing, size: number, doors: boolean): string[] 
 
 /** A thing's rows at most `max` cells each way: its drawing rasterised to fit, or its sprite, shrunk where it is bigger. */
 export const rowsWithin = (look: Look, max: number, frame = 0): string[] => {
+  const coral = coralWithin(look, Math.min(max, ART_SIZE[look.kind] * 2));
+  if (coral) return coral;
   if (look.drawing) return drawingRows(look.drawing, Math.min(max, ART_SIZE[look.kind] * 2), look.kind === 'decor');
   return fitRows(frame && look.frame2 ? look.frame2 : look.sprite, max);
 };
@@ -75,7 +88,7 @@ export const rowsWithin = (look: Look, max: number, frame = 0): string[] => {
  */
 export const fitLook = (look: Look, size: number, maxPx = Infinity, round = false, frame = 0): { rows: string[]; px: number } => {
   const n = Math.max(1, Math.floor(size));
-  if (look.drawing) return { rows: rowsWithin(look, n), px: 1 };
+  if (look.drawing || coralWithin(look, n)) return { rows: rowsWithin(look, n), px: 1 };
   const rows = fitRows(frame && look.frame2 ? look.frame2 : look.sprite, n);
   const big = Math.max(rows.length, ...rows.map((r) => r.length));
   const grow = round ? Math.round(size / big) : Math.floor(size / big);

@@ -44,6 +44,8 @@ import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
 import { effectiveAbilities, fadeAbilities, fadeLevel, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import { emptyBottle, stepBottle } from './bottle';
+import { NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralStands, coralTypeOf, plantCoral, stepCorals } from './coral';
+import { CORAL_LAST_STAGE } from '../art/coral';
 import type {
   Layer,
   Mound,
@@ -62,6 +64,7 @@ import type {
   StepContext,
   Traits,
   WishKind,
+  Want,
   WorldEvent,
   WorldState,
 } from './types';
@@ -410,14 +413,15 @@ export const wantDrives = (s: WorldState): Record<WishKind, number> => {
  * a game played today, a wished home standing in the tank, something new put in.
  * The test is the lack itself, not the drive, which also fades by the clock.
  */
-const needMet = (s: WorldState, kind: WishKind): boolean => {
-  switch (kind) {
+const needMet = (s: WorldState, want: Want): boolean => {
+  switch (want.kind) {
     case 'food':
       return treatLately(s);
     case 'game':
       return s.ledger.gamesToday > 0;
     case 'decor':
-      return homeStands(s);
+      // A want of a coral is met by a coral standing in the tank, any other by a home.
+      return want.what === 'coral' ? coralStands(s) : homeStands(s);
     case 'thing':
       return addedLately(s);
   }
@@ -425,7 +429,16 @@ const needMet = (s: WorldState, kind: WishKind): boolean => {
 
 /** Ends a want once the owner has met it, so the fish stops asking for what it has just been given. */
 export const settleWant = (s: WorldState): void => {
-  if (s.want && needMet(s, s.want.kind)) s.want = null;
+  if (s.want && needMet(s, s.want)) s.want = null;
+};
+
+/**
+ * How strongly the fish wants a coral, 0 to 1, while none stands in the tank:
+ * a shy fish for somewhere to shelter among, a curious one for something new.
+ */
+export const coralDrive = (s: WorldState): number => {
+  const t = s.fish!.traits;
+  return coralStands(s) ? 0 : 0.5 * (1 - t.boldness) + 0.5 * t.curiosity;
 };
 
 /**
@@ -442,14 +455,25 @@ const stepWants = (s: WorldState, hourNow: number): void => {
   if (s.want && s.simTime - s.want.since > 86_400_000) s.want = null;
   settleWant(s);
   if (s.want || (s.wantAt !== undefined && s.simTime - s.wantAt < 12 * 3_600_000)) return;
-  const drives = wantDrives(s);
-  for (const kind of ['food', 'decor', 'game', 'thing'] as const) {
-    if (hashUnit(`${s.fish!.genes.seed}|want|${hourNow}|${kind}`) < 0.03 * drives[kind]) {
-      s.want = { kind, since: s.simTime };
-      s.wantAt = s.simTime;
-      return;
-    }
+  const want = rollWant(s, hourNow);
+  if (want) {
+    s.want = want;
+    s.wantAt = s.simTime;
   }
+};
+
+/**
+ * What the fish starts to want this hour, if anything: each kind rolled in a
+ * fixed order by a hash of the fish and the hour against its drive, then a
+ * coral, a decoration in its own right, rolled after them by its own hash, so
+ * their rolls are as they were before coral.
+ */
+export const rollWant = (s: WorldState, hourNow: number): Want | null => {
+  const drives = wantDrives(s);
+  for (const kind of ['food', 'decor', 'game', 'thing'] as const)
+    if (hashUnit(`${s.fish!.genes.seed}|want|${hourNow}|${kind}`) < 0.03 * drives[kind]) return { kind, since: s.simTime };
+  if (hashUnit(`${s.fish!.genes.seed}|want|${hourNow}|coral`) < 0.03 * coralDrive(s)) return { kind: 'decor', what: 'coral', since: s.simTime };
+  return null;
 };
 
 export const hoursSinceOwner = (s: WorldState): number => (s.simTime - s.owner.lastPresentAt) / 3_600_000;
@@ -658,6 +682,8 @@ const rollLedger = (s: WorldState, h: number): void => {
     }
     L.bucketHour = hourNow;
     stepWants(s, hourNow);
+    // Corals grow by the day; their stage is read again each hour.
+    stepCorals(s);
   }
   const decay = Math.exp(-h / (7 * 24));
   for (let i = 0; i < 24; i++) L.feedHours[i] *= decay;
@@ -1510,9 +1536,9 @@ export const wishHasHole = (s: WorldState, wishId: number | undefined): boolean 
 export const coverCount = (s: WorldState): number =>
   s.decor.reduce((a, d) => a + (d.kind !== 'wish' ? 1 : s.wishes.find((w) => w.id === d.wishId)?.kind === 'decor' ? 1 : 0), 0);
 
-/** Caves and wished homes stand at the back, where the fish goes into them. */
+/** Caves and wished homes stand at the back, where the fish goes into them, and so do tall corals. */
 const holeLayer = (s: WorldState, kind: string, wishId: number | undefined, z: number): Layer =>
-  kind === 'cave' || (kind === 'wish' && wishHasHole(s, wishId)) ? 1 : layerOf(z);
+  kind === 'cave' || (kind === 'wish' && (wishHasHole(s, wishId) || coralAtBack(s.wishes.find((w) => w.id === wishId)))) ? 1 : layerOf(z);
 
 /** The name a stored or placed thing goes by in messages. */
 export const itemLabel = (s: WorldState, item: { kind: string; wishId?: number; species?: PlantSpecies }): string => {
@@ -1586,9 +1612,13 @@ export const placeStored = (s: WorldState, index: number, fx: number, z: number,
     p.health = item.health ?? p.health;
   } else {
     if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE.' };
-    const hung = item.kind === 'wish' && s.wishes.find((w) => w.id === item.wishId)?.kind === 'thing';
+    const wish = item.kind === 'wish' ? s.wishes.find((w) => w.id === item.wishId) : undefined;
+    const hung = wish?.kind === 'thing';
     const layer: Layer = hung ? 1 : holeLayer(s, item.kind, item.wishId, z);
     back = layer === 1;
+    const coral = coralTypeOf(wish);
+    if (coral && !coralFits(s, coral, layer)) return { ok: false, text: NO_FLOOR };
+    if (coral) plantCoral(s, wish!);
     s.stored.splice(index, 1);
     const height = hung ? clamp(lift ?? item.lift ?? 0.5, 0.15, 0.8) : undefined;
     s.decor.push({
@@ -1596,7 +1626,8 @@ export const placeStored = (s: WorldState, index: number, fx: number, z: number,
       kind: item.kind,
       fx: clamp(fx, 0.08, 0.92),
       seed: item.seed,
-      scale: item.scale,
+      // A coral grew on while it waited in the shop.
+      scale: coral ? coralStageAt(wish!, s.simTime) / CORAL_LAST_STAGE : item.scale,
       z: layer,
       ...(item.wishId !== undefined ? { wishId: item.wishId } : {}),
       ...(height !== undefined ? { lift: height } : {}),

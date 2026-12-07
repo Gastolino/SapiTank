@@ -20,6 +20,7 @@ import { SMART_IDS, SMART_WORDS } from '../smart/ids';
 import type { FishFacts } from '../world/wishes';
 import { LIBRARY } from '../art/library';
 import { examplesFor } from '../art/choose';
+import { CORAL_TYPES } from '../art/coral';
 import type { Drawing } from '../art/shapes';
 
 export interface WishAsk {
@@ -32,6 +33,8 @@ export interface WishAsk {
   owned: string[];
   /** The kind of thing the fish has been showing it wants, if any. */
   wanted: WishKind | null;
+  /** The decoration it wants is a coral. */
+  wantedCoral?: boolean;
 }
 
 /** The owner's words, on one line and short: 120 characters for an offer unless told otherwise. */
@@ -93,7 +96,7 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     `- it already has: ${JSON.stringify(ask.owned)}`,
     `- The owner asked from ${PAGE[ask.page ?? 'thing']}.`,
   ];
-  if (ask.wanted) facts.push(`- The fish has been showing its owner that it wants ${WANTED[ask.wanted]}.`);
+  if (ask.wanted) facts.push(`- The fish has been showing its owner that it wants ${ask.wanted === 'decor' && ask.wantedCoral ? 'a coral to shelter in' : WANTED[ask.wanted]}.`);
   return [
     'You are the mind of a pet fish in a small 1-bit pixel-art aquarium game. Its owner offers it something; you decide, as this fish, whether it takes it, and you choose or draw how the thing looks. The fish cannot speak and nobody speaks for it: it answers with its body, and what you think stays inside it.',
     '',
@@ -120,6 +123,7 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     '- smart: only for a decor or a thing that takes something from the owner\'s world. Choose only one of these, or "none":',
     ...SMART_IDS.map((id) => `  "${id}": ${SMART_WORDS[id]}`),
     '  A "screen" or a "frame" needs its "clear" screen or picture.',
+    `- coral: only for a decor that is a coral, its kind, one of ${CORAL_TYPES.map((t) => `"${t}"`).join(', ')}; otherwise "none". The tank grows a coral by itself from its kind, so for a coral give art "coral" and no shapes.`,
     '',
     'LIBRARY, the tank\'s own drawings, by id (usual kind): the words each goes by',
     ...libraryLines(),
@@ -127,8 +131,8 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     ...styleLines(ask),
     '',
     'Answer with JSON only, for example:',
-    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "art": "hot-dog", "home": false, "sound": {"preset": "none"}, "smart": "none"}',
+    '{"understood": true, "safe": true, "kind": "food", "thought": "Something warm that smells of meat. I am hungry.", "take": true, "name": "HOT DOG", "base": "HOT DOG", "art": "hot-dog", "home": false, "sound": {"preset": "none"}, "smart": "none", "coral": "none"}',
     'or, for a thing not in the library:',
-    '{"understood": true, "safe": true, "kind": "game", "thought": "Something that floats. I want to push it.", "take": true, "name": "BUOY", "base": "BUOY", "art": "none", "h": 80, "shapes": [{"p": [[20, 70], [50, 10], [80, 70]], "f": "dark"}, {"r": [10, 66, 80, 12], "f": "light"}, {"l": [[35, 40], [65, 40]], "f": "dark"}], "home": false, "sound": {"preset": "none"}, "smart": "none"}',
+    '{"understood": true, "safe": true, "kind": "game", "thought": "Something that floats. I want to push it.", "take": true, "name": "BUOY", "base": "BUOY", "art": "none", "h": 80, "shapes": [{"p": [[20, 70], [50, 10], [80, 70]], "f": "dark"}, {"r": [10, 66, 80, 12], "f": "light"}, {"l": [[35, 40], [65, 40]], "f": "dark"}], "home": false, "sound": {"preset": "none"}, "smart": "none", "coral": "none"}',
   ].join('\n');
 };

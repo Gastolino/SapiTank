@@ -4,7 +4,7 @@
  * world, the fish, the scene, the mini-games and the controls together.
  */
 import { clamp01, dist } from './util/math';
-import { Raster } from './render/raster';
+import { CLEAR, Raster } from './render/raster';
 import { blitToImageData, cssColor, paletteFor } from './render/palette';
 import type { Palette } from './render/palette';
 import { hungerOf, tankTier } from './world/biology';
@@ -39,6 +39,9 @@ import {
 import { TankScene } from './tank/scene';
 import { floorAt, fromX, fromXAt, makeGeom, scaleAt, toX, toXAt } from './tank/geom';
 import { openingNeed, rockShape, wishShape } from './tank/shapes';
+import { CoralSides, drawCoralArt, frontStands, sliceNear } from './tank/coral';
+import { CORAL_TYPES, isCoralType } from './art/coral';
+import { CORAL_STAGE_DAYS } from './world/coral';
 import type { TankGeom } from './tank/geom';
 import { Creature } from './creature/creature';
 import type { PointerView } from './creature/brain';
@@ -55,8 +58,10 @@ import type { WishAsk } from './mind/wish';
 import type { TeachAsk } from './mind/teach';
 import {
   WISH_LIMIT,
+  CORAL_OFFER,
   answerAgain,
   buyWish,
+  devCoral,
   forgetWish,
   knownAnswer,
   maskKey,
@@ -267,6 +272,10 @@ let pendingTeach: { world: WorldState; bornAt: number; words: string } | null = 
 let drawAtBack = false;
 /** Whether the fish is drawn behind the message bottle, for it swims deeper than the bottle stands. */
 let behindBottle = false;
+/** Which side of the fish each stand of a coral colony is drawn on, changed only clear of the stand. */
+const coralSides = new CoralSides();
+/** The fish drawn alone, so a coral stand it swims behind is drawn again over it and nothing else. */
+const fishScratch = new Raster(1, 1);
 /** How long the tester has watched the tank with nothing open over it, in real seconds. */
 const watching = { total: 0, longest: 0, current: 0, lastBreak: null as string | null };
 /** Real seconds spent at each time speed this session, and frame pacing over the last minute. */
@@ -382,6 +391,7 @@ function wishAsk(words: string, page: WishKind | null): WishAsk {
     fish: wishFacts(world),
     owned: world.wishes.map((w) => w.name),
     wanted: world.want?.kind ?? null,
+    ...(world.want?.what === 'coral' ? { wantedCoral: true } : {}),
   };
 }
 
@@ -414,9 +424,10 @@ function askWish(page: WishKind | null): void {
   const fallback = want ? wantOffer(world, want) : null;
   const fishName = world.fish?.name || 'your fish';
   const example: Record<WishKind, string> = { food: 'a hot dog', decor: 'a pirate skull to live in', game: 'a ball', thing: 'a television' };
+  const coral = want === 'decor' && world.want?.what === 'coral';
   sheet.open({
-    title: want ? `${fishName} seems to want ${WANT_WORDS[want]}` : `Ask ${fishName} if it would like something`,
-    input: { placeholder: `For example: ${example[want ?? page ?? 'thing']}${fallback ? ', or leave it empty' : ''}` },
+    title: want ? `${fishName} seems to want ${coral ? 'a coral to shelter in' : WANT_WORDS[want]}` : `Ask ${fishName} if it would like something`,
+    input: { placeholder: `For example: ${coral ? 'a staghorn coral' : example[want ?? page ?? 'thing']}${fallback ? ', or leave it empty' : ''}` },
     primary: {
       label: 'Offer',
       onClick: (value, sh) => {
@@ -888,6 +899,8 @@ const pointerView = (): PointerView | null =>
 
 /** The rock, cave, wished thing or plant under a tap, front layer first. */
 function thingAt(x: number, y: number): { kind: 'plant' | 'decor'; id: number } | null {
+  // A coral's stands stand in front, and a coral is tapped only where it is drawn, not anywhere in its box.
+  for (const sl of frontStands(geom, world)) if (sliceNear(sl, x, y, 2)) return { kind: 'decor', id: sl.decorId };
   for (const layer of [0, 1]) {
     for (const d of world.decor) {
       if ((d.z > 0.5 ? 1 : 0) !== layer) continue;
@@ -896,6 +909,11 @@ function thingAt(x: number, y: number): { kind: 'plant' | 'decor'; id: number } 
         const item = world.wishes.find((w) => w.id === d.wishId);
         if (!item) continue;
         const sh = wishShape(geom, d, item, openingNeed(world.fish));
+        const art = sh.coral;
+        if (art) {
+          if (sliceNear({ x0: sh.x0, y0: sh.y0, art }, x, y, 2)) return { kind: 'decor', id: d.id };
+          continue;
+        }
         box = { x0: sh.x0, x1: sh.x0 + sh.w * sh.px, y0: sh.y0, y1: sh.y0 + sh.h * sh.px };
       } else {
         const sh = rockShape(geom, d);
@@ -1433,8 +1451,12 @@ const frame = (now: number): void => {
   // The fish is drawn between the layers at its depth: behind the front layer when it swims at the back.
   // It changes slot only clear of front-layer things, so it never jumps in front of a rock in plain view.
   const pointAt = pv ? { x: pv.x, y: pv.y } : null;
+  // A coral colony's stands each take a side of the fish by its depth, as the bottle does, changing only clear of it.
+  const stands = frontStands(geom, world);
+  coralSides.update(stands, creature.depth, creature.drawnBox());
+  const standOver = (key: string) => coralSides.isOver(key);
   const wantBack = creature.depth >= 0.5;
-  if (wantBack !== drawAtBack && (creature.depth < 0.15 || creature.depth > 0.85 || !creature.overlapsFront(world, geom, scene))) drawAtBack = wantBack;
+  if (wantBack !== drawAtBack && (creature.depth < 0.15 || creature.depth > 0.85 || !creature.overlapsFront(world, geom, scene, standOver))) drawAtBack = wantBack;
   const atBack = drawAtBack;
   scene.drawBackLayer(tankRaster, world, geom);
   smart.draw(tankRaster, 1);
@@ -1443,7 +1465,15 @@ const frame = (now: number): void => {
   smart.draw(tankRaster, 0);
   // What lies behind a fish in the front layer, such as the far side of a hoop; in front of one at the back.
   if (game?.drawBack) game.drawBack(tankRaster, geom);
-  if (!atBack) creature.draw(tankRaster, world, pointAt);
+  const over = atBack ? [] : stands.filter((sl) => standOver(sl.key));
+  if (!atBack && over.length) {
+    // A stand the fish swims behind is drawn again over it, with its dark rim, where the fish is and nowhere else.
+    if (fishScratch.w !== tankRaster.w || fishScratch.h !== tankRaster.h) fishScratch.resize(tankRaster.w, tankRaster.h);
+    fishScratch.clear(CLEAR);
+    creature.draw(fishScratch, world, pointAt);
+    tankRaster.drawHazed(fishScratch, 0);
+    for (const sl of over) drawCoralArt(tankRaster, sl.art, sl.x0, sl.y0, fishScratch);
+  } else if (!atBack) creature.draw(tankRaster, world, pointAt);
   // A fish deeper than the bottle passes behind it, showing through its glass. It changes side only
   // clear of the bottle, so it never jumps in front of it or behind it in plain view.
   const wantBehindBottle = creature.depth > BOTTLE_Z;
@@ -1576,6 +1606,36 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     hudPlaceWish: (id: number) => {
       hud.clearModes();
       hud.placingWish = id;
+    },
+    /**
+     * Coral, for checks and pictures: put one of a type in the tank at a stage (0 to 7, full grown by default),
+     * set the stage of one standing there, list the types, and read where its pieces stand and which side of the fish each stand is on.
+     */
+    coral: {
+      types: CORAL_TYPES,
+      offer: CORAL_OFFER,
+      add: (type: string, stage = 7, fx = 0.62, z = 1) => (isCoralType(type) ? devCoral(world, type, stage, fx, z) : null),
+      stage: (decorId: number, stage: number) => {
+        const d = world.decor.find((x) => x.id === decorId);
+        const item = d && world.wishes.find((w) => w.id === d.wishId);
+        if (!d || !item?.coral) return false;
+        item.coral.planted = world.simTime - Math.max(0, Math.min(7, Math.round(stage))) * CORAL_STAGE_DAYS * 86_400_000;
+        d.scale = Math.max(0, Math.min(7, Math.round(stage))) / 7;
+        return true;
+      },
+      clear: () => {
+        world.decor = world.decor.filter((d) => !world.wishes.find((w) => w.id === d.wishId)?.coral);
+      },
+      shape: (decorId: number) => {
+        const d = world.decor.find((x) => x.id === decorId);
+        const item = d && world.wishes.find((w) => w.id === d.wishId);
+        if (!d || !item) return null;
+        const sh = wishShape(geom, d, item);
+        return { x0: sh.x0, y0: sh.y0, w: sh.w, h: sh.h, z: d.z };
+      },
+      get stands() {
+        return frontStands(geom, world).map((sl) => ({ key: sl.key, k: sl.k, x0: sl.x0, y0: sl.y0, w: sl.art.w, h: sl.art.h, over: coralSides.isOver(sl.key) }));
+      },
     },
     hud: {
       toggleFor: (panel: string) => {

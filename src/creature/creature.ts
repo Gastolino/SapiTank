@@ -32,6 +32,7 @@ import type { TankGeom } from '../tank/geom';
 import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
+import { frontStands, sliceInk } from '../tank/coral';
 import type { Hole } from '../tank/shapes';
 import type { GameTarget, SnoutView, ToyTask } from '../games/types';
 import { FishBody, MID_PIVOT } from './body';
@@ -421,6 +422,11 @@ export class Creature {
     r.drawHazed(this.airScratch, 0, (_x, y) => y < g.surfaceY);
   }
 
+  /** The box the drawn fish covers, roughly, padded for fins: what a coral's stand waits to be clear of before it changes side. */
+  drawnBox(): { x0: number; y0: number; x1: number; y1: number } | null {
+    return this.viewBox();
+  }
+
   /** The box the drawn fish covers, roughly, padded for fins. */
   private viewBox(): { x0: number; y0: number; x1: number; y1: number } | null {
     const body = this.body;
@@ -451,17 +457,23 @@ export class Creature {
     return box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0;
   }
 
-  overlapsFront(s: WorldState, g: TankGeom, scene: TankScene): boolean {
+  overlapsFront(s: WorldState, g: TankGeom, scene: TankScene, standOver: (key: string) => boolean = () => false): boolean {
     const box = this.viewBox();
     if (!box) return false;
     const hit = (x0: number, x1: number, y0: number, y1: number) => box.x0 < x1 && box.x1 > x0 && box.y0 < y1 && box.y1 > y0;
     if (this.overlapsBottle(s, g)) return true;
+    // A coral is met only where it is drawn, not across its whole box; a stand already drawn over the fish stays over it either way.
+    for (const sl of frontStands(g, s)) if (!standOver(sl.key) && sliceInk(sl, box.x0, box.y0, box.x1, box.y1) > 0) return true;
     for (const d of s.decor) {
       if (d.z > 0.5) continue;
       if (d.kind === 'wish') {
         const item = s.wishes.find((w) => w.id === d.wishId);
         if (!item) continue;
         const sh = wishShape(g, d, item, openingNeed(s.fish));
+        if (sh.coral) {
+          if (sliceInk({ x0: sh.x0, y0: sh.y0, art: sh.coral }, box.x0, box.y0, box.x1, box.y1) > 0) return true;
+          continue;
+        }
         if (hit(sh.x0, sh.x0 + sh.w * sh.px, sh.y0, sh.y0 + sh.h * sh.px)) return true;
       } else {
         const sh = rockShape(g, d);

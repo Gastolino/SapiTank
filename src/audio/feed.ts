@@ -12,6 +12,7 @@ import type { TankScene } from '../tank/scene';
 import { toX, toXAt } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
 import { openingNeed, rockShape, wishShape } from '../tank/shapes';
+import { sliceNear } from '../tank/coral';
 import type { CareEntry, WorldState } from '../world/types';
 import type { Observation, ThingObs } from './director';
 import { presetParams } from './presets';
@@ -138,12 +139,16 @@ export class SoundFeed {
     for (const d of s.decor) {
       let snd: WishSound | undefined;
       let box: { x0: number; x1: number; y0: number; y1: number };
+      // A coral is touched only where it is drawn: its box would take in most of the water.
+      let drawn: ((x: number, y: number) => boolean) | null = null;
       if (d.kind === 'wish') {
         const item = s.wishes.find((w) => w.id === d.wishId);
         snd = item?.sound;
         if (!item || !snd || snd.preset === 'none') continue;
         const sh = wishShape(g, d, item, openingNeed(s.fish));
         box = { x0: sh.x0, x1: sh.x0 + sh.w * sh.px, y0: sh.y0, y1: sh.y0 + sh.h * sh.px };
+        const art = sh.coral;
+        if (art) drawn = (x, y) => sliceNear({ x0: sh.x0, y0: sh.y0, art }, x, y, 2);
       } else if (d.kind === 'cave') {
         snd = CAVE_SOUND;
         const sh = rockShape(g, d);
@@ -151,7 +156,9 @@ export class SoundFeed {
       } else continue;
       const layer = d.z > 0.5 ? 1 : 0;
       const touched =
-        !!head && Math.abs(Math.min(1, depth) - layer) < 0.5 && head.x >= box.x0 - 2 && head.x <= box.x1 + 2 && head.y >= box.y0 - 2 && head.y <= box.y1 + 2;
+        !!head &&
+        Math.abs(Math.min(1, depth) - layer) < 0.5 &&
+        (drawn ? drawn(head.x, head.y) : head.x >= box.x0 - 2 && head.x <= box.x1 + 2 && head.y >= box.y0 - 2 && head.y <= box.y1 + 2);
       const cx = toXAt(g, d.fx, layer);
       out.push({
         id: d.id,
