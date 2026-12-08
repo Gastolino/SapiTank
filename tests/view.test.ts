@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FishViewModel, approachAngle, composeYaw, headingTilt, nearestView, perspectiveScales, projectJoints, restAboveFloor } from '../src/creature/view';
+import { angleDiff } from '../src/util/math';
+import { FishViewModel, POSTURE_CAP, approachAngle, composeYaw, headingTilt, holdPosture, nearestView, perspectiveScales, postureCap, projectJoints, restAboveFloor } from '../src/creature/view';
 import { DEFAULT_VIEW, VIEW, parseViewParams, resetViewParams, setViewParams, viewParamsJson } from '../src/creature/viewParams';
 import { FishBody, JOINTS, MID_PIVOT } from '../src/creature/body';
 import type { Bounds, MoveCommand } from '../src/creature/body';
@@ -492,5 +493,59 @@ describe('the anchor of the projection', () => {
     expect(m.approachLed).toBe(true);
     for (let f = 0; f < 5; f++) m.update({ ...inputs, flipping: true, face: 0.3 });
     expect(m.approachLed).toBe(false);
+  });
+});
+
+describe('posture', () => {
+  const chain = (n: number, bends: number[]): Pt[] => {
+    // A spine laid leftward from the head at the origin, each segment turned by its bend from the last.
+    const j: Pt[] = [{ x: 0, y: 0 }];
+    let a = Math.PI;
+    for (let i = 1; i < n; i++) {
+      a += bends[i - 1] ?? 0;
+      j.push({ x: j[i - 1].x + Math.cos(a) * 3, y: j[i - 1].y + Math.sin(a) * 3 });
+    }
+    return j;
+  };
+  const devAt = (j: Pt[], i: number, heading: number): number =>
+    Math.abs(angleDiff(Math.atan2(j[i].y - j[i - 1].y, j[i].x - j[i - 1].x), heading + Math.PI));
+
+  it('keeps the head, the segment lengths and a gently arcing body within the cap', () => {
+    const j = chain(20, Array(19).fill(0.12));
+    holdPosture(j, 0, 0.45);
+    expect(j[0]).toEqual({ x: 0, y: 0 });
+    for (let i = 1; i < j.length; i++) {
+      expect(Math.hypot(j[i].x - j[i - 1].x, j[i].y - j[i - 1].y)).toBeCloseTo(3, 6);
+      expect(devAt(j, i, 0)).toBeLessThanOrEqual((0.45 * i) / 19 + 1e-9);
+    }
+    // The tail hangs no further than the cap, where before it hung far past it.
+    expect(devAt(j, 19, 0)).toBeCloseTo(0.45, 6);
+  });
+
+  it('leaves a straight body and a body within the cap alone', () => {
+    const straight = chain(12, []);
+    const before = straight.map((p) => ({ ...p }));
+    holdPosture(straight, 0, 0.45);
+    expect(straight).toEqual(before);
+    const gentle = chain(12, Array(11).fill(0.01));
+    const kept = gentle.map((p) => ({ ...p }));
+    holdPosture(gentle, 0, 0.45);
+    expect(gentle).toEqual(kept);
+  });
+
+  it('draws the body as it lies when the cap is open', () => {
+    const j = chain(12, Array(11).fill(0.3));
+    const before = j.map((p) => ({ ...p }));
+    holdPosture(j, 0, Math.PI);
+    expect(j).toEqual(before);
+  });
+
+  it('comes in over the last pixels of growth before the adult length', () => {
+    expect(postureCap(20)).toBe(Math.PI);
+    expect(postureCap(35)).toBe(Math.PI);
+    expect(postureCap(40)).toBeGreaterThan(POSTURE_CAP);
+    expect(postureCap(40)).toBeLessThan(Math.PI);
+    expect(postureCap(45)).toBeCloseTo(POSTURE_CAP, 9);
+    expect(postureCap(120)).toBeCloseTo(POSTURE_CAP, 9);
   });
 });

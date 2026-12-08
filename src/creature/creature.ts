@@ -40,7 +40,7 @@ import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
 import type { FishView } from './fishRender';
-import { FishViewModel, headingTilt, perspectiveScales, projectJoints, restAboveFloor } from './view';
+import { FishViewModel, headingTilt, holdPosture, perspectiveScales, postureCap, projectJoints, restAboveFloor } from './view';
 import { VIEW, bodySquash } from './viewParams';
 import { Telemetry } from './telemetry';
 import { genomeOf } from '../world/genome';
@@ -82,7 +82,10 @@ export const streamLift = (g: TankGeom, scene: TankScene, body: FishBody, stage:
   return STREAM_LIFT * middle * rising * clamp01(1 - body.z / 0.4) * Math.min(1, Math.max(0.25, 16 / body.length));
 };
 
-export { restAboveFloor } from './view';
+export { holdPosture, postureCap, restAboveFloor } from './view';
+
+/** How quickly the held posture is let go as a turn begins, per second. */
+const POSE_DROP = 10;
 
 export class Creature {
   body: FishBody | null = null;
@@ -432,6 +435,8 @@ export class Creature {
   readonly view = new FishViewModel();
   /** The scale the fish is drawn at: smaller toward the back, and smaller still inside a hole. */
   private lookScale = 1;
+  /** How much of its held posture the body is drawn with, 0 as it lies to 1 fully held, eased frame to frame. */
+  postureW = 0;
   /** Whether the turn now drawn pivots about the snout (at a hole) rather than the middle; chosen while side-on and kept until side-on again. */
   private turnsAtSnout = false;
 
@@ -461,8 +466,33 @@ export class Creature {
     });
     const inside = Math.max(0, body.z - 1);
     this.lookScale = this.view.scale * (1 - Math.min(0.45, inside * 1.3));
+    // The posture is held while the fish swims and let go through a turn, where the body is
+    // mirrored about its pivot and must be drawn as it lies so the end-on fish does not hop: it
+    // eases out as the turn begins, the body flexing into it, and back in over a few tenths of a
+    // second once the fish is swimming on.
+    const wanted = body.flipping || body.airborne ? 0 : 1;
+    this.postureW += (wanted - this.postureW) * (1 - Math.exp(-dt * (wanted < this.postureW ? POSE_DROP : 5)));
     body.snoutTurn = this.turnsAtSnout;
     body.drawScale = this.lookScale;
+  }
+
+  /**
+   * The body's joints as they are drawn: a grown fish holding its posture, its spine arcing from
+   * the heading rather than hanging along the path its head took, blended by how much of the
+   * posture is held now. The head stays where the body put it.
+   */
+  posedJoints(alive = true): Pt[] {
+    const body = this.body!;
+    const sim = body.joints;
+    const posed = sim.map((p) => ({ x: p.x, y: p.y }));
+    const w = alive ? this.postureW : 0;
+    if (w <= 0) return posed;
+    holdPosture(posed, body.heading, postureCap(body.length));
+    if (w < 1) for (let i = 0; i < posed.length; i++) {
+      posed[i].x = sim[i].x + (posed[i].x - sim[i].x) * w;
+      posed[i].y = sim[i].y + (posed[i].y - sim[i].y) * w;
+    }
+    return posed;
   }
 
   /**
@@ -576,15 +606,18 @@ export class Creature {
     const haze = inside > 0 ? Math.min(0.8, BACK_HAZE * 0.6 + inside * 1.4) : BACK_HAZE * this.view.depthK;
     const sq = this.view.squash;
     const den = this.brain.den;
-    const head = body.joints[0];
-    const pivot = this.turnsAtSnout ? head : body.joints[body.flipping ? body.flipPivot : MID_PIVOT];
+    // A grown fish is drawn holding its posture, its body arcing from the heading rather than
+    // hanging along the path its head took; a leaping or limp one is drawn as it lies.
+    const posed = this.posedJoints(fish.alive);
+    const head = posed[0];
+    const pivot = this.turnsAtSnout ? head : posed[body.flipping ? body.flipPivot : MID_PIVOT];
     // Foreshortened along its own heading about the pivot, then shrunk toward the snout for depth; and,
     // out of a hole and out of the air, laid along the gravel where the swimming would have taken the
     // body under it. The pivot stays where it is drawn, so a turn mirrored about it does not hop.
-    const scales = perspectiveScales(body.joints, pivot, body.heading, this.view.yaw, body.length, this.view.perspective);
+    const scales = perspectiveScales(posed, pivot, body.heading, this.view.yaw, body.length, this.view.perspective);
     // In a crossing the head has arrived and stays where it is; in a turn the body keeps its pivot, which it mirrors about.
     const anchor = this.view.approachLed && !body.flipping ? head : pivot;
-    const joints = projectJoints(body.joints, pivot, head, body.heading, bodySquash(sq, this.view.foreshorten), scale, scales, anchor);
+    const joints = projectJoints(posed, pivot, head, body.heading, bodySquash(sq, this.view.foreshorten), scale, scales, anchor);
     if (inside === 0 && !body.airborne) restAboveFloor(joints, body.segLen * scale, this.floorNow, maxHalfWidth(body.length * scale, fish.stage));
     const view: FishView = {
       joints,
@@ -598,7 +631,7 @@ export class Creature {
       squash: sq,
       eyes: this.view.eyes,
       haze,
-      centre: joints[body.joints.indexOf(pivot)],
+      centre: joints[posed.indexOf(pivot)],
       // Tilted with its heading only while it is moving or turning: at rest in its home, or holding
       // still to show you something, the fish hangs straight.
       tilt: inside === 0 && !this.view.held && (body.flipping || body.speed > 0.15 * body.cruise) ? headingTilt(body.heading) : 0,

@@ -8,7 +8,7 @@
  * its one word back to the body is the scale it is drawn at, which the body uses
  * to mirror a turn about the point where its pivot is drawn.
  */
-import { clamp, clamp01 } from '../util/math';
+import { angleDiff, clamp, clamp01 } from '../util/math';
 import type { Pt } from '../render/raster';
 import { BACK_SCALE, scaleAt } from '../tank/geom';
 import { VIEW, directional } from './viewParams';
@@ -150,6 +150,47 @@ export const restAboveFloor = (j: Pt[], segLen: number, floor: number, half: num
   let rest = 0;
   for (let i = 0; i < j.length; i++) rest = Math.max(rest, j[i].y - limitAt(i));
   if (rest > 0) for (const p of j) p.y -= rest;
+};
+
+/**
+ * A grown fish holds its posture: drawn, its spine arcs gently away from the line of its heading
+ * and never hangs behind the head, however the path its head took curves. Each segment may lie at
+ * most `cap` times its share of the length off the heading; past that, the rest of the body is
+ * turned about the joint before it, so the segment lengths and the bends behind it are kept. The
+ * head stays where the body put it. As with the floor, this is the drawing only: the body the
+ * brain steers, and every measure of its swimming, are left as they were.
+ */
+export const holdPosture = (j: Pt[], heading: number, cap: number): void => {
+  if (j.length < 2 || !(cap < Math.PI)) return;
+  const back = heading + Math.PI;
+  const n = j.length - 1;
+  for (let i = 1; i <= n; i++) {
+    const prev = j[i - 1];
+    const dir = Math.atan2(j[i].y - prev.y, j[i].x - prev.x);
+    const dev = angleDiff(dir, back);
+    const allowed = (cap * i) / n;
+    if (Math.abs(dev) <= allowed) continue;
+    const phi = Math.sign(dev) * allowed - dev;
+    const c = Math.cos(phi);
+    const sn = Math.sin(phi);
+    for (let k = i; k <= n; k++) {
+      const dx = j[k].x - prev.x;
+      const dy = j[k].y - prev.y;
+      j[k].x = prev.x + dx * c - dy * sn;
+      j[k].y = prev.y + dx * sn + dy * c;
+    }
+  }
+};
+
+/**
+ * How far off its heading a fish of this length may be drawn at the tail, in radians: a small fish
+ * is drawn as its body lies, and from the adult length (45) the posture is held, the cap coming in
+ * over the last ten pixels of growth before it so nothing snaps on the day it comes of age.
+ */
+export const POSTURE_CAP = 0.45;
+export const postureCap = (length: number): number => {
+  const k = clamp01((length - 35) / 10);
+  return k <= 0 ? Math.PI : Math.PI + (POSTURE_CAP - Math.PI) * k;
 };
 
 export interface ViewInputs {
