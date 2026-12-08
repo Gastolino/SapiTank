@@ -36,6 +36,7 @@ import { frontStands, sliceInk } from '../tank/coral';
 import type { Hole } from '../tank/shapes';
 import type { GameTarget, SnoutView, ToyTask } from '../games/types';
 import { FishBody, MID_PIVOT } from './body';
+import type { MoveCommand } from './body';
 import { Brain } from './brain';
 import type { BrainOutputs, PointerView, Poi, Senses } from './brain';
 import { drawFish, maxHalfWidth } from './fishRender';
@@ -107,6 +108,9 @@ export class Creature {
   /** Pellets this full fish has already turned away from. */
   private refused = new Set<number>();
   time = 0;
+  /** What the brain last asked of the body, and the fish as last drawn: for the developer's scenario page only. */
+  lastCmd: MoveCommand | null = null;
+  lastDrawn: FishView | null = null;
   /** The fish is drawn here first, then shaded for its depth and cut to a hole it is inside. */
   private scratch = new Raster(1, 1);
   /** The fish drawn again for the part of it above the water, in a leap. */
@@ -219,6 +223,7 @@ export class Creature {
     body.headDown = fish.illness.swimBladder * 0.8;
     body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
+    this.lastCmd = cmd;
     this.chooseLook(body, dt, g, cmd.face !== undefined);
     // A fish found under the floor or beyond the glass by half its length or more (left there by a
     // change the walls made without it) is carried back whole; a leap above the surface, a nose in
@@ -637,6 +642,7 @@ export class Creature {
       tilt: inside === 0 && !this.view.held && (body.flipping || body.speed > 0.15 * body.cruise) ? headingTilt(body.heading) : 0,
       yaw: this.view.yaw,
     };
+    this.lastDrawn = view;
     const look = {
       stage: fish.stage,
       form: fish.form,

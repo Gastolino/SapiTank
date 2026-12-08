@@ -168,6 +168,11 @@ export class FishBody {
   /** Whether this turn shows the fish's back (it turns away from the viewer) or its face. */
   flipAway = false;
   /**
+   * The rules that moved the body this frame, by name, for the developer's scenario page: which
+   * way of moving it took and what shaped it. Read only by tools; nothing in the game acts on it.
+   */
+  rules: string[] = [];
+  /**
    * How the creature draws the fish, set before each update: whether it draws a
    * turn about the snout (at a hole) rather than about the turn's pivot, and
    * the scale it draws the fish at for its depth. A turn mirrors the body about
@@ -242,6 +247,9 @@ export class FishBody {
     this.lastDt = dt;
     if (!this.flipping) this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     this.holding = !this.limp && !!cmd.hold;
+    this.rules.length = 0;
+    if (this.limp) this.rules.push('limp');
+    else if (this.airborne) this.rules.push('air');
     if (this.limp) this.updateLimp(dt, b);
     else if (this.airborne) this.fly(dt, b);
     else this.steer(dt, cmd, b, time);
@@ -249,6 +257,7 @@ export class FishBody {
     // or holding still to show you something; a fish riding it adds a little finning of its own.
     const carry = this.limp || this.airborne || cmd.pin || (cmd.hold && cmd.ride === undefined) ? 0 : this.stream + (cmd.ride ?? 0);
     if (carry > 0) {
+      this.rules.push('carried');
       const dy = Math.min(carry * dt, Math.max(0, this.y - b.top));
       this.y -= dy;
       for (const j of this.joints) j.y -= dy;
@@ -536,6 +545,7 @@ export class FishBody {
     // A dip that ends with the hold leaves the fish where it is.
     if (!cmd.hold) this.dipped = 0;
     if (cmd.pin) {
+      this.rules.push('nose');
       // Nosing into a crevice or the gravel: the whole fish tilts about its middle to point at the
       // spot, tail up, as a fish feeding on the bottom does, and its snout settles onto it.
       this.speed *= Math.exp(-dt * 6);
@@ -553,6 +563,7 @@ export class FishBody {
     }
     this.clampPitch(1.2);
     if (this.flipping) {
+      this.rules.push('turning');
       // Mid-turn the fish pivots where it is, losing way; a startled fish keeps its way.
       if (!this.flipFast) this.speed *= Math.exp(-dt * 5);
       this.x += Math.cos(this.heading) * this.speed * dt;
@@ -561,6 +572,7 @@ export class FishBody {
       return;
     }
     if (cmd.hold) {
+      this.rules.push('hold');
       this.holdStill(dt, cmd, b);
       return;
     }
@@ -574,6 +586,7 @@ export class FishBody {
     // hovers there: a spot a hair behind the snout is no reason to back and fill, back and fill.
     if (!cmd.free && !cmd.back && behind > Math.max(2, 0.1 * this.length) && behind > 0.5 * Math.abs(dy) && dist > 0.5 * near && dist < near + 0.4 * this.length) {
       this.backing = true;
+      this.rules.push('back-to-spot');
       this.burst = 0;
       const want = Math.min(cmd.speed * 0.3 + 1, 0.8 * dist);
       this.speed += (want - this.speed) * (1 - Math.exp(-dt * 3));
@@ -589,13 +602,18 @@ export class FishBody {
     }
     const wantsRound = !cmd.back && cmd.face === undefined && !hovering && dist > near && behind > Math.max(3, this.length * 0.12) && behind > 0.5 * Math.abs(dy);
     if (wantsRound && this.flipCooldown <= 0 && this.mayTurnAgain(b, time, cmd.urgency >= 0.7)) {
+      this.rules.push('turn-start');
       this.startFlip(cmd);
       return;
     }
     // Just turned and not yet free to turn again, it carries on its way for now and comes round later.
-    if (wantsRound) dx = this.facing * Math.max(Math.abs(dx), this.length);
+    if (wantsRound) {
+      this.rules.push('carry-on');
+      dx = this.facing * Math.max(Math.abs(dx), this.length);
+    }
     if (!cmd.steep && Math.abs(dx) < Math.abs(dy) * 0.6 && dist > 6) {
       // Fish rarely swim straight up or down; it rises or sinks on a slant.
+      this.rules.push('slant');
       dx = facing * Math.abs(dy) * 0.8;
     }
     let desired = Math.atan2(dy, dx);
@@ -603,6 +621,7 @@ export class FishBody {
       // Hovering at its spot: the fish levels out facing the way it was going, instead of
       // pointing at a target beneath its nose or turning circles around it.
       desired = (facing > 0 ? 0 : Math.PI) + noise1(time * 0.2 + this.seed, this.seed + 1) * 0.12;
+      this.rules.push('hover');
     }
     desired += noise1(time * 0.35 + this.seed * 0.01, this.seed) * cmd.wander;
 
@@ -613,6 +632,7 @@ export class FishBody {
     const push = (d: number) => clamp((margin - d) / margin, 0, 1);
     ax += push(this.x - b.left) * 2.2 - push(b.right - this.x) * 2.2;
     ay += (cmd.breach ? 0 : push(this.y - b.top) * 2.2) - push(b.bottom - this.y) * 2.2;
+    if (Math.hypot(ax - Math.cos(desired), ay - Math.sin(desired)) > 0.05) this.rules.push('wall');
     desired = Math.atan2(ay, ax);
     desired += this.headDown * 0.6;
     // The heading keeps its facing: it may point up or down, never back over the top.
@@ -631,6 +651,7 @@ export class FishBody {
     let turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
     // An agile fish in a burst turns tighter at speed, though never tighter than its body can follow unfolded.
     if (cmd.turn && cmd.turn > 1) turnNow = Math.max(turnNow, Math.min(turnNow * cmd.turn, (FOLD_SAFE * this.speed) / this.length));
+    if (Math.abs(angleDiff(desired, this.heading)) > turnNow * dt + 1e-6) this.rules.push('turn-limited');
     const before = this.heading;
     this.heading += clamp(angleDiff(desired, this.heading), -turnNow * dt, turnNow * dt);
     this.heading = fromPitch(pitchOf(this.heading));
@@ -642,6 +663,7 @@ export class FishBody {
     // A target steeper than the fish may point is reached by rising or sinking on the fins.
     let lift = 0;
     if (!hovering && dist > near && Math.abs(Math.atan2(dy, Math.abs(dx))) > limit) {
+      this.rules.push('fin-lift');
       lift = Math.sign(dy) * Math.min(0.3 * this.cruise, 0.8 * Math.abs(dy));
       want = Math.min(want, (Math.abs(lift) * Math.max(0, dx * facing)) / Math.max(1, Math.abs(dy)));
     }
@@ -650,16 +672,22 @@ export class FishBody {
       const theta = Math.abs(angleDiff(Math.atan2(dy, dx), this.heading));
       const r = this.speed / Math.max(0.3, maxTurn);
       const s = Math.sin(theta);
-      if (theta < Math.PI / 2 && s > 0.05 && dist < 2 * r * s) want = Math.min(want, (0.9 * maxTurnSlow * dist) / (2 * s));
+      if (theta < Math.PI / 2 && s > 0.05 && dist < 2 * r * s) {
+        this.rules.push('brake');
+        want = Math.min(want, (0.9 * maxTurnSlow * dist) / (2 * s));
+      }
     }
     if (cmd.back) {
       // Finning backwards: the pectoral fins push gently; no tail bursts.
+      this.rules.push('back-asked');
       this.burst = 0;
       this.speed += (cmd.speed - this.speed) * (1 - Math.exp(-dt * 2));
     } else if (this.burst > 0) {
+      this.rules.push('burst');
       this.burst -= dt;
       this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5 * (cmd.accel ?? 1)));
     } else {
+      this.rules.push(want <= 0.4 ? 'fins' : 'coast');
       this.speed *= Math.exp(-dt * 1.1);
       if (want > 0.4 && this.speed < want * this.coastThreshold) {
         // A burst of a few tail beats; the thresholds vary so that no two bursts match.
@@ -801,9 +829,13 @@ export class FishBody {
       fold = Math.max(fold, Math.abs(angleDiff(a, this.heading)));
     }
     const rate = halted * 3 * Math.sqrt(15 / Math.max(15, this.length)) + 4 * Math.max(0, fold - Math.PI / 2);
-    if (rate > 0) this.straightenAbout(MID_PIVOT, Math.exp(-dt * rate));
+    if (rate > 0) {
+      this.rules.push(fold > Math.PI / 2 ? 'unfold' : 'straighten');
+      this.straightenAbout(MID_PIVOT, Math.exp(-dt * rate));
+    }
     // At rest it also levels out, the whole fish tilting about its middle, rather than hang on a slant.
     if (halted > 0 && !this.nosing) {
+      this.rules.push('level');
       const level = this.facing > 0 ? 0 : Math.PI;
       const turn = clamp(angleDiff(level, this.heading), -0.6 * halted * dt, 0.6 * halted * dt);
       this.heading += turn;

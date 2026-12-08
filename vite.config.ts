@@ -18,11 +18,17 @@ const commit = (() => {
 // code they share into a chunk, which the single-file tank cannot inline, so the lab is built
 // apart and nothing of it reaches the game's bundle (npm run build:lab; npm run build runs both).
 const lab = process.env.LAB === '1';
+// THEATRE=1 builds the movement scenario page (theatre.html) into dist/theatre the same way.
+const theatre = process.env.THEATRE === '1';
 
 export default defineConfig({
   // Relative asset paths, so the built tank runs from any folder or static host.
   base: './',
-  build: lab ? { outDir: 'dist/fishlab', rollupOptions: { input: fileURLToPath(new URL('./fishlab.html', import.meta.url)) } } : {},
+  build: lab
+    ? { outDir: 'dist/fishlab', rollupOptions: { input: fileURLToPath(new URL('./fishlab.html', import.meta.url)) } }
+    : theatre
+      ? { outDir: 'dist/theatre', rollupOptions: { input: fileURLToPath(new URL('./theatre.html', import.meta.url)) } }
+      : {},
   // Build identifiers for the developer report.
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
