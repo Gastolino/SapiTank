@@ -1,0 +1,12 @@
+[
+  { "id": "g01", "sha": "ecd5f66", "title": "Live now", "note": "What aquarimo.com runs today: three stepped views in a turn, the floor rule, a level start.", "zoomOut": false },
+  { "id": "g02", "sha": "6b08ef0", "title": "View model", "note": "Changing layer tilts it into the depth; the body is foreshortened along its own heading.", "zoomOut": false },
+  { "id": "g03", "sha": "dad92b2", "title": "Perspective", "note": "In a turn or a crossing the near end is drawn larger and the far end smaller.", "zoomOut": false },
+  { "id": "g04", "sha": "1645647", "title": "Softer crossing to the front", "note": "Coming toward you has its own settings and is squashed less.", "zoomOut": false },
+  { "id": "g05", "sha": "ce94bac", "title": "Crossing anchored at the head", "note": "In a crossing the body lays itself out behind a head that stays put.", "zoomOut": false },
+  { "id": "g06", "sha": "4923d24", "title": "Your front settings", "note": "The settings you chose in the fish lab for crossing to the front.", "zoomOut": false },
+  { "id": "g07", "sha": "388a26a", "title": "Never on its head; tank draws back", "note": "The floor rule may tilt it only 40 degrees; the view draws back as the fish grows.", "zoomOut": true },
+  { "id": "g08", "sha": "6d4a70f", "title": "End-on drawing", "note": "Straight at rest, eyes from the front, a swaying tail line from behind.", "zoomOut": true },
+  { "id": "g09", "sha": "49ab2f2", "title": "Open face", "note": "The face as a thin rim with half-moon eyes.", "zoomOut": true },
+  { "id": "latest", "sha": "HEAD", "title": "Latest: posture held", "note": "A grown fish's body arcs from its heading instead of sagging behind it.", "zoomOut": true }
+]

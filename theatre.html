@@ -8,49 +8,72 @@
     <style>
       :root { --paper: #15101e; --ink: #dbe9cf; --dim: #8a9a84; --line: #3a3348; --hi: #ffd75f; }
       html, body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/18px ui-monospace, Menlo, Consolas, monospace; }
-      body { display: grid; grid-template-columns: auto minmax(360px, 1fr); gap: 16px; padding: 10px 14px; box-sizing: border-box; }
+      body { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(360px, 1fr); gap: 16px; padding: 10px 14px; box-sizing: border-box; }
+      body.single { grid-template-columns: auto minmax(360px, 1fr); }
       h1 { font-size: 14px; margin: 0 0 4px; letter-spacing: 1px; text-transform: uppercase; }
       .dim { color: var(--dim); }
-      #stage { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-      #tank.close { height: auto; width: min(100%, 720px); }
-      #tank { display: block; height: min(78vh, 1100px); max-width: 100%; object-fit: contain; image-rendering: pixelated; border: 1px solid var(--line); background: #000; }
-      #timeline { width: 100%; height: 74px; display: block; cursor: pointer; touch-action: none; border: 1px solid var(--line); }
+      #stage { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+      body.single #stage { grid-template-columns: 1fr; }
+      .pane { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .pane select { width: 100%; }
+      .gen-note { min-height: 36px; font-size: 11px; line-height: 14px; }
+      .pane canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: 74vh; image-rendering: pixelated; border: 1px solid var(--line); background: #000; }
+      .line { width: 100%; height: 62px; display: block; cursor: pointer; touch-action: none; border: 1px solid var(--line); margin-top: 4px; }
+      .lineLabel { color: var(--dim); font-size: 11px; margin-top: 6px; }
       .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
       button { font: inherit; color: var(--paper); background: var(--ink); border: 0; padding: 5px 10px; cursor: pointer; letter-spacing: 0.3px; border-radius: 2px; }
       button.quiet { background: var(--line); color: var(--ink); }
       button.on { background: var(--hi); color: var(--paper); }
       select { font: inherit; background: var(--paper); color: var(--ink); border: 1px solid var(--line); padding: 4px; max-width: 100%; }
+      label.ov.wrap { white-space: normal; align-items: flex-start; }
       label.ov { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; white-space: nowrap; }
       .key { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 2px; }
-      #why { border: 1px solid var(--line); padding: 8px 10px; min-height: 160px; background: #0e0a16; }
-      #why div { margin: 2px 0; }
-      #why b { color: var(--hi); font-weight: normal; letter-spacing: 0.5px; margin-right: 6px; }
+      .why { border: 1px solid var(--line); padding: 8px 10px; min-height: 120px; background: #0e0a16; }
+      .why div { margin: 2px 0; }
+      .why b { color: var(--hi); font-weight: normal; letter-spacing: 0.5px; margin-right: 6px; }
+      .whyTitle { color: var(--ink); margin: 10px 0 2px; letter-spacing: 0.5px; }
       #clock { color: var(--dim); font-variant-numeric: tabular-nums; }
+      #loading { color: var(--hi); }
       fieldset { border: 1px solid var(--line); margin: 10px 0; padding: 8px 10px; }
       legend { color: var(--dim); text-transform: uppercase; letter-spacing: 1px; font-size: 11px; padding: 0 4px; }
       textarea { width: 100%; box-sizing: border-box; min-height: 64px; font: 12px/16px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: #0e0a16; border: 1px solid var(--line); resize: vertical; }
       #export { min-height: 220px; }
       .noteRow { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start; margin: 4px 0; }
       #watch { margin: 6px 0; }
-      main { display: flex; flex-direction: column; }
+      main { display: flex; flex-direction: column; min-width: 0; }
       @media (max-width: 900px) {
-        body { grid-template-columns: 1fr; padding: 8px; }
+        body, body.single { grid-template-columns: 1fr; padding: 8px; }
+        .pane canvas { max-height: 58vh; }
+        .gen-note { min-height: 70px; }
+        #stage { gap: 6px; }
         .intro { order: 99; }
-        #tank { height: 62vh; }
       }
     </style>
   </head>
   <body>
     <section id="stage">
-      <canvas id="tank"></canvas>
+      <div class="pane" id="pane-left">
+        <select id="gen-left"></select>
+        <div class="gen-note dim" id="gen-note-left"></div>
+        <canvas id="tank-left"></canvas>
+      </div>
+      <div class="pane" id="pane-right">
+        <select id="gen-right"></select>
+        <div class="gen-note dim" id="gen-note-right"></div>
+        <canvas id="tank-right"></canvas>
+      </div>
     </section>
     <main>
-      <div class="intro"><h1>How the fish moves, scenario by scenario</h1>
-      <p class="dim">Your own fish, from your save, played by the game's own code. Each take replays exactly, so a moment you mark is the same moment for whoever reads your note. Nothing here changes your tank.</p></div>
+      <div class="intro">
+        <h1>How the fish moves, generation by generation</h1>
+        <p class="dim">Your own fish, from your save, played by the game's own code. On the left, the movement aquarimo.com runs today; on the right, the latest. Either side can be set to any generation in between. Both start from the same save with the same dice. Every change since the live build is in how the fish is drawn, except that from generation seven the tank view draws back as the fish grows, which gives it more room and so a different course; tick the same tank to see the drawing alone. Each take replays exactly, so a moment you mark is the same moment for whoever reads your note. Nothing here changes your tank.</p>
+      </div>
       <div class="row">
         <select id="scenario"></select>
         <select id="shape"><option value="phone">Phone</option><option value="computer">Computer</option></select>
+        <span id="loading" hidden>Loading…</span>
       </div>
+      <label class="ov wrap"><input type="checkbox" id="same-tank" />Same tank on both sides <span class="dim">(the fish then swims alike, and only the drawing differs)</span></label>
       <div id="watch" class="dim"></div>
       <div class="row">
         <span>Take <span id="take">1</span></span>
@@ -72,7 +95,10 @@
           <option value="2">2x</option>
         </select>
       </div>
-      <canvas id="timeline"></canvas>
+      <div class="lineLabel">LEFT</div>
+      <canvas class="line" id="timeline-left"></canvas>
+      <div class="lineLabel">RIGHT</div>
+      <canvas class="line" id="timeline-right"></canvas>
       <div class="dim">Top band: what it is doing. White ticks: turns through the depth. Blue ticks: changes of layer. Green: what you did. Lines: speed (blue) and the spine's bend (pink). Yellow: your notes. Tap or drag to move through the run.</div>
       <div class="row" id="clock"></div>
       <div class="row">
@@ -85,7 +111,8 @@
         <label class="ov"><input type="checkbox" id="ov-heading" /><span class="key" style="background:#ffef7a"></span>heading</label>
         <label class="ov"><input type="checkbox" id="ov-walls" />walls</label>
       </div>
-      <div id="why"></div>
+      <div id="why-box-left"><div class="whyTitle" id="why-title-left"></div><div class="why" id="why-left"></div></div>
+      <div id="why-box-right"><div class="whyTitle" id="why-title-right"></div><div class="why" id="why-right"></div></div>
 
       <fieldset>
         <legend>Your notes on this take</legend>
@@ -99,6 +126,8 @@
         <div id="mark-box" hidden>
           <div class="dim" id="mark-at"></div>
           <div class="row">
+            <button class="quiet" data-chip="Left:">left</button>
+            <button class="quiet" data-chip="Right:">right</button>
             <button class="quiet" data-chip="Looks wrong:">looks wrong</button>
             <button class="quiet" data-chip="Too fast.">too fast</button>
             <button class="quiet" data-chip="Too slow.">too slow</button>
@@ -107,14 +136,15 @@
             <button class="quiet" data-chip="Should not turn here.">should not turn</button>
             <button class="quiet" data-chip="Should have turned.">should turn</button>
             <button class="quiet" data-chip="Body sags.">body sags</button>
+            <button class="quiet" data-chip="Better than the other side.">better than the other</button>
             <button class="quiet" data-chip="Looks good here.">looks good</button>
           </div>
-          <textarea id="mark-text" placeholder="What looks off at this moment, and what you would expect instead."></textarea>
+          <textarea id="mark-text" placeholder="What looks off at this moment, on which side, and what you would expect instead."></textarea>
           <div class="row"><button id="mark-save">Save note</button><button class="quiet" id="mark-cancel">Cancel</button></div>
         </div>
         <div id="notes"></div>
-        <div class="dim" style="margin-top:8px">About this take as a whole:</div>
-        <textarea id="verdict-note" placeholder="Anything about the whole scenario."></textarea>
+        <div class="dim" style="margin-top:8px">About this pairing as a whole:</div>
+        <textarea id="verdict-note" placeholder="Anything about the whole scenario, or which side moves better."></textarea>
         <div class="dim" id="store-note" hidden>This page cannot keep notes between visits here: copy them before you close it.</div>
       </fieldset>
 
@@ -122,7 +152,7 @@
         <legend>Send your notes</legend>
         <div class="row"><button id="export-copy">Copy</button><button class="quiet" id="export-show">Show all notes</button></div>
         <textarea id="export" hidden spellcheck="false"></textarea>
-        <div class="dim">Paste them into the chat. Each note carries what the fish was doing at that frame, so it can be traced to the code.</div>
+        <div class="dim">Paste them into the chat. Each note carries what each fish was doing at that frame, so it can be traced to the code.</div>
       </fieldset>
     </main>
     <script type="module" src="/src/lab/theatre.ts"></script>
