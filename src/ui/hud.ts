@@ -607,7 +607,11 @@ export class Hud {
       );
       x += bw + gap;
     });
-    if (this.feedMode) this.drawFoodStrip(r, c, y);
+    this.feedTop = null;
+    if (this.feedMode) {
+      this.feedTop = y - 2;
+      this.drawFoodStrip(r, c, y);
+    }
   }
 
   /** The wished food dropped last, while the fish still has it. */
@@ -619,6 +623,9 @@ export class Hud {
    * While feeding, a strip of foods above the toolbar: flakes, the wished
    * foods last used first, and "?" for the feed page and its question marks.
    */
+  /** The top of what feeding shows above the toolbar in this frame (the food strip, or the toolbar itself), where its message goes; null when not feeding. */
+  private feedTop: number | null = null;
+
   private drawFoodStrip(r: Raster, c: HudContext, toolbarY: number): void {
     const foods = c.world.wishes
       .filter((w) => w.kind === 'food')
@@ -639,6 +646,7 @@ export class Hud {
     const stripW = chips.length * S + (chips.length - 1) * G;
     let x = Math.floor((r.w - stripW) / 2);
     const y = toolbarY - S - 3;
+    this.feedTop = y - 2;
     // The strip and the gaps around its chips take presses, so a tap that misses a chip drops no food.
     this.hit(x - 2, y - 2, stripW + 4, toolbarY - (y - 2), () => undefined);
     for (const chip of chips) {
@@ -958,6 +966,17 @@ export class Hud {
     else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A WISHED THING TO MOVE, RESIZE OR TURN IT, A PLANT TO TAKE IT OUT, OR THE BOTTLE TO MOVE IT';
     if (!text) return;
     const lines = wrap(text, r.w - 16);
+    if (this.feedMode && this.feedTop !== null) {
+      // Feeding, the message sits just above the foods to choose from, out of the water the food falls through.
+      let fy = this.feedTop - 3 - lines.length * (CHAR_H + 3);
+      for (const line of lines) {
+        const x = Math.floor((r.w - textWidth(line)) / 2);
+        r.fillRect(x - 2, fy - 2, textWidth(line) + 4, CHAR_H + 3, INK);
+        drawText(r, line, x, fy, PAPER);
+        fy += CHAR_H + 3;
+      }
+      return;
+    }
     let y = c.safeTop + 22;
     for (const line of lines) {
       const x = Math.floor((r.w - textWidth(line)) / 2);

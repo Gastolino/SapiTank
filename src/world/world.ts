@@ -1386,12 +1386,15 @@ export const dropFood = (s: WorldState, fx: number, look?: number): string | nul
   if (look !== undefined && !s.wishes.some((w) => w.id === look && w.kind === 'food')) look = undefined;
   const growth = s.fish?.growth ?? 0;
   const stageIdx = s.fish ? STAGES.indexOf(s.fish.stage) : 0;
-  const count = 3 + stageIdx;
+  // Flakes fall as a pinch of crumbs; a wished food, each piece as big as a drawing, falls as two or
+  // three pieces spread wider, so they do not pile on one another as they sink. The meal is the same.
+  const count = look !== undefined ? 2 + Math.floor(stageIdx / 2) : 3 + stageIdx;
+  const spread = look !== undefined ? 0.09 : 0.035;
   const value = mealSize(growth) / count;
   for (let i = 0; i < count; i++) {
     s.pellets.push({
       id: newId(s),
-      fx: clamp(fx + range(s.rng, -0.035, 0.035), 0.03, 0.97),
+      fx: clamp(fx + range(s.rng, -spread, spread), 0.03, 0.97),
       fy: 0,
       vy: range(s.rng, 0.025, 0.045),
       value,

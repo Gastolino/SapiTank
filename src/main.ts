@@ -1106,6 +1106,8 @@ function editCommand(a: EditAction): void {
 
 /** Corner marks round the thing being placed, so it reads as picked up. */
 function drawEditMarks(e: DecorEdit): void {
+  // The corners blink slowly: shown most of the time, gone for a moment, about once a second and a half.
+  if (performance.now() % 1500 > 1050) return;
   const d = e.draft;
   let box: { x0: number; y0: number; x1: number; y1: number };
   if (d.kind === 'wish') {
@@ -1836,6 +1838,8 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
       clockLead = Date.now() - world.simTime;
     },
     feed: (fx: number) => dropFood(world, fx),
+    /** Drops a wished food, by its id, as FEED does with it chosen. */
+    feedWith: (look: number, fx: number) => dropFood(world, fx, look),
     tap: (x: number, y: number) => tankTap(x, y),
     report: () => makeReport(),
     reportText: () => reportToText(makeReport(), flags.list, world),

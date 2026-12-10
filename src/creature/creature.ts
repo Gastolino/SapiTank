@@ -27,9 +27,9 @@ import {
   wantsFood,
   wishesOpen,
 } from '../world/world';
-import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt, toY } from '../tank/geom';
+import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
-import { BACK_HAZE, moundShape, snailPlace } from '../tank/scene';
+import { BACK_HAZE, moundShape, pelletY, snailPlace } from '../tank/scene';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
 import { frontStands, sliceInk } from '../tank/coral';
@@ -429,7 +429,7 @@ export class Creature {
       traits: fish.traits,
       stage: fish.stage,
       swimBladder: fish.illness.swimBladder,
-      pellets: s.pellets.map((p) => ({ id: p.id, x: toX(g, p.fx) + 0.5, y: toY(g, p.fy) + 0.5, settled: p.settledAt !== null })),
+      pellets: s.pellets.map((p) => ({ id: p.id, x: toX(g, p.fx) + 0.5, y: pelletY(g, s, p) + 0.5, settled: p.settledAt !== null })),
       pois,
       aerator: { x: toX(g, scene.aeratorFx), y: g.gravelY - 2 },
       pointer,

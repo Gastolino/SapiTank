@@ -10,7 +10,7 @@ import { clamp, clamp01, hash2 } from '../util/math';
 import { noise1, noise2 } from '../util/noise';
 import { CLEAR, INK, PAPER, Raster, dither } from '../render/raster';
 import type { Pixel, Pt } from '../render/raster';
-import type { Decor, EggState, Mound, Plant, Snail, WishItem, WorldState } from '../world/types';
+import type { Decor, EggState, Mound, Pellet, Plant, Snail, WishItem, WorldState } from '../world/types';
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
@@ -363,6 +363,23 @@ interface TapRing {
   age: number;
 }
 
+/** The rows a wished food is drawn with: a drawn food sized to the fish, so a fry is not fed a sushi longer than itself. */
+export const foodRows = (s: Pick<WorldState, 'fish'>, item: WishItem): string[] =>
+  item.drawing ? drawingRows(item.drawing, foodArtSize(s.fish?.growth ?? 0), false) : item.sprite;
+
+/**
+ * Where a pellet is drawn, and where the fish goes to eat it: its height in the water, kept far
+ * enough below the surface and above the gravel that a wished food, which is bigger than a flake,
+ * floats under the surface and rests on the gravel rather than across either line.
+ */
+export const pelletY = (g: TankGeom, s: Pick<WorldState, 'fish' | 'wishes'>, p: Pellet): number => {
+  const y = toY(g, p.fy);
+  const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
+  if (!item) return y;
+  const half = foodRows(s, item).length / 2;
+  return clamp(y, g.surfaceY + 2 + half, g.gravelY - 1 - half);
+};
+
 export class TankScene {
   time = 0;
   /** A decoration the owner is arranging, not drawn where it stood while its copy is moved about. */
@@ -565,11 +582,10 @@ export class TankScene {
     for (const f of this.fragments) this.drawFragment(r, f);
     for (const p of s.pellets) {
       const x = Math.round(toX(g, p.fx));
-      const y = Math.round(toY(g, p.fy));
+      const y = Math.round(pelletY(g, s, p));
       const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
       if (item) {
-        // A drawn food is sized to the fish, so a fry is not fed a sushi longer than itself.
-        const rows = item.drawing ? drawingRows(item.drawing, foodArtSize(s.fish?.growth ?? 0), false) : item.sprite;
+        const rows = foodRows(s, item);
         if (item.drawing) {
           // A drawn food has a dark rim, so it reads against the light in the water.
           const { w, h } = rowsSize(rows);
