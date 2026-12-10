@@ -50,7 +50,7 @@ export const rockShape = (g: TankGeom, d: Decor): RockShape => {
   const big = g.w > 220 ? 1.15 : 1;
   const cave = d.kind === 'cave';
   // A cave is a broad, tall rock sized to the tank, so its hole fits a fish that has grown into the tank.
-  const W = (cave ? 0.3 * Math.min(g.w, g.h) * (0.9 + 0.2 * d.scale) : (16 + 8 * d.scale) * big) * sc;
+  const W = (cave ? 0.3 * Math.min(g.w, g.h) * (0.9 + 0.2 * d.scale) : (16 + 8 * d.scale) * big) * sc * sizeOf(d);
   const H = W * (cave ? 0.62 + hash2(d.seed, 3) * 0.1 : 0.5 + hash2(d.seed, 3) * 0.25);
   const cx = inside(toXAt(g, d.fx, k) - W / 2, W, leftAt(g, k), rightAt(g, k)) + W / 2;
   const pts: Pt[] = [{ x: cx - W / 2, y: base }];
@@ -73,15 +73,127 @@ export const rockShape = (g: TankGeom, d: Decor): RockShape => {
       ry: Math.max(3, H * 0.3),
     };
   }
+  const angle = d.angle ?? 0;
+  if (Math.abs(angle) > 1e-3) {
+    // Turned about the middle of its foot and sunk into the gravel until its higher foot meets the
+    // floor, as a tilted rock sits half buried; what lies under the floor is cut away.
+    const c = Math.cos(angle);
+    const sn = Math.sin(angle);
+    const turn = (p: Pt): Pt => ({ x: cx + (p.x - cx) * c - (p.y - base) * sn, y: base + (p.x - cx) * sn + (p.y - base) * c });
+    const turned = pts.map(turn);
+    const drop = base - Math.min(turned[0].y, turned[turned.length - 1].y);
+    for (const p of turned) p.y += drop;
+    if (hole) {
+      const h = turn(hole);
+      hole = { ...hole, x: h.x, y: h.y + drop };
+    }
+    return { pts: cutBelow(turned, base), cx, base, W, H, hole };
+  }
   return { pts, cx, base, W, H, hole };
+};
+
+/**
+ * An outline cut along the floor: the part above row `floor` kept, the edges that cross it ended
+ * on it, and the cut run along the floor, so the outline still goes from foot to foot.
+ */
+const cutBelow = (pts: Pt[], floor: number): Pt[] => {
+  const out: Pt[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (a.y <= floor) out.push(a);
+    if (!b) break;
+    if ((a.y <= floor) !== (b.y <= floor)) {
+      const t = (floor - a.y) / (b.y - a.y);
+      out.push({ x: a.x + (b.x - a.x) * t, y: floor });
+    }
+  }
+  return out.length >= 3 ? out : pts;
+};
+
+/** The size the owner gave a decoration, as a factor; 1 when never changed. */
+export const sizeOf = (d: { size?: number }): number => (d.size && Number.isFinite(d.size) ? clamp(d.size, SIZE_MIN, SIZE_MAX) : 1);
+/** The smallest and largest size the owner may give a decoration; a thing with an opening the fish uses keeps at least its own size. */
+export const SIZE_MIN = 0.5;
+export const SIZE_MAX = 2.5;
+
+/**
+ * Rows of sprite codes turned by `angle` radians about their middle, cell by cell, and trimmed to
+ * what they hold, so a turned thing stands on its lowest cell. Kept by the rows and the angle,
+ * since the rows of a wished thing are asked for many times a frame.
+ */
+const turnedKept = new WeakMap<string[], Map<string, string[]>>();
+export const turnRows = (rows: string[], angle: number, bury = false): string[] => {
+  const key = `${angle.toFixed(4)}:${bury ? 1 : 0}`;
+  let kept = turnedKept.get(rows);
+  if (!kept) turnedKept.set(rows, (kept = new Map()));
+  const hit = kept.get(key);
+  if (hit) return hit;
+  const h = rows.length;
+  const w = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  const c = Math.cos(angle);
+  const sn = Math.sin(angle);
+  const cx = w / 2;
+  const cy = h / 2;
+  // The turned grid's bounds, from the four corners.
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [x, y] of [[0, 0], [w, 0], [0, h], [w, h]]) {
+    xs.push(cx + (x - cx) * c - (y - cy) * sn);
+    ys.push(cy + (x - cx) * sn + (y - cy) * c);
+  }
+  const x0 = Math.floor(Math.min(...xs));
+  const y0 = Math.floor(Math.min(...ys));
+  const x1 = Math.ceil(Math.max(...xs));
+  const y1 = Math.ceil(Math.max(...ys));
+  const out: string[] = [];
+  for (let y = y0; y < y1; y++) {
+    let line = '';
+    for (let x = x0; x < x1; x++) {
+      // Each new cell takes the old cell under its middle, turned back.
+      const px = x + 0.5 - cx;
+      const py = y + 0.5 - cy;
+      // A hair added, so a cell that falls exactly on a boundary, as at a right angle, is read the same each time.
+      const ox = Math.floor(cx + px * c + py * sn + 1e-6);
+      const oy = Math.floor(cy - px * sn + py * c + 1e-6);
+      line += rows[oy]?.[ox] ?? '.';
+    }
+    out.push(line);
+  }
+  // Trimmed to its solid cells, so the thing centres on what it holds. Standing on a floor, it is
+  // sunk until the higher end of its old foot meets the floor, and what is below is buried; hung,
+  // it keeps all of itself.
+  const solid = (ch: string | undefined) => ch !== undefined && ch !== '.' && ch !== ' ';
+  if (bury) {
+    const footY = (x: number) => cy + (x - cx) * sn + (h - cy) * c;
+    const cut = Math.max(1, Math.min(out.length, Math.round(Math.min(footY(0), footY(w)) - y0)));
+    out.length = cut;
+  }
+  let top = 0;
+  let bottom = out.length - 1;
+  while (top < bottom && ![...out[top]].some(solid)) top++;
+  while (bottom > top && ![...out[bottom]].some(solid)) bottom--;
+  const band = out.slice(top, bottom + 1);
+  let left = 0;
+  let right = (band[0]?.length ?? 1) - 1;
+  while (left < right && !band.some((r) => solid(r[left]))) left++;
+  while (right > left && !band.some((r) => solid(r[right]))) right--;
+  const made = band.map((r) => r.slice(left, right + 1));
+  if (kept.size > 12) kept.delete(kept.keys().next().value!);
+  kept.set(key, made);
+  return made;
 };
 
 /** Height of the rock's top at column x, or null where the rock is not. */
 export const rockTopAt = (shape: RockShape, x: number): number | null => outlineTopAt(shape.pts, x);
 
-/** Height at column x of an outline whose points run from left to right, or null outside it. */
+/**
+ * Height at column x of the top of an outline, or null outside it: the highest of its edges over
+ * that column, so an outline turned by the owner, which may run back on itself, gives its top.
+ */
 export const outlineTopAt = (p: Pt[], x: number): number | null => {
-  if (!p.length || x < p[0].x || x > p[p.length - 1].x) return null;
+  if (!p.length) return null;
+  let top: number | null = null;
   for (let i = 0; i + 1 < p.length; i++) {
     const a = p[i];
     const b = p[i + 1];
@@ -89,9 +201,10 @@ export const outlineTopAt = (p: Pt[], x: number): number | null => {
     const hi = Math.max(a.x, b.x);
     if (x < lo || x > hi) continue;
     const t = hi - lo < 1e-6 ? 0 : (x - a.x) / (b.x - a.x);
-    return a.y + (b.y - a.y) * t;
+    const y = hi - lo < 1e-6 ? Math.min(a.y, b.y) : a.y + (b.y - a.y) * t;
+    if (top === null || y < top) top = y;
   }
-  return null;
+  return top;
 };
 
 export interface WishShape {
@@ -167,7 +280,7 @@ export const wishShape = (
   if (item.drawing) {
     const kind = item.kind ?? 'decor';
     const doors = kind === 'decor';
-    const base = ART_SIZE[kind];
+    const base = Math.max(4, Math.round(ART_SIZE[kind] * sizeOf(d)));
     rows = drawingRows(item.drawing, base, doors);
     px = 1;
     const open = openingCells(rows);
@@ -183,6 +296,7 @@ export const wishShape = (
       }
     }
   } else {
+    px = Math.max(1, Math.round(px * sizeOf(d)));
     const open = openingCells(rows);
     if (open && need) {
       const { w, h } = rowsSize(rows);
@@ -190,6 +304,8 @@ export const wishShape = (
       px = clamp(fit, px, Math.max(px, Math.floor(room(w, h))));
     }
   }
+  // Turned by the owner: the cells turned about the middle, and the thing stands on its lowest one.
+  if (Math.abs(d.angle ?? 0) > 1e-3) rows = turnRows(rows, d.angle ?? 0, item.kind !== 'thing');
   const { w, h } = rowsSize(rows);
   const open = openingCells(rows);
   const floor = floorAt(g, k) + 1;

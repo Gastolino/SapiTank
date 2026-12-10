@@ -1540,6 +1540,58 @@ export const coverCount = (s: WorldState): number =>
 const holeLayer = (s: WorldState, kind: string, wishId: number | undefined, z: number): Layer =>
   kind === 'cave' || (kind === 'wish' && (wishHasHole(s, wishId) || coralAtBack(s.wishes.find((w) => w.id === wishId)))) ? 1 : layerOf(z);
 
+/**
+ * How the owner placed a decoration: its size and turn, and, for a rock bought from the shop,
+ * the seed and scale of the rock they saw while placing it.
+ */
+export interface DecorLook {
+  size?: number;
+  angle?: number;
+  seed?: number;
+  scale?: number;
+}
+
+/** A size and a turn worth keeping on a decoration: an unchanged one is left off. */
+export const lookOf = (look: DecorLook): { size?: number; angle?: number } => {
+  const out: { size?: number; angle?: number } = {};
+  if (look.size !== undefined && Number.isFinite(look.size) && Math.abs(look.size - 1) > 1e-3) out.size = clamp(look.size, 0.5, 2.5);
+  if (look.angle !== undefined && Number.isFinite(look.angle)) {
+    const a = Math.atan2(Math.sin(look.angle), Math.cos(look.angle));
+    if (Math.abs(a) > 1e-3) out.angle = a;
+  }
+  return out;
+};
+
+/** The layer a decoration of this kind stands in when put down at z: caves, homes and tall corals at the back, hung things on the back glass. */
+export const decorLayer = (s: WorldState, kind: string, wishId: number | undefined, z: number): Layer => {
+  if (kind === 'wish' && s.wishes.find((w) => w.id === wishId)?.kind === 'thing') return 1;
+  return holeLayer(s, kind, wishId, z);
+};
+
+/**
+ * Moves, resizes or turns a decoration already in the tank, as the owner arranges it: where
+ * across it stands, its layer (caves, homes and tall corals keep to the back), its height on the
+ * back glass for a hung thing, its size and its turn.
+ */
+export const adjustDecor = (s: WorldState, id: number, to: { fx: number; z: number; lift?: number } & DecorLook): string => {
+  const d = s.decor.find((x) => x.id === id);
+  if (!d) return 'THERE IS NOTHING THERE TO MOVE.';
+  const wish = d.kind === 'wish' ? s.wishes.find((w) => w.id === d.wishId) : undefined;
+  const coral = coralTypeOf(wish);
+  const layer = decorLayer(s, d.kind, d.wishId, to.z);
+  if (coral && layer !== d.z && !coralFits(s, coral, layer)) return NO_FLOOR;
+  d.fx = clamp(to.fx, 0.08, 0.92);
+  d.z = layer;
+  if (wish?.kind === 'thing') d.lift = clamp(to.lift ?? d.lift ?? 0.5, 0.15, 0.8);
+  delete d.size;
+  delete d.angle;
+  if (!coral) Object.assign(d, lookOf({ size: to.size, angle: to.angle }));
+  s.ledger.lastDecorAt = s.simTime;
+  const label = itemLabel(s, d);
+  logCare(s, 'arrange', undefined, `MOVED ${label}`);
+  return `THE ${label} STANDS THERE NOW.`;
+};
+
 /** The name a stored or placed thing goes by in messages. */
 export const itemLabel = (s: WorldState, item: { kind: string; wishId?: number; species?: PlantSpecies }): string => {
   if (item.kind === 'wish') return s.wishes.find((w) => w.id === item.wishId)?.name ?? 'THING';
@@ -1571,6 +1623,8 @@ export const removeDecor = (s: WorldState, id: number): string => {
     scale: d.scale,
     ...(d.wishId !== undefined ? { wishId: d.wishId } : {}),
     ...(d.lift !== undefined ? { lift: d.lift } : {}),
+    ...(d.size !== undefined ? { size: d.size } : {}),
+    ...(d.angle !== undefined ? { angle: d.angle } : {}),
   };
   s.stored.push(item);
   const label = itemLabel(s, item);
@@ -1599,7 +1653,7 @@ export const removePlant = (s: WorldState, id: number): string => {
  * layer, lift its height on the back glass for a hung thing. Caves and homes
  * always stand at the back; a hung thing keeps its old height unless given one.
  */
-export const placeStored = (s: WorldState, index: number, fx: number, z: number, lift?: number): { ok: boolean; text: string } => {
+export const placeStored = (s: WorldState, index: number, fx: number, z: number, lift?: number, look: DecorLook = {}): { ok: boolean; text: string } => {
   const item = s.stored[index];
   if (!item) return { ok: false, text: 'THAT IS NO LONGER STORED.' };
   const label = itemLabel(s, item);
@@ -1631,6 +1685,7 @@ export const placeStored = (s: WorldState, index: number, fx: number, z: number,
       z: layer,
       ...(item.wishId !== undefined ? { wishId: item.wishId } : {}),
       ...(height !== undefined ? { lift: height } : {}),
+      ...lookOf(coral ? {} : { size: look.size ?? item.size, angle: look.angle ?? item.angle }),
     });
   }
   s.ledger.lastDecorAt = s.simTime;
@@ -1665,10 +1720,10 @@ export const priceOf = (s: WorldState, id: ShopId): number | null => {
 export const decorLimit = (s: WorldState): number => 4 + s.tankTier;
 
 /** Buys an item; fx is where it goes across the tank and z its layer (0 front, 1 back). */
-export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; text: string } => {
+export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0, look: DecorLook = {}): { ok: boolean; text: string } => {
   // The price is read before buying: a tank upgrade changes the price of the next one.
   const price = priceOf(s, id);
-  const result = buyItem(s, id, fx, z);
+  const result = buyItem(s, id, fx, z, look);
   if (result.ok) {
     logCare(s, 'buy', price ?? undefined, id.toUpperCase());
     s.ledger.pearlsSpent += price ?? 0;
@@ -1681,7 +1736,7 @@ export const buy = (s: WorldState, id: ShopId, fx = 0.5, z = 0): { ok: boolean; 
   return result;
 };
 
-const buyItem = (s: WorldState, id: ShopId, fx: number, z: number): { ok: boolean; text: string } => {
+const buyItem = (s: WorldState, id: ShopId, fx: number, z: number, look: DecorLook = {}): { ok: boolean; text: string } => {
   const price = priceOf(s, id);
   if (price === null) return { ok: false, text: 'NOT AVAILABLE.' };
   if (s.pearls < price) return { ok: false, text: `YOU NEED ${price} PEARLS.` };
@@ -1697,7 +1752,7 @@ const buyItem = (s: WorldState, id: ShopId, fx: number, z: number): { ok: boolea
     }
     case 'rock': {
       if (s.decor.length >= decorLimit(s)) return { ok: false, text: 'THE TANK HAS NO ROOM FOR MORE ROCKS.' };
-      s.decor.push({ id: newId(s), kind: 'rock', fx: clamp(fx, 0.08, 0.92), seed: int(s.rng, 1, 1e9), scale: range(s.rng, 0.8, 1.3), z: layerOf(z) });
+      s.decor.push({ id: newId(s), kind: 'rock', fx: clamp(fx, 0.08, 0.92), seed: look.seed ?? int(s.rng, 1, 1e9), scale: look.scale ?? range(s.rng, 0.8, 1.3), z: layerOf(z), ...lookOf(look) });
       s.pearls -= price;
       return { ok: true, text: z > 0.5 ? 'PLACED A ROCK AT THE BACK.' : 'PLACED A ROCK.' };
     }

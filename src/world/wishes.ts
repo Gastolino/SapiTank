@@ -19,7 +19,7 @@ import { hasDoor, rasterise, validDrawing } from '../art/shapes';
 import type { Drawing } from '../art/shapes';
 import { hungerOf } from './biology';
 import type { WishItem, WishKind, WishRecord, WorldState } from './types';
-import { decorLimit, effectiveStress, emit, logCare, meetNew, newId, settleWant, wishesOpen } from './world';
+import { decorLimit, effectiveStress, emit, logCare, lookOf, meetNew, newId, settleWant, wishesOpen } from './world';
 import { CORAL_LAST_STAGE, coralBySeed, coralFromWords, coralThumb, isCoralType } from '../art/coral';
 import type { CoralType } from '../art/coral';
 import { CORAL_STAGE_DAYS, NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralTypeOf, plantCoral } from './coral';
@@ -762,7 +762,7 @@ export const wishFacts = (s: WorldState): FishFacts => {
 };
 
 /** Puts a wished decoration or thing in the tank for its price; a wished thing exists once, bought once. */
-export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, lift = 0): { ok: boolean; text: string } => {
+export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, lift = 0, look: { size?: number; angle?: number } = {}): { ok: boolean; text: string } => {
   const item = s.wishes.find((w) => w.id === wishId);
   if (!item || (item.kind !== 'decor' && item.kind !== 'thing')) return { ok: false, text: 'THAT CANNOT GO IN THE TANK.' };
   if (s.decor.some((d) => d.wishId === wishId)) return { ok: false, text: `THE ${item.name} IS ALREADY IN THE TANK.` };
@@ -789,6 +789,7 @@ export const buyWish = (s: WorldState, wishId: number, fx: number, z: number, li
     z: back ? 1 : 0,
     wishId,
     ...(thing ? { lift: clamp(lift, 0.15, 0.8) } : {}),
+    ...(coral ? {} : lookOf(look)),
   });
   s.ledger.lastDecorAt = s.simTime;
   touchWish(s, wishId);
