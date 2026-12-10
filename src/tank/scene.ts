@@ -391,6 +391,8 @@ export interface ModLook {
   flash: boolean;
   /** Where it stands, in tank pixels, as placed. */
   box: { x0: number; y0: number; x1: number; y1: number };
+  /** Pixels it is drawn aside from where it stands, as a drifting thing is. */
+  shift: number;
 }
 
 export class TankScene {
@@ -717,17 +719,18 @@ export class TankScene {
         return dither(x, y, Math.round(10 * look.glow * (1 - k))) ? INK : -1;
       });
     }
-    if (look.lift === 0) this.drawDecorAsIs(r, g, shown, s);
+    if (look.lift === 0 && look.shift === 0) this.drawDecorAsIs(r, g, shown, s);
     else {
       const sc = this.modScratch;
       if (sc.w !== r.w || sc.h !== r.h) sc.resize(r.w, r.h);
       sc.clear(CLEAR);
       this.drawDecorAsIs(sc, g, shown, s);
       const dy = -Math.round(look.lift);
+      const dx = Math.round(look.shift);
       for (let y = 0; y < sc.h; y++)
         for (let x = 0; x < sc.w; x++) {
           const v = sc.px[y * sc.w + x] as Pixel;
-          if (v !== CLEAR) r.seti(x, y + dy, v);
+          if (v !== CLEAR) r.seti(x + dx, y + dy, v);
         }
     }
     if (look.flash) for (let y = Math.floor(box.y0) - 2; y <= box.y1 + 2; y++) for (let x = Math.floor(box.x0) - 2; x <= box.x1 + 2; x++) if (dither(x, y, 6)) r.seti(x, y, INK);

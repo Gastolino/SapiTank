@@ -33,8 +33,11 @@ const MOD_LINES = [
   '  "feeds": minutes between crumbs of food it lets out, 10 to 240',
   '  "appeal": -1 (the fish keeps away) to 1 (it calls the fish over now and then)',
   '  "calm": -1 (it unsettles the fish) to 1 (it calms the fish near it)',
-  '  "rules": up to four of {"when": "near" | "touch" | "tap" | "night" | "day" | "feeding", "then": "glow" | "bubbles" | "spin" | "jump" | "flash" | "feed" | "call" | "scare", "seconds": 1 to 20}; "near" and "touch" are the fish coming near it or touching it, "tap" the owner tapping it',
-  '  Give only what such a thing would do, as the owner named it: a lava lamp glows, sways a little and calms; a volcano bubbles; a treasure chest might open in bubbles when the fish touches it; a statue does nothing.',
+  '  "particles": {"kind": "snow" | "sparkle" | "rain", "amount": 0 to 1}, specks in the water: snow or rain falling from the surface about it, sparkles round it',
+  '  "cleans": 0 to 1, it keeps the water clean, as a filter does',
+  '  "grows": 0 to 1, it feeds the plants, as a fertiliser does',
+  '  "rules": up to four of {"when": "near" | "touch" | "tap" | "night" | "day" | "feeding" | "every", "then": "glow" | "bubbles" | "spin" | "jump" | "flash" | "sparkle" | "snow" | "sound" | "dim" | "feed" | "pearl" | "clean" | "call" | "scare", "seconds": 1 to 20, and for "every" "every": seconds between, 10 to 600}; "near" and "touch" are the fish coming near it or touching it, "tap" the owner tapping it; "sound" plays its own sound, "dim" darkens the tank for a moment, "pearl" gives the owner a pearl (at most one a day), "clean" freshens the water a little',
+  '  Give only what such a thing would do, as the owner named it: a lava lamp glows, sways a little and calms; a volcano bubbles and moves the water up; a snow globe lets snow fall when tapped; a treasure chest might bubble and give a pearl when the fish touches it; a cuckoo clock jumps and sounds every few minutes; a filter cleans; a statue does nothing.',
 ];
 import type { Drawing } from '../art/shapes';
 

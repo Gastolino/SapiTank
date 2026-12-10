@@ -8,8 +8,10 @@
 import { clamp01, dist } from '../util/math';
 import type { Pt } from '../render/raster';
 import type { Decor, WorldState } from '../world/types';
-import { modCrumb, modOf, modsEnabled } from '../world/mods';
-import type { ModSpec, ModThen } from '../world/mods';
+import { modClean, modCrumb, modOf, modPearl, modsEnabled } from '../world/mods';
+import type { ModParticles, ModSpec, ModThen } from '../world/mods';
+import { INK } from '../render/raster';
+import type { Raster } from '../render/raster';
 import { nightness } from '../world/world';
 import type { TankGeom } from './geom';
 import { fromXAt, toX, toY } from './geom';
@@ -47,6 +49,19 @@ interface Live {
   ready: number[];
   bubble: number;
   nextCall: number;
+  /** Specks owed, and when each "every" rule next fires. */
+  speck: number;
+  next: number[];
+}
+
+interface Speck {
+  kind: ModParticles;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  /** Seconds it has left. */
+  life: number;
 }
 
 export class ModRuntime {
@@ -55,10 +70,34 @@ export class ModRuntime {
   private night: boolean | null = null;
   private pelletCount = 0;
   private boxes = new Map<number, Box>();
+  private specks: Speck[] = [];
+  /** How dim a rule has made the light, 0 to 1, and until when. */
+  private dimUntil = 0;
+  /** Plays a decoration's own sound, as a tap on it would; the page sets it. */
+  onSound: ((decorId: number) => void) | null = null;
+  /** Says a line to the owner, such as a pearl given; the page sets it. */
+  onSay: ((text: string) => void) | null = null;
+
+  /** Where a modded decoration stood in the last frame, for checks. */
+  boxOf(id: number): Box | null {
+    return this.boxes.get(id) ?? null;
+  }
+
+  /** How many specks are in the water, and what each decoration is doing, for checks. */
+  get state(): { specks: number; doing: Record<number, string[]> } {
+    const doing: Record<number, string[]> = {};
+    for (const [id, l] of this.live) doing[id] = [...l.doing.keys()];
+    return { specks: this.specks.length, doing };
+  }
+
+  /** How much darker the tank is drawn now, 0 to 1, while a rule has dimmed the light. */
+  get dim(): number {
+    return this.time < this.dimUntil ? Math.min(1, (this.dimUntil - this.time) * 2, 0.8) : 0;
+  }
 
   private liveOf(id: number): Live {
     let l = this.live.get(id);
-    if (!l) this.live.set(id, (l = { doing: new Map(), near: false, touch: false, ready: [], bubble: 0, nextCall: this.time + 40 + Math.random() * 60 }));
+    if (!l) this.live.set(id, (l = { doing: new Map(), near: false, touch: false, ready: [], bubble: 0, nextCall: this.time + 40 + Math.random() * 60, speck: 0, next: [] }));
     return l;
   }
 
@@ -100,8 +139,28 @@ export class ModRuntime {
       l.near = near;
       l.touch = touch;
       (m.rules ?? []).forEach((r, i) => {
-        if (events.has(r.when) && this.time >= (l.ready[i] ?? 0)) this.fire(d, m, r.then, r.seconds, i, s, g, scene, creature, box);
+        // A rule on a clock fires every so many seconds, the first a little after the thing goes in.
+        if (r.when === 'every') {
+          if (l.next[i] === undefined) l.next[i] = this.time + Math.min(10, r.every ?? 60);
+          if (this.time >= l.next[i]) {
+            l.next[i] = this.time + (r.every ?? 60);
+            events.add(`every:${i}`);
+          }
+        }
+        const due = r.when === 'every' ? events.has(`every:${i}`) : events.has(r.when);
+        if (due && this.time >= (l.ready[i] ?? 0)) this.fire(d, m, r.then, r.seconds, i, s, g, scene, creature, box);
       });
+      // Specks: steadily as its mod says, and a flurry while a rule has it sparkle or snow.
+      const sparkling = l.doing.has('sparkle');
+      const snowing = l.doing.has('snow');
+      const steady = m.particles ? m.particles.amount * (m.particles.kind === 'sparkle' ? 4 : m.particles.kind === 'rain' ? 10 : 5) : 0;
+      l.speck += (steady + (sparkling ? 10 : 0) + (snowing ? 12 : 0)) * dt;
+      while (l.speck >= 1 && this.specks.length < 220) {
+        l.speck -= 1;
+        const kind: ModParticles = sparkling ? 'sparkle' : snowing ? 'snow' : (m.particles?.kind ?? 'sparkle');
+        this.specks.push(this.speckFor(kind, box, g));
+      }
+      if (l.speck > 5) l.speck = 0;
       // Bubbles: steadily as its mod says, and in a burst while a rule has it bubble.
       const rate = (m.bubbles ?? 0) * 3 + (l.doing.has('bubbles') ? 8 : 0);
       if (rate > 0) {
@@ -176,6 +235,49 @@ export class ModRuntime {
     };
   }
 
+  /** A new speck: snow and rain from the surface across the water above and about the thing, a sparkle round it. */
+  private speckFor(kind: ModParticles, box: Box, g: TankGeom): Speck {
+    const w = box.x1 - box.x0;
+    if (kind === 'sparkle') {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.6 + Math.random() * 0.5;
+      return { kind, x: (box.x0 + box.x1) / 2 + Math.cos(a) * (w / 2 + 4) * r, y: (box.y0 + box.y1) / 2 + Math.sin(a) * ((box.y1 - box.y0) / 2 + 4) * r, vx: 0, vy: -2, life: 0.4 + Math.random() * 0.5 };
+    }
+    const span = Math.max(40, w * 3);
+    const x = (box.x0 + box.x1) / 2 + (Math.random() - 0.5) * span;
+    const fall = g.gravelY - g.surfaceY;
+    return kind === 'rain'
+      ? { kind, x, y: g.surfaceY + 2, vx: -6, vy: 70 + Math.random() * 30, life: fall / 70 }
+      : { kind, x, y: g.surfaceY + 2, vx: 0, vy: 9 + Math.random() * 6, life: fall / 9 };
+  }
+
+  /** Draws the specks in the water: a snowflake a dot drifting down, rain a short streak, a sparkle a small cross that twinkles. */
+  draw(r: Raster, g: TankGeom, dt: number): void {
+    if (!this.specks.length) return;
+    const keep: Speck[] = [];
+    for (const p of this.specks) {
+      p.life -= dt;
+      p.x += (p.vx + (p.kind === 'snow' ? Math.sin(this.time * 2 + p.y * 0.2) * 4 : 0)) * dt;
+      p.y += p.vy * dt;
+      if (p.life <= 0 || p.y >= g.gravelY - 1) continue;
+      keep.push(p);
+      const x = Math.round(p.x);
+      const y = Math.round(p.y);
+      if (p.kind === 'snow') r.seti(x, y, INK);
+      else if (p.kind === 'rain') {
+        r.seti(x, y, INK);
+        r.seti(x + 1, y - 2, INK);
+      } else if (Math.floor((p.life + x) * 8) % 2 === 0) {
+        r.seti(x, y, INK);
+        r.seti(x - 1, y, INK);
+        r.seti(x + 1, y, INK);
+        r.seti(x, y - 1, INK);
+        r.seti(x, y + 1, INK);
+      } else r.seti(x, y, INK);
+    }
+    this.specks = keep;
+  }
+
   private fire(d: Decor, m: ModSpec, then: ModThen, seconds: number, i: number, s: WorldState, g: TankGeom, scene: TankScene, creature: Creature, box: Box): void {
     const l = this.liveOf(d.id);
     l.ready[i] = this.time + seconds + REST;
@@ -186,6 +288,11 @@ export class ModRuntime {
       modCrumb(s, fromXAt(g, cx, d.z > 0.5 ? 1 : 0), fy);
     } else if (then === 'call') creature.onThing('call', { x: cx, y: box.y0 - 4 }, d.z, s, g, scene);
     else if (then === 'scare') creature.onThing('scare', { x: cx, y: (box.y0 + box.y1) / 2 }, d.z, s, g, scene);
+    else if (then === 'sound') this.onSound?.(d.id);
+    else if (then === 'dim') this.dimUntil = Math.max(this.dimUntil, this.time + seconds);
+    else if (then === 'pearl') {
+      if (modPearl(s)) this.onSay?.('+1 PEARL.');
+    } else if (then === 'clean') modClean(s);
     void m;
   }
 
@@ -226,6 +333,8 @@ export class ModRuntime {
     if (m.motion?.kind === 'sway') turn += 0.14 * Math.sin(t * sp * 1.6);
     if (m.motion?.kind === 'spin') turn += t * sp;
     if (m.motion?.kind === 'pulse') scale *= 1 + 0.06 * Math.sin(t * sp * 3);
+    let shift = 0;
+    if (m.motion?.kind === 'drift') shift = Math.round(Math.sin(t * sp * 0.4) * Math.min(30, (box.x1 - box.x0) * 1.5));
     if (l.doing.has('spin')) turn += (t * 6) % (Math.PI * 2);
     if (l.doing.has('jump')) lift += Math.abs(Math.sin(t * 9)) * 6;
     // Turns and sizes in small steps, so a thing in motion is drawn from a few kept turnings.
@@ -233,7 +342,7 @@ export class ModRuntime {
     scale = Math.round(scale * 50) / 50;
     const glow = clamp01(Math.max(m.glow ?? 0, l.doing.has('glow') ? 0.9 : 0) * (this.night ? 1 : 0.7));
     const flash = l.doing.has('flash') && Math.floor(t * 5) % 2 === 0;
-    if (!lift && !turn && scale === 1 && !glow && !flash) return null;
-    return { lift, turn, scale, glow, flash, box };
+    if (!lift && !turn && scale === 1 && !glow && !flash && !shift) return null;
+    return { lift, turn, scale, glow, flash, box, shift };
   }
 }

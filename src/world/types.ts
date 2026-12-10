@@ -419,7 +419,7 @@ export interface Ledger {
   /** Hourly buckets of presence minutes that passed at a time speed above 1, which inflate time together. */
   accelPresence: number[];
   /** Pearls earned since the tank began, by source, and spent in the shop. */
-  pearlsEarned: Partial<Record<'visit' | 'meal' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game', number>>;
+  pearlsEarned: Partial<Record<'visit' | 'meal' | 'water' | 'vacuum' | 'wipe' | 'trim' | 'game' | 'mod', number>>;
   pearlsSpent: number;
   /** Running figures for the current day, written to the daybook when the day ends. */
   day: DayAccumulator;

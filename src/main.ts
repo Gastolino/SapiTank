@@ -240,10 +240,13 @@ const hud = new Hud(handleCommand);
 // Mods, wished things that do more than look, are on only in a build that turns them on (the prototype).
 setModsEnabled(MODS_BUILD);
 const mods = new ModRuntime();
+mods.onSay = (text) => hud.toast(text);
 const sheet = new Sheet();
 // Sound starts at the owner's first tap or click, and stops while the page is hidden.
 sound.attach();
 const soundFeed = new SoundFeed();
+// A wished thing whose rule sounds plays its own sound, as a tap on it does.
+mods.onSound = (id) => soundFeed.tapThing(id);
 /** Smart things in the tank, such as a radio tuned to a station or a TV showing stills. */
 const smart = new SmartHost(sheet, (text) => hud.toast(text));
 const flags = new FlagStore(storage);
@@ -1229,10 +1232,10 @@ function tankTap(x: number, y: number): void {
     bottleSheet.open();
     return;
   }
+  // A wished thing with tap rules answers the tap by them, before a smart thing's sheet would open.
+  if (mods.tap(x, y, world, geom, scene, creature)) return;
   // A smart thing, such as a radio, opens its sheet instead of knocking.
   if (smart.tapAt(world, x, y)) return;
-  // A wished thing with tap rules answers the tap by them.
-  if (mods.tap(x, y, world, geom, scene, creature)) return;
   // A thing that sounds answers a tap as well as the glass does.
   const hit = thingAt(x, y);
   if (hit?.kind === 'decor') soundFeed.tapThing(hit.id);
@@ -1742,6 +1745,7 @@ const frame = (now: number): void => {
   if (wantBehindBottle !== behindBottle && !creature.overlapsBottle(world, geom)) behindBottle = wantBehindBottle;
   if (!atBack && behindBottle) drawBottleOver(tankRaster, geom, bottleOf(world));
   scene.drawForeground(tankRaster, world, geom);
+  mods.draw(tankRaster, geom, dt);
   if (hud.edit) drawEditMarks(hud.edit);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
   if (creature.aboveWater(geom)) creature.drawAboveWater(tankRaster, world, geom, pointAt);
@@ -1749,7 +1753,8 @@ const frame = (now: number): void => {
 
   const murk = clamp01(dirtOf(world) * 1.4 - 0.2);
   const ailing = world.fish?.alive ? clamp01((0.7 - world.fish.health) / 0.7) : 0;
-  palette = paletteFor(nightness(world), murk, ailing);
+  // A wished thing whose rule dims the light darkens the tank for a moment, as night does.
+  palette = paletteFor(clamp01(nightness(world) + mods.dim), murk, ailing);
   blitToImageData(tankRaster, tankImage, palette);
   tankCtx.putImageData(tankImage, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1850,6 +1855,13 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
       clockLead = Date.now() - world.simTime;
     },
     feed: (fx: number) => dropFood(world, fx),
+    /** The mod runtime: what each modded thing is doing, the specks in the water, the light's dimming, and where a thing stands. */
+    mods: {
+      get state() {
+        return { ...mods.state, dim: mods.dim };
+      },
+      boxOf: (id: number) => mods.boxOf(id),
+    },
     /** Drops a wished food, by its id, as FEED does with it chosen. */
     feedWith: (look: number, fx: number) => dropFood(world, fx, look),
     tap: (x: number, y: number) => tankTap(x, y),

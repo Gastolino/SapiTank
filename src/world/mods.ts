@@ -11,21 +11,25 @@
 import { clamp, clamp01 } from '../util/math';
 import type { Decor, WishItem, WorldState } from './types';
 
-export const MOD_MOTIONS = ['bob', 'sway', 'spin', 'pulse'] as const;
+export const MOD_MOTIONS = ['bob', 'sway', 'spin', 'pulse', 'drift'] as const;
 export const MOD_DIRS = ['up', 'down', 'left', 'right', 'away', 'toward'] as const;
-export const MOD_WHEN = ['near', 'touch', 'tap', 'night', 'day', 'feeding'] as const;
-export const MOD_THEN = ['glow', 'bubbles', 'spin', 'jump', 'flash', 'feed', 'call', 'scare'] as const;
+export const MOD_WHEN = ['near', 'touch', 'tap', 'night', 'day', 'feeding', 'every'] as const;
+export const MOD_THEN = ['glow', 'bubbles', 'spin', 'jump', 'flash', 'feed', 'call', 'scare', 'sparkle', 'snow', 'sound', 'dim', 'pearl', 'clean'] as const;
+export const MOD_PARTICLES = ['snow', 'sparkle', 'rain'] as const;
 
 export type ModMotion = (typeof MOD_MOTIONS)[number];
 export type ModDir = (typeof MOD_DIRS)[number];
 export type ModWhen = (typeof MOD_WHEN)[number];
 export type ModThen = (typeof MOD_THEN)[number];
+export type ModParticles = (typeof MOD_PARTICLES)[number];
 
 export interface ModRule {
   when: ModWhen;
   then: ModThen;
   /** How long what it does lasts, in seconds. */
   seconds: number;
+  /** For "every": the seconds between firings, 10 to 600. */
+  every?: number;
 }
 
 export interface ModSpec {
@@ -43,12 +47,21 @@ export interface ModSpec {
   appeal?: number;
   /** Near it the fish grows calmer (above 0) or uneasy (below 0), -1 to 1. */
   calm?: number;
+  /** Specks in the water round it or across the tank: snow falling, sparkles about it, rain streaking down; 0 to 1. */
+  particles?: { kind: ModParticles; amount: number };
+  /** It keeps the water clean, as a filter or a cleaner snail does, 0 to 1. */
+  cleans?: number;
+  /** It feeds the plants, as a fertiliser does, 0 to 1. */
+  grows?: number;
   /** What it does when something happens, at most four rules. */
   rules?: ModRule[];
 }
 
 /** The most crumbs mods may let out in a day, all things together, so a mod cannot overfeed the fish. */
 export const MOD_CRUMBS_A_DAY = 6;
+/** The most pearls mods may give in a day, all things together, and the most one-off cleans. */
+export const MOD_PEARLS_A_DAY = 1;
+export const MOD_CLEANS_A_DAY = 3;
 
 declare const __MODS__: boolean;
 /** Whether this build turns mods on: MODS=1 at build time (see vite.config.ts); never for the site or the server. */
@@ -90,6 +103,14 @@ export const validMod = (raw: unknown, kind: WishItem['kind']): ModSpec | null =
   if (appeal) out.appeal = appeal;
   const calm = num(o.calm, -1, 1);
   if (calm) out.calm = calm;
+  const pa = o.particles as Record<string, unknown> | undefined;
+  const pkind = pa && typeof pa === 'object' ? pick(pa.kind, MOD_PARTICLES) : undefined;
+  const amount = pa && typeof pa === 'object' ? num(pa.amount, 0, 1) : undefined;
+  if (pkind && amount) out.particles = { kind: pkind, amount };
+  const cleans = num(o.cleans, 0, 1);
+  if (cleans) out.cleans = cleans;
+  const grows = num(o.grows, 0, 1);
+  if (grows) out.grows = grows;
   if (Array.isArray(o.rules)) {
     const rules: ModRule[] = [];
     for (const r of o.rules.slice(0, 8)) {
@@ -98,7 +119,8 @@ export const validMod = (raw: unknown, kind: WishItem['kind']): ModSpec | null =
       const when = pick(rr.when, MOD_WHEN);
       const then = pick(rr.then, MOD_THEN);
       if (!when || !then) continue;
-      rules.push({ when, then, seconds: Math.round(num(rr.seconds, 1, 20) ?? 4) });
+      const every = when === 'every' ? Math.round(num(rr.every, 10, 600) ?? 60) : undefined;
+      rules.push({ when, then, seconds: Math.round(num(rr.seconds, 1, 20) ?? 4), ...(every ? { every } : {}) });
       if (rules.length >= 4) break;
     }
     if (rules.length) out.rules = rules;
@@ -116,28 +138,59 @@ export const modOf = (s: Pick<WorldState, 'wishes'>, d: Decor): ModSpec | null =
 export const describeMod = (m: ModSpec | null | undefined): string => {
   if (!m) return '';
   const parts: string[] = [];
-  if (m.motion) parts.push({ bob: 'BOBS', sway: 'SWAYS', spin: 'SPINS', pulse: 'PULSES' }[m.motion.kind]);
+  if (m.motion) parts.push({ bob: 'BOBS', sway: 'SWAYS', spin: 'SPINS', pulse: 'PULSES', drift: 'DRIFTS TO AND FRO' }[m.motion.kind]);
   if (m.glow) parts.push('GLOWS');
   if (m.bubbles) parts.push('GIVES OFF BUBBLES');
   if (m.current) parts.push(m.current.dir === 'away' ? 'PUSHES THE WATER AWAY' : m.current.dir === 'toward' ? 'DRAWS THE WATER IN' : `MOVES THE WATER ${m.current.dir.toUpperCase()}`);
   if (m.feeds) parts.push(`LETS OUT FOOD EVERY ${m.feeds} MINUTES`);
   if (m.appeal) parts.push(m.appeal > 0 ? 'DRAWS THE FISH' : 'KEEPS THE FISH OFF');
   if (m.calm) parts.push(m.calm > 0 ? 'CALMS THE FISH' : 'UNSETTLES THE FISH');
+  if (m.particles) parts.push({ snow: 'LETS SNOW FALL', sparkle: 'SPARKLES', rain: 'MAKES IT RAIN' }[m.particles.kind]);
+  if (m.cleans) parts.push('KEEPS THE WATER CLEAN');
+  if (m.grows) parts.push('FEEDS THE PLANTS');
   for (const r of m.rules ?? []) {
-    const when = { near: 'WHEN THE FISH COMES NEAR', touch: 'WHEN THE FISH TOUCHES IT', tap: 'WHEN YOU TAP IT', night: 'AT NIGHTFALL', day: 'AT DAYBREAK', feeding: 'WHEN FOOD FALLS' }[r.when];
-    const then = { glow: 'GLOWS', bubbles: 'BUBBLES', spin: 'SPINS', jump: 'JUMPS', flash: 'FLASHES', feed: 'LETS OUT FOOD', call: 'CALLS THE FISH', scare: 'SCARES THE FISH' }[r.then];
+    const when = { near: 'WHEN THE FISH COMES NEAR', touch: 'WHEN THE FISH TOUCHES IT', tap: 'WHEN YOU TAP IT', night: 'AT NIGHTFALL', day: 'AT DAYBREAK', feeding: 'WHEN FOOD FALLS', every: `EVERY ${everyWords(r.every ?? 60)}` }[r.when];
+    const then = { glow: 'GLOWS', bubbles: 'BUBBLES', spin: 'SPINS', jump: 'JUMPS', flash: 'FLASHES', feed: 'LETS OUT FOOD', call: 'CALLS THE FISH', scare: 'SCARES THE FISH', sparkle: 'SPARKLES', snow: 'LETS SNOW FALL', sound: 'SOUNDS', dim: 'DIMS THE LIGHT', pearl: 'GIVES A PEARL', clean: 'CLEANS THE WATER' }[r.then];
     parts.push(`${then} ${when}`);
   }
   return parts.join(', ');
 };
 
+const everyWords = (sec: number): string => (sec >= 120 ? `${Math.round(sec / 60)} MINUTES` : sec >= 60 ? 'MINUTE' : `${sec} SECONDS`);
+
+/** A count kept for the day, by the tank's local day: whether there is room for one more, which it then takes. */
+const daily = (s: WorldState, key: 'modCrumbs' | 'modPearls' | 'modCleans', cap: number): boolean => {
+  const L = s.ledger as WorldState['ledger'] & Partial<Record<typeof key, { day: number; n: number }>>;
+  const day = Math.floor((s.simTime + s.tzOffsetMin * 60_000) / 86_400_000);
+  const kept = L[key];
+  if (!kept || kept.day !== day) L[key] = { day, n: 0 };
+  if (L[key]!.n >= cap) return false;
+  L[key]!.n += 1;
+  return true;
+};
+
+/** A pearl from a wished thing, at most one a day from all of them. Whether it gave one. */
+export const modPearl = (s: WorldState): boolean => {
+  if (!daily(s, 'modPearls', MOD_PEARLS_A_DAY)) return false;
+  s.pearls += 1;
+  s.ledger.pearlsEarned.mod = (s.ledger.pearlsEarned.mod ?? 0) + 1;
+  return true;
+};
+
+/** A quick clean from a wished thing: a little less ammonia, nitrite and algae, at most three a day. Whether it cleaned. */
+export const modClean = (s: WorldState): boolean => {
+  if (!daily(s, 'modCleans', MOD_CLEANS_A_DAY)) return false;
+  const w = s.water;
+  w.ammonia *= 0.8;
+  w.nitrite *= 0.8;
+  w.algae = clamp(w.algae - 0.03, 0.01, 1);
+  return true;
+};
+
 /** Lets out one crumb of food at a place across the tank, if the day's crumbs are not used up; whether it did. */
 export const modCrumb = (s: WorldState, fx: number, fy: number): boolean => {
-  const L = s.ledger as WorldState['ledger'] & { modCrumbs?: { day: number; n: number } };
-  const day = Math.floor((s.simTime + s.tzOffsetMin * 60_000) / 86_400_000);
-  if (!L.modCrumbs || L.modCrumbs.day !== day) L.modCrumbs = { day, n: 0 };
-  if (L.modCrumbs.n >= MOD_CRUMBS_A_DAY) return false;
-  L.modCrumbs.n += 1;
+  if (!daily(s, 'modCrumbs', MOD_CRUMBS_A_DAY)) return false;
+  const L = s.ledger;
   const value = 0.004;
   s.nextId += 1;
   s.pellets.push({ id: s.nextId, fx: clamp(fx, 0.03, 0.97), fy: clamp01(fy), vy: 0.03, value, floatUntil: s.simTime, settledAt: null });
@@ -153,6 +206,10 @@ export const modCrumb = (s: WorldState, fx: number, fy: number): boolean => {
 export const stepMods = (s: WorldState, dtSec: number): void => {
   if (!s.decor.some((d) => d.kind === 'wish')) return;
   const fish = s.fish;
+  const h = dtSec / 3600;
+  // Cleaning and feeding the plants, all things together, count as much as one thing doing it fully.
+  let cleans = 0;
+  let grows = 0;
   for (const d of s.decor) {
     const m = modOf(s, d);
     if (!m) continue;
@@ -168,5 +225,27 @@ export const stepMods = (s: WorldState, dtSec: number): void => {
       // A calming thing takes up to a tenth of the stress away an hour nearby; an unsettling one adds as much.
       fish.stress = clamp01(fish.stress - (m.calm * 0.1 * dtSec) / 3600);
     }
+    cleans += m.cleans ?? 0;
+    grows += m.grows ?? 0;
   }
+  if (cleans > 0) {
+    // A filter at full strength takes about a quarter of the ammonia and nitrite an hour, and keeps algae down.
+    const k = Math.min(1, cleans);
+    const w = s.water;
+    w.ammonia *= Math.exp(-0.3 * k * h);
+    w.nitrite *= Math.exp(-0.3 * k * h);
+    w.algae = clamp(w.algae - 0.01 * k * h, 0.01, 1);
+  }
+  if (grows > 0) {
+    // A fertiliser adds up to half again to the plants' growth by day.
+    const k = Math.min(1, grows);
+    const lit = nightOf(s) < 0.5 ? 1 : 0;
+    for (const p of s.plants) p.growth = Math.min(1.6, p.growth + 0.003 * k * lit * p.health * h);
+  }
+};
+
+/** 0 by day, 1 by night, by the tank's light hours (as world.nightness has it, which this module cannot import). */
+const nightOf = (s: WorldState): number => {
+  const hour = (((s.simTime / 3_600_000 + s.tzOffsetMin / 60) % 24) + 24) % 24;
+  return hour >= 8 && hour < 20 ? 0 : 1;
 };

@@ -190,7 +190,13 @@ const stubMod = (offer: string): { mod?: unknown } => {
   if (has(/skull|bones|skeleton/)) return { mod: { appeal: -0.6, calm: -0.3 } };
   if (has(/lamp|lantern|glow|light|candle/)) return { mod: { glow: 0.8, motion: { kind: 'sway', speed: 0.3 }, calm: 0.6, rules: [{ when: 'near', then: 'flash', seconds: 2 }] } };
   if (has(/volcano|geyser|bubbl/)) return { mod: { bubbles: 0.5, current: { dir: 'up', strength: 0.5 }, rules: [{ when: 'tap', then: 'bubbles', seconds: 4 }] } };
-  if (has(/chest|treasure/)) return { mod: { rules: [{ when: 'touch', then: 'bubbles', seconds: 3 }, { when: 'tap', then: 'jump', seconds: 2 }] } };
+  if (has(/chest|treasure|loot/)) return { mod: { particles: { kind: 'sparkle', amount: 0.3 }, rules: [{ when: 'touch', then: 'bubbles', seconds: 3 }, { when: 'touch', then: 'pearl', seconds: 1 }, { when: 'tap', then: 'jump', seconds: 2 }] } };
+  if (has(/clock|watch|timer/)) return { mod: { rules: [{ when: 'every', every: 60, then: 'jump', seconds: 2 }, { when: 'every', every: 60, then: 'sound', seconds: 1 }] } };
+  if (has(/castle|palace|fort/)) return { mod: { rules: [{ when: 'night', then: 'glow', seconds: 20 }, { when: 'touch', then: 'sparkle', seconds: 3 }] } };
+  if (has(/pagoda|temple|shrine/)) return { mod: { calm: 0.7, particles: { kind: 'sparkle', amount: 0.2 } } };
+  if (has(/driftwood|log|root/)) return { mod: { grows: 0.6 } };
+  if (has(/anchor/)) return { mod: { cleans: 0.4 } };
+  if (has(/poster|map|sign/)) return { mod: { rules: [{ when: 'tap', then: 'dim', seconds: 3 }] } };
   if (has(/fan|pump|propeller|filter/)) return { mod: { motion: { kind: 'spin', speed: 0.7 }, current: { dir: 'right', strength: 0.7 } } };
   if (has(/feeder|dispenser/)) return { mod: { feeds: 30, appeal: 0.6, rules: [{ when: 'tap', then: 'feed', seconds: 1 }] } };
   if (has(/windmill|wheel|spinner|pinwheel/)) return { mod: { motion: { kind: 'spin', speed: 0.5 } } };

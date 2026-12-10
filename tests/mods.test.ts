@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { advance, createWorld } from '../src/world/world';
 import { judge, recordWish } from '../src/world/wishes';
-import { MOD_CRUMBS_A_DAY, describeMod, modCrumb, setModsEnabled, stepMods, validMod } from '../src/world/mods';
+import { MOD_CRUMBS_A_DAY, describeMod, modClean, modCrumb, modPearl, setModsEnabled, stepMods, validMod } from '../src/world/mods';
 
 afterEach(() => setModsEnabled(false));
 
@@ -116,5 +116,64 @@ describe('what a mod does in the world', () => {
     fish.lastFx = 0.9;
     stepMods(s, 3600);
     expect(fish.stress).toBeCloseTo(0.4, 6);
+  });
+});
+
+describe('the wider vocabulary', () => {
+  it('accepts drifting, specks, cleaning, plant feeding and timed rules, held to their ranges', () => {
+    setModsEnabled(true);
+    const m = validMod(
+      {
+        motion: { kind: 'drift', speed: 0.4 },
+        particles: { kind: 'snow', amount: 5 },
+        cleans: 2,
+        grows: 0.5,
+        rules: [
+          { when: 'every', every: 3, then: 'sound', seconds: 1 },
+          { when: 'touch', then: 'pearl', seconds: 1 },
+          { when: 'tap', then: 'dim', seconds: 4 },
+          { when: 'every', then: 'clean', seconds: 1 },
+        ],
+      },
+      'thing',
+    )!;
+    expect(m.motion).toEqual({ kind: 'drift', speed: 0.4 });
+    expect(m.particles).toEqual({ kind: 'snow', amount: 1 });
+    expect(m.cleans).toBe(1);
+    expect(m.grows).toBe(0.5);
+    expect(m.rules).toEqual([
+      { when: 'every', every: 10, then: 'sound', seconds: 1 },
+      { when: 'touch', then: 'pearl', seconds: 1 },
+      { when: 'tap', then: 'dim', seconds: 4 },
+      { when: 'every', every: 60, then: 'clean', seconds: 1 },
+    ]);
+    expect(describeMod(m)).toBe('DRIFTS TO AND FRO, LETS SNOW FALL, KEEPS THE WATER CLEAN, FEEDS THE PLANTS, SOUNDS EVERY 10 SECONDS, GIVES A PEARL WHEN THE FISH TOUCHES IT, DIMS THE LIGHT WHEN YOU TAP IT, CLEANS THE WATER EVERY MINUTE');
+  });
+
+  it('gives at most one pearl and three quick cleans a day, however many things ask', () => {
+    const s = world();
+    const pearls = s.pearls;
+    for (let i = 0; i < 5; i++) modPearl(s);
+    expect(s.pearls).toBe(pearls + 1);
+    s.water.ammonia = 1;
+    for (let i = 0; i < 6; i++) modClean(s);
+    expect(s.water.ammonia).toBeCloseTo(0.8 ** 3, 9);
+    s.simTime += 86_400_000;
+    expect(modPearl(s)).toBe(true);
+  });
+
+  it('cleans the water and feeds the plants an hour at a time, counting all things as one at most', () => {
+    setModsEnabled(true);
+    const s = world();
+    s.wishes.push({ id: 720, kind: 'decor', name: 'FILTER', sprite: ['##'], price: 0, asked: 'a filter', t: s.simTime, source: 'dev', mod: { cleans: 1, grows: 1 } });
+    s.wishes.push({ id: 721, kind: 'decor', name: 'FILTER TWO', sprite: ['##'], price: 0, asked: 'another filter', t: s.simTime, source: 'dev', mod: { cleans: 1 } });
+    s.decor.push({ id: 722, kind: 'wish', wishId: 720, fx: 0.4, seed: 720, scale: 1, z: 0 }, { id: 723, kind: 'wish', wishId: 721, fx: 0.6, seed: 721, scale: 1, z: 0 });
+    s.water.ammonia = 1;
+    const plant = s.plants[0];
+    plant.growth = 0.5;
+    plant.health = 1;
+    stepMods(s, 3600);
+    expect(s.water.ammonia).toBeCloseTo(Math.exp(-0.3), 6);
+    expect(plant.growth).toBeCloseTo(0.503, 6);
   });
 });
