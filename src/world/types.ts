@@ -1,3 +1,4 @@
+import type { ModSpec } from './mods';
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
 import type { WishSound } from '../audio/presets';
@@ -192,6 +193,8 @@ export interface Decor {
   lift?: number;
   /** How large the owner made it, as a factor on its own size; 1 when never changed. */
   size?: number;
+  /** When a wished thing that feeds last let out a crumb, by the tank's clock (see world/mods.ts). */
+  modFedAt?: number;
   /** How far the owner turned it, in radians, positive clockwise on the screen; 0 when never turned. */
   angle?: number;
 }
@@ -240,6 +243,8 @@ export interface WishItem {
   art?: string;
   /** A second frame for things that move, such as a screen. */
   frame2?: string[];
+  /** What the thing does besides how it looks, where mods are on (see world/mods.ts). */
+  mod?: ModSpec;
   /** Pearls to buy a decoration or thing; foods and games are free. */
   price: number;
   /** What the owner asked for, in their words, kept for the report. */

@@ -22,6 +22,8 @@ export default defineConfig({
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
     // SANDBOX=1 builds the sandbox: a tank whose fish is already grown (npm run build:sandbox).
     __SANDBOX__: JSON.stringify(process.env.SANDBOX === '1'),
+    // MODS=1 turns on mods, wished things that do more than look (see src/world/mods.ts): the prototype, not the site.
+    __MODS__: JSON.stringify(process.env.MODS === '1'),
   },
   server: { host: true, port: 5173 },
   // Only the project's own tests; reviews keep scratch copies of older code under scripts/.

@@ -21,6 +21,21 @@ import type { FishFacts } from '../world/wishes';
 import { LIBRARY } from '../art/library';
 import { examplesFor } from '../art/choose';
 import { CORAL_TYPES } from '../art/coral';
+import { modsEnabled } from '../world/mods';
+
+/** How the mind may describe what a decor or a thing does, where mods are on (see world/mods.ts). */
+const MOD_LINES = [
+  '- mod: only for a decor or a thing, what it does in the tank besides how it looks, as JSON; leave it out for a thing that just stands there. Any of:',
+  '  "motion": {"kind": "bob" | "sway" | "spin" | "pulse", "speed": 0 to 1}',
+  '  "glow": 0 to 1, a soft light round it, brighter at night',
+  '  "bubbles": 0 to 1, bubbles rising from its top',
+  '  "current": {"dir": "up" | "down" | "left" | "right" | "away" | "toward", "strength": 0 to 1}, water it moves, carrying the fish and the food near it',
+  '  "feeds": minutes between crumbs of food it lets out, 10 to 240',
+  '  "appeal": -1 (the fish keeps away) to 1 (it calls the fish over now and then)',
+  '  "calm": -1 (it unsettles the fish) to 1 (it calms the fish near it)',
+  '  "rules": up to four of {"when": "near" | "touch" | "tap" | "night" | "day" | "feeding", "then": "glow" | "bubbles" | "spin" | "jump" | "flash" | "feed" | "call" | "scare", "seconds": 1 to 20}; "near" and "touch" are the fish coming near it or touching it, "tap" the owner tapping it',
+  '  Give only what such a thing would do, as the owner named it: a lava lamp glows, sways a little and calms; a volcano bubbles; a treasure chest might open in bubbles when the fish touches it; a statue does nothing.',
+];
 import type { Drawing } from '../art/shapes';
 
 export interface WishAsk {
@@ -124,6 +139,7 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     ...SMART_IDS.map((id) => `  "${id}": ${SMART_WORDS[id]}`),
     '  A "screen" or a "frame" needs its "clear" screen or picture.',
     `- coral: only for a decor that is a coral, its kind, one of ${CORAL_TYPES.map((t) => `"${t}"`).join(', ')}; otherwise "none". The tank grows a coral by itself from its kind, so for a coral give art "coral" and no shapes.`,
+    ...(modsEnabled() ? MOD_LINES : []),
     '',
     'LIBRARY, the tank\'s own drawings, by id (usual kind): the words each goes by',
     ...libraryLines(),

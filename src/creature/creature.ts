@@ -229,6 +229,23 @@ export class Creature {
     }
   }
 
+  /** Carries the whole fish by (dx, dy) tank pixels, keeping its shape, as a current a wished thing makes does. */
+  carry(dx: number, dy: number): void {
+    const body = this.body;
+    if (!body || body.airborne) return;
+    body.x += dx;
+    body.y += dy;
+    for (const j of body.joints) {
+      j.x += dx;
+      j.y += dy;
+    }
+  }
+
+  /** A wished thing calls the fish over to it, or frightens it off, by its own rules. */
+  onThing(kind: 'call' | 'scare', p: Pt, z: number, s: WorldState, g: TankGeom, scene: TankScene): void {
+    if (this.body && s.fish?.alive) this.brain.onThing(kind, p, z, this.body, this.senses(s, g, scene, null, null));
+  }
+
   /** The owner has just offered the fish something. */
   onAsked(s: WorldState): void {
     if (this.body) this.brain.onAsked(nightness(s));

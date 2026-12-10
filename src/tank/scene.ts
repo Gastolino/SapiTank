@@ -380,12 +380,37 @@ export const pelletY = (g: TankGeom, s: Pick<WorldState, 'fish' | 'wishes'>, p: 
   return clamp(y, g.surfaceY + 2 + half, g.gravelY - 1 - half);
 };
 
+/** How a modded decoration looks this frame (see tank/mods.ts). */
+export interface ModLook {
+  /** Pixels it is lifted, its extra turn in radians and its size as a factor. */
+  lift: number;
+  turn: number;
+  scale: number;
+  /** Its light, 0 to 1, and whether it flashes this frame. */
+  glow: number;
+  flash: boolean;
+  /** Where it stands, in tank pixels, as placed. */
+  box: { x0: number; y0: number; x1: number; y1: number };
+}
+
 export class TankScene {
   time = 0;
   /** A decoration the owner is arranging, not drawn where it stood while its copy is moved about. */
   hiddenDecor: number | null = null;
   /** The decoration being placed or arranged, drawn in its layer as it will stand. */
   previewDecor: Decor | null = null;
+  /**
+   * How a modded decoration looks this frame, beyond where it stands: lifted, turned, resized,
+   * glowing or flashing (see tank/mods.ts); null leaves every decoration as it stands.
+   */
+  modLook: ((d: Decor) => ModLook | null) | null = null;
+  private modScratch = new Raster(1, 1);
+
+  /** A bubble rising from a point in the tank, as from a wished thing that gives them off. */
+  emitBubble(x: number, y: number, z: number): void {
+    const r = Math.random() < 0.6 ? 0 : 1;
+    this.bubbles.push({ x: x + (Math.random() - 0.5) * 2, y, r, vy: 12 + Math.random() * 9, phase: Math.random() * 6.28, z: clamp01(z * 0.8 + Math.random() * 0.2), surfaced: null, linger: 0.2 + Math.random() * 0.3 });
+  }
   bubbles: Bubble[] = [];
   motes: Mote[] = [];
   ripples: Ripple[] = [];
@@ -668,6 +693,47 @@ export class TankScene {
 
   /** Draws one decoration; the page also draws the one being placed with it, before it is in the tank. */
   drawDecor(r: Raster, g: TankGeom, d: Decor, s: WorldState): void {
+    const look = this.modLook?.(d) ?? null;
+    if (look) return this.drawModded(r, g, d, s, look);
+    this.drawDecorAsIs(r, g, d, s);
+  }
+
+  /**
+   * A modded decoration as it looks this frame: a soft light round it first, then the thing
+   * turned and resized as its motion has it, lifted by drawing it aside and copying it up, and a
+   * flash over it.
+   */
+  private drawModded(r: Raster, g: TankGeom, d: Decor, s: WorldState, look: ModLook): void {
+    const shown: Decor = { ...d, angle: (d.angle ?? 0) + look.turn, size: (d.size ?? 1) * look.scale };
+    const box = look.box;
+    if (look.glow > 0) {
+      const cx = (box.x0 + box.x1) / 2;
+      const cy = (box.y0 + box.y1) / 2;
+      const rx = (box.x1 - box.x0) / 2 + 3 + 5 * look.glow;
+      const ry = (box.y1 - box.y0) / 2 + 3 + 5 * look.glow;
+      // Light fading outward in the dither's steps: dense at the thing, gone at the edge.
+      r.ellipseFn(cx, cy, rx, ry, (x, y, u, v) => {
+        const k = Math.sqrt(u * u + v * v);
+        return dither(x, y, Math.round(10 * look.glow * (1 - k))) ? INK : -1;
+      });
+    }
+    if (look.lift === 0) this.drawDecorAsIs(r, g, shown, s);
+    else {
+      const sc = this.modScratch;
+      if (sc.w !== r.w || sc.h !== r.h) sc.resize(r.w, r.h);
+      sc.clear(CLEAR);
+      this.drawDecorAsIs(sc, g, shown, s);
+      const dy = -Math.round(look.lift);
+      for (let y = 0; y < sc.h; y++)
+        for (let x = 0; x < sc.w; x++) {
+          const v = sc.px[y * sc.w + x] as Pixel;
+          if (v !== CLEAR) r.seti(x, y + dy, v);
+        }
+    }
+    if (look.flash) for (let y = Math.floor(box.y0) - 2; y <= box.y1 + 2; y++) for (let x = Math.floor(box.x0) - 2; x <= box.x1 + 2; x++) if (dither(x, y, 6)) r.seti(x, y, INK);
+  }
+
+  private drawDecorAsIs(r: Raster, g: TankGeom, d: Decor, s: WorldState): void {
     if (d.kind === 'wish') {
       const item = s.wishes.find((w) => w.id === d.wishId);
       if (item) this.drawWishDecor(r, g, d, item, s);

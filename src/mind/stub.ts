@@ -134,6 +134,8 @@ const find = (offer: string): { entry?: ArtEntry; drawn?: Drawn; phrase: string 
 const LIKES: Record<WishKind, RegExp> = { food: /\bgreedy\b/, game: /\bplayful\b/, decor: /\bshy\b/, thing: /\bcurious\b/ };
 
 /** The stand-in's judgement of the offer in a wish prompt, in the JSON Claude is asked for. */
+import { modsEnabled } from '../world/mods';
+
 export const stubJudge = (prompt: string): unknown => {
   const line = /^OFFER: (".*")$/m.exec(prompt);
   let offer = '';
@@ -169,7 +171,33 @@ export const stubJudge = (prompt: string): unknown => {
     sound: keywordSound(name, kind),
     smart: keywordSmart(name, kind) ?? 'none',
     ...(coral === 'any' ? {} : { coral: coral ?? 'none' }),
+    ...(modsEnabled() && !coral ? stubMod(offer) : {}),
   };
+};
+
+/**
+ * The stand-in's mod for a thing, by words in the offer, as Claude might describe what it does:
+ * a lamp glows and calms, a volcano or a chest bubbles, a fan or a pump moves the water, a
+ * feeder feeds, a windmill spins, a flag sways, a bell calls the fish when tapped.
+ */
+const stubMod = (offer: string): { mod?: unknown } => {
+  const has = (re: RegExp) => re.test(offer);
+  if (has(/lighthouse|beacon/)) return { mod: { glow: 0.6, rules: [{ when: 'night', then: 'flash', seconds: 6 }, { when: 'near', then: 'glow', seconds: 4 }] } };
+  if (has(/jelly|medusa/)) return { mod: { motion: { kind: 'bob', speed: 0.4 }, glow: 0.4, rules: [{ when: 'touch', then: 'scare', seconds: 2 }] } };
+  if (has(/shipwreck|wreck/)) return { mod: { bubbles: 0.3, appeal: 0.5, rules: [{ when: 'touch', then: 'bubbles', seconds: 4 }] } };
+  if (has(/clam|scallop|shell/)) return { mod: { rules: [{ when: 'tap', then: 'feed', seconds: 1 }, { when: 'tap', then: 'jump', seconds: 1 }] } };
+  if (has(/octopus|squid|kraken/)) return { mod: { motion: { kind: 'sway', speed: 0.6 }, current: { dir: 'away', strength: 0.4 } } };
+  if (has(/skull|bones|skeleton/)) return { mod: { appeal: -0.6, calm: -0.3 } };
+  if (has(/lamp|lantern|glow|light|candle/)) return { mod: { glow: 0.8, motion: { kind: 'sway', speed: 0.3 }, calm: 0.6, rules: [{ when: 'near', then: 'flash', seconds: 2 }] } };
+  if (has(/volcano|geyser|bubbl/)) return { mod: { bubbles: 0.5, current: { dir: 'up', strength: 0.5 }, rules: [{ when: 'tap', then: 'bubbles', seconds: 4 }] } };
+  if (has(/chest|treasure/)) return { mod: { rules: [{ when: 'touch', then: 'bubbles', seconds: 3 }, { when: 'tap', then: 'jump', seconds: 2 }] } };
+  if (has(/fan|pump|propeller|filter/)) return { mod: { motion: { kind: 'spin', speed: 0.7 }, current: { dir: 'right', strength: 0.7 } } };
+  if (has(/feeder|dispenser/)) return { mod: { feeds: 30, appeal: 0.6, rules: [{ when: 'tap', then: 'feed', seconds: 1 }] } };
+  if (has(/windmill|wheel|spinner|pinwheel/)) return { mod: { motion: { kind: 'spin', speed: 0.5 } } };
+  if (has(/flag|plant|weed|kelp/)) return { mod: { motion: { kind: 'sway', speed: 0.5 } } };
+  if (has(/bell|chime/)) return { mod: { rules: [{ when: 'tap', then: 'call', seconds: 2 }, { when: 'feeding', then: 'spin', seconds: 2 }] } };
+  if (has(/shark|monster|scary/)) return { mod: { appeal: -0.8, calm: -0.5, rules: [{ when: 'near', then: 'scare', seconds: 2 }] } };
+  return {};
 };
 
 /**

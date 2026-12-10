@@ -179,7 +179,8 @@ export const turnRows = (rows: string[], angle: number, bury = false): string[] 
   while (left < right && !band.some((r) => solid(r[left]))) left++;
   while (right > left && !band.some((r) => solid(r[right]))) right--;
   const made = band.map((r) => r.slice(left, right + 1));
-  if (kept.size > 12) kept.delete(kept.keys().next().value!);
+  // A spinning thing comes round through about fifty turnings; they are kept, so it is drawn from them.
+  if (kept.size > 64) kept.delete(kept.keys().next().value!);
   kept.set(key, made);
   return made;
 };

@@ -44,6 +44,7 @@ import { layerOf } from './types';
 import { genomeOf, inheritGenome } from './genome';
 import { effectiveAbilities, fadeAbilities, fadeLevel, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import { emptyBottle, stepBottle } from './bottle';
+import { stepMods } from './mods';
 import { NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralStands, coralTypeOf, plantCoral, stepCorals } from './coral';
 import { CORAL_LAST_STAGE } from '../art/coral';
 import type {
@@ -659,6 +660,7 @@ const step = (s: WorldState, dt: number, ctx: StepContext): void => {
   if (ctx.ownerPresent) notePresence(s, dt, ctx.speed ?? 1);
   runAutoCare(s);
   stepPellets(s, dt);
+  stepMods(s, dt);
   const waste = stepFish(s, h, ctx);
   stepChemistry(s, h, waste);
   trackDayWater(s, h);

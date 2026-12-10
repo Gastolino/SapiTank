@@ -50,6 +50,8 @@ import type { TankGeom } from './tank/geom';
 import { Creature } from './creature/creature';
 import type { PointerView } from './creature/brain';
 import { Hud } from './ui/hud';
+import { ModRuntime } from './tank/mods';
+import { MODS_BUILD, describeMod, setModsEnabled } from './world/mods';
 import type { DecorEdit, EditAction, HudCommand } from './ui/hud';
 import { Sheet } from './ui/sheet';
 import { FLAG_TAGS, FlagStore, describeBehaviour, takeSnapshot } from './dev/flags';
@@ -235,6 +237,9 @@ const TOOLBAR_UI_HEIGHT = 27;
 const STATUS_UI_HEIGHT = 18;
 
 const hud = new Hud(handleCommand);
+// Mods, wished things that do more than look, are on only in a build that turns them on (the prototype).
+setModsEnabled(MODS_BUILD);
+const mods = new ModRuntime();
 const sheet = new Sheet();
 // Sound starts at the owner's first tap or click, and stops while the page is hidden.
 sound.attach();
@@ -1097,6 +1102,9 @@ function editCommand(a: EditAction): void {
       else if (e.origin === 'stored') res = placeStored(world, e.storedIndex ?? -1, d.fx, d.z, d.lift, look);
       else res = buyWish(world, d.wishId ?? -1, d.fx, d.z, d.lift ?? 0, look);
       hud.toast(res.text);
+      // In a build with mods, the owner is told what the thing does, the first time it goes in.
+      const what = res.ok && e.origin !== 'existing' && d.kind === 'wish' ? describeMod(world.wishes.find((w) => w.id === d.wishId)?.mod) : '';
+      if (what) hud.toast(`THE ${e.name} ${what}.`, 7);
       hud.edit = null;
       save(storage, world);
       return;
@@ -1223,6 +1231,8 @@ function tankTap(x: number, y: number): void {
   }
   // A smart thing, such as a radio, opens its sheet instead of knocking.
   if (smart.tapAt(world, x, y)) return;
+  // A wished thing with tap rules answers the tap by them.
+  if (mods.tap(x, y, world, geom, scene, creature)) return;
   // A thing that sounds answers a tap as well as the glass does.
   const hit = thingAt(x, y);
   if (hit?.kind === 'decor') soundFeed.tapThing(hit.id);
@@ -1640,6 +1650,7 @@ const frame = (now: number): void => {
   if (pendingTeach && (pendingTeach.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingTeach.bornAt)) cancelTeach();
   beginEdit();
   scene.previewDecor = hud.edit?.draft ?? null;
+  scene.modLook = (d) => mods.look(world, d);
   scene.hiddenDecor = hud.edit?.origin === 'existing' ? hud.edit.draft.id : null;
   creature.sync(world, geom, scene);
   if (pendingArrival !== null && creature.body && world.fish?.alive) {
@@ -1686,6 +1697,7 @@ const frame = (now: number): void => {
   }
   talk.tick(world);
   scene.update(dt, world, geom);
+  mods.update(dt, world, geom, scene, creature);
   soundFeed.frame({ world, scene, creature, geom, game, out });
   smart.frame({
     world,

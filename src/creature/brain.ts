@@ -213,7 +213,7 @@ const nudgeDip = (t: number, W: number): number => {
 };
 
 /** Why the fish started a behaviour: the end of the last one, a better option, or an event. */
-export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish' | 'speck';
+export type Trigger = 'done' | 'better' | 'tap-fright' | 'tap-curious' | 'drag' | 'game' | 'food-found' | 'death' | 'wish' | 'speck' | 'mod';
 
 export interface Decision {
   t: number;
@@ -408,6 +408,22 @@ export class Brain {
       return 'curious';
     }
     return 'ignored';
+  }
+
+  /**
+   * A wished thing with rules of its own calls the fish to come and look at it, or frightens it
+   * off. A fish playing, eating, in its hole or asleep is left as it is.
+   */
+  onThing(kind: 'call' | 'scare', p: Pt, z: number, body: FishBody, s: Senses): void {
+    if (this.current === 'dead' || this.current === 'play' || this.current === 'eat' || this.current === 'toy' || this.den || (this.current === 'rest' && s.night > 0.5)) return;
+    if (kind === 'scare') {
+      this.fear = clamp01(this.fear + 0.45);
+      this.threat = { x: p.x, y: p.y };
+      this.force('startle', 'mod', body, s);
+      return;
+    }
+    this.poi = { key: 'mod', x: p.x, y: p.y, kind: 'tap', cover: false, z: z > 0.5 ? 1 : 0 };
+    this.force('investigate', 'mod', body, s, true);
   }
 
   /**
