@@ -8,5 +8,5 @@
   { "id": "g07", "sha": "388a26a", "title": "Never on its head; tank draws back", "note": "The floor rule may tilt it only 40 degrees; the view draws back as the fish grows.", "zoomOut": true },
   { "id": "g08", "sha": "6d4a70f", "title": "End-on drawing", "note": "Straight at rest, eyes from the front, a swaying tail line from behind.", "zoomOut": true },
   { "id": "g09", "sha": "49ab2f2", "title": "Open face", "note": "The face as a thin rim with half-moon eyes.", "zoomOut": true },
-  { "id": "latest", "sha": "HEAD", "title": "Latest: posture held", "note": "A grown fish's body arcs from its heading instead of sagging behind it.", "zoomOut": true }
+  { "id": "latest", "sha": "HEAD", "title": "Latest: posture held", "note": "A grown fish's body arcs from its heading instead of sagging behind it. The view shows the tank bought again.", "zoomOut": false }
 ]

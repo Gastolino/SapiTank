@@ -7,7 +7,7 @@ import { clamp, clamp01, dist } from './util/math';
 import { CLEAR, INK, PAPER, Raster } from './render/raster';
 import { blitToImageData, cssColor, paletteFor } from './render/palette';
 import type { Palette } from './render/palette';
-import { hungerOf, lengthFor, tankTier } from './world/biology';
+import { hungerOf, tankTier } from './world/biology';
 import { SAVE_KEY, loadOrCreate, save, wipe } from './world/save';
 import { SANDBOX, sandboxWorld } from './world/sandbox';
 import { ServerStorage } from './site/serverStorage';
@@ -750,20 +750,6 @@ probe.style.cssText =
   'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)';
 document.body.appendChild(probe);
 
-/**
- * How many tank pixels the screen's shorter side shows: the tank's own size, or more once the fish
- * has grown to need it, three body lengths, so a grown fish keeps room to swim in and the view
- * draws back from it as it grows. Taken in steps of 30 pixels, so the layout does not shift with
- * every day's growth. The tank the fish feels (its room, its cramp) is still the tank bought.
- */
-const viewShort = (s: WorldState, shortPx: number): number => {
-  const tier = tankTier(s).short;
-  const len = s.fish ? lengthFor(s.fish.growth) : 0;
-  // Never so far out that a tank pixel is a single device pixel: at least two, unless the tank bought is already that fine.
-  const finest = Math.floor(shortPx / 2);
-  return Math.max(tier, Math.min(finest, Math.ceil((len * 3) / 30) * 30));
-};
-
 const resize = (): void => {
   const dpr = window.devicePixelRatio || 1;
   const cw = Math.max(1, Math.floor(window.innerWidth * dpr));
@@ -790,7 +776,8 @@ const resize = (): void => {
   const inset = Math.ceil(((parseFloat(cs.paddingBottom) || 0) * dpr) / uiScale);
   safeBottom = Math.max(inset + 3, Math.ceil((25 * dpr) / uiScale)) - 3;
 
-  tankScale = Math.max(1, Math.round(Math.min(cw, ch) / viewShort(world, Math.min(cw, ch))));
+  // The screen's shorter side shows the tank bought; a fish that outgrows it needs a bigger tank.
+  tankScale = Math.max(1, Math.round(Math.min(cw, ch) / tankTier(world).short));
   const tw = Math.ceil(cw / tankScale);
   const th = Math.ceil(ch / tankScale);
   // The toolbar is 22 UI pixels tall with a margin; the gravel starts above it.
