@@ -20,6 +20,7 @@ import { drawBottle } from './bottle';
 import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
 import { drawingRows, foodArtSize } from '../art/look';
+import { drawCompanions, drawLive } from './companions';
 import { drawCoralArt, frontStands, markCoralLines } from './coral';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
@@ -374,7 +375,7 @@ export const foodRows = (s: Pick<WorldState, 'fish'>, item: WishItem): string[] 
  */
 export const pelletY = (g: TankGeom, s: Pick<WorldState, 'fish' | 'wishes'>, p: Pellet): number => {
   const y = toY(g, p.fy);
-  const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
+  const item = p.look !== undefined && !p.live ? s.wishes.find((w) => w.id === p.look) : undefined;
   if (!item) return y;
   const half = foodRows(s, item).length / 2;
   return clamp(y, g.surfaceY + 2 + half, g.gravelY - 1 - half);
@@ -588,6 +589,7 @@ export class TankScene {
     for (const d of holesLast(s)) if (d.z > 0.5 && d.id !== this.hiddenDecor) this.drawDecor(sc, g, d, s);
     if (this.previewDecor && this.previewDecor.z > 0.5) this.drawDecor(sc, g, this.previewDecor, s);
     for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at, s);
+    drawCompanions(sc, g, s, 1, this.time);
     const lines = this.lines;
     r.drawHazed(sc, BACK_HAZE, undefined, (x, y) => lines[y * sc.w + x] === 1);
   }
@@ -610,6 +612,11 @@ export class TankScene {
     for (const p of s.pellets) {
       const x = Math.round(toX(g, p.fx));
       const y = Math.round(pelletY(g, s, p));
+      // Live food is drawn as it lives, a few pixels wriggling, whatever its picture on the "?" page.
+      if (p.live) {
+        drawLive(r, p.live, x, y, this.time, p.id);
+        continue;
+      }
       const item = p.look !== undefined ? s.wishes.find((w) => w.id === p.look) : undefined;
       if (item) {
         const rows = foodRows(s, item);
@@ -630,6 +637,7 @@ export class TankScene {
       }
     }
     for (const one of snails) if (!hidden.includes(one)) this.drawSnail(r, g, one.n, one.at, s);
+    drawCompanions(r, g, s, 0, this.time);
   }
 
   /** The corners where the back glass meets the side glass and the floor, dotted and faint. */

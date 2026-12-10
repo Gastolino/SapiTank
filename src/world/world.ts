@@ -45,6 +45,7 @@ import { genomeOf, inheritGenome } from './genome';
 import { effectiveAbilities, fadeAbilities, fadeLevel, noAbilities, practiseFromBurst, practiseFromGame } from './abilities';
 import { emptyBottle, stepBottle } from './bottle';
 import { stepMods } from './mods';
+import { nudgeCompanion, stepCompanions, stepLive } from './companions';
 import { NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralStands, coralTypeOf, plantCoral, stepCorals } from './coral';
 import { CORAL_LAST_STAGE } from '../art/coral';
 import type {
@@ -661,6 +662,7 @@ const step = (s: WorldState, dt: number, ctx: StepContext): void => {
   runAutoCare(s);
   stepPellets(s, dt);
   stepMods(s, dt);
+  stepCompanions(s, dt);
   const waste = stepFish(s, h, ctx);
   stepChemistry(s, h, waste);
   trackDayWater(s, h);
@@ -792,6 +794,11 @@ const runAutoCare = (s: WorldState): void => {
 const stepPellets = (s: WorldState, dt: number): void => {
   const keep = [];
   for (const p of s.pellets) {
+    // Live food moves by itself, and goes by itself when it is not eaten in time.
+    if (p.live) {
+      if (stepLive(s, p, dt)) keep.push(p);
+      continue;
+    }
     if (s.simTime < p.floatUntil) {
       p.fx = clamp(p.fx + Math.sin(s.simTime / 1700 + p.id) * 0.0006 * Math.min(dt, 2), 0.02, 0.98);
       keep.push(p);
@@ -1266,6 +1273,8 @@ export const retracted = (s: WorldState, n: Snail): boolean => s.simTime < (n.re
  * whether the nudge landed: a snail already in its shell is left alone.
  */
 export const nudgeSnail = (s: WorldState, id: number): boolean => {
+  // The fish nudges a companion as it nudges a snail.
+  if (!s.snails.some((x) => x.id === id)) return nudgeCompanion(s, id);
   const n = s.snails.find((x) => x.id === id);
   const fish = s.fish;
   if (!n || !fish?.alive || retracted(s, n)) return false;
@@ -1391,6 +1400,8 @@ export const dropFood = (s: WorldState, fx: number, look?: number): string | nul
   // Flakes fall as a pinch of crumbs; a wished food, each piece as big as a drawing, falls as two or
   // three pieces spread wider, so they do not pile on one another as they sink. The meal is the same.
   const count = look !== undefined ? 2 + Math.floor(stageIdx / 2) : 3 + stageIdx;
+  // Live food falls as it lives: a fly floats on the surface a long while, the rest set off at once.
+  const live = look !== undefined ? s.wishes.find((w) => w.id === look)?.live : undefined;
   const spread = look !== undefined ? 0.09 : 0.035;
   const value = mealSize(growth) / count;
   for (let i = 0; i < count; i++) {
@@ -1403,6 +1414,7 @@ export const dropFood = (s: WorldState, fx: number, look?: number): string | nul
       floatUntil: s.simTime + range(s.rng, 2000, 9000),
       settledAt: null,
       ...(look !== undefined ? { look } : {}),
+      ...(live ? { live, born: s.simTime } : {}),
     });
   }
   recordFeedTime(s);

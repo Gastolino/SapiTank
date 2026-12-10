@@ -1,3 +1,4 @@
+import type { Companion, CompanionSpec, LiveKind } from './companions';
 import type { ModSpec } from './mods';
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
@@ -133,6 +134,9 @@ export interface Pellet {
   settledAt: number | null;
   /** The wished food this pellet is, by wish id, drawn with its sprite; absent for flakes. */
   look?: number;
+  /** Live food: how it moves (see world/companions.ts), and when it was dropped. */
+  live?: LiveKind;
+  born?: number;
 }
 
 export type PlantSpecies = 'stem' | 'sword' | 'carpet';
@@ -245,6 +249,12 @@ export interface WishItem {
   frame2?: string[];
   /** What the thing does besides how it looks, where mods are on (see world/mods.ts). */
   mod?: ModSpec;
+  /** A small animal that lives in the tank, for a decor that is one, where companions are on (see world/companions.ts). */
+  companion?: CompanionSpec;
+  /** It has been released into the tank once, so releasing it again is free. */
+  released?: boolean;
+  /** A food that is alive and moves, and how. */
+  live?: LiveKind;
   /** Pearls to buy a decoration or thing; foods and games are free. */
   price: number;
   /** What the owner asked for, in their words, kept for the report. */
@@ -553,6 +563,8 @@ export interface WorldState {
   egg: EggState | null;
   plants: Plant[];
   snails: Snail[];
+  /** The fish's companions: small animals living in the tank (see world/companions.ts); older saves have none. */
+  companions?: Companion[];
   decor: Decor[];
   /** Humps of gravel the fish has built, a few at most; vacuuming the gravel levels them. */
   mounds: Mound[];

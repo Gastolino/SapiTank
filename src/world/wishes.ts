@@ -24,6 +24,8 @@ import { CORAL_LAST_STAGE, coralBySeed, coralFromWords, coralThumb, isCoralType 
 import type { CoralType } from '../art/coral';
 import { CORAL_STAGE_DAYS, NO_FLOOR, coralAtBack, coralFits, coralStageAt, coralTypeOf, plantCoral } from './coral';
 import { validMod } from './mods';
+import { validCompanion, validLive } from './companions';
+import type { CompanionSpec, LiveKind } from './companions';
 import type { ModSpec } from './mods';
 
 export { wishesOpen } from './world';
@@ -89,6 +91,9 @@ export interface Judgement {
   coral?: CoralType | 'any';
   /** What it does besides how it looks, as code accepted it, where mods are on. */
   mod?: ModSpec;
+  /** A small animal for the tank, or a food that is alive, as code accepted them. */
+  companion?: CompanionSpec;
+  live?: LiveKind;
 }
 
 export type Judged = { ok: true; j: Judgement } | { ok: false; why: 'unclear' | 'unsafe' };
@@ -515,6 +520,8 @@ export const judge = (raw: unknown, offer: string): Judged => {
   const coral = kind === 'decor' ? coralAnswer(o.coral, offer, pic.art) : null;
   // A coral grows by its own rules; anything else may do what the mind described, as code accepts it.
   const mod = coral ? null : validMod(o.mod, kind);
+  const companion = coral ? null : validCompanion(o.companion, kind);
+  const live = validLive(o.live, kind);
   // A TV or a picture frame drawn without a screen gets one cut into its body, so it has somewhere to show a picture.
   const screen = soundAndSmart({ name, ident, kind }, { ...(sound ? { sound } : {}), ...(smart !== undefined ? { smart } : {}) }).smart?.kind;
   if (pic.drawing && (screen === 'screen' || screen === 'frame')) {
@@ -540,6 +547,8 @@ export const judge = (raw: unknown, offer: string): Judged => {
       ...(smart !== undefined ? { smart } : {}),
       ...(coral ? { coral } : {}),
       ...(mod ? { mod } : {}),
+      ...(companion ? { companion } : {}),
+      ...(live ? { live } : {}),
     },
   };
 };
@@ -708,6 +717,8 @@ export const recordWish = (s: WorldState, offer: string, raw: unknown, source: W
     source,
     ...(wanted ? { wanted: true } : {}),
     ...(j.mod && !coral ? { mod: j.mod } : {}),
+    ...(j.companion && !coral ? { companion: j.companion } : {}),
+    ...(j.live ? { live: j.live } : {}),
     ...soundAndSmart({ name: j.name, ident: k, kind: j.kind }, j),
   };
   s.wishes.push(item);

@@ -48,7 +48,8 @@ export type HudCommand =
   | { kind: 'describe-game' }
   | { kind: 'stop-describing' }
   | { kind: 'forget-game'; id: number }
-  | { kind: 'edit'; action: EditAction };
+  | { kind: 'edit'; action: EditAction }
+  | { kind: 'release'; id: number };
 
 /** What the placing controls ask: resize, turn, put it down, give up, or take it out of the tank. */
 export type EditAction = 'bigger' | 'smaller' | 'turn-left' | 'turn-right' | 'place' | 'cancel' | 'take-out';
@@ -348,6 +349,12 @@ export class Hud {
   private useWish(w: WishItem, s: WorldState): void {
     if (w.kind === 'food') return this.startFeeding(w.id);
     if (w.kind === 'game') return this.command({ kind: 'start-game', id: 'bubble-tap', skin: w.id });
+    // A companion is let into the tank, not placed: it goes where it likes.
+    if (w.companion) {
+      this.clearModes();
+      this.panel = 'none';
+      return this.command({ kind: 'release', id: w.id });
+    }
     if (s.decor.some((d) => d.wishId === w.id)) return this.toast(`THE ${w.name} IS IN THE TANK. TAKE IT OUT TO MOVE IT.`);
     const stored = s.stored.findIndex((i) => i.wishId === w.id);
     this.clearModes();

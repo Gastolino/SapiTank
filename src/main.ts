@@ -27,6 +27,7 @@ import {
   nameFish,
   nightness,
   placeStored,
+  newId,
   wishHasHole,
   adjustDecor,
   decorLayer,
@@ -52,6 +53,8 @@ import type { PointerView } from './creature/brain';
 import { Hud } from './ui/hud';
 import { ModRuntime } from './tank/mods';
 import { MODS_BUILD, describeMod, setModsEnabled } from './world/mods';
+import { releaseCompanion } from './world/companions';
+import { companionAt } from './tank/companions';
 import type { DecorEdit, EditAction, HudCommand } from './ui/hud';
 import { Sheet } from './ui/sheet';
 import { FLAG_TAGS, FlagStore, describeBehaviour, takeSnapshot } from './dev/flags';
@@ -1251,6 +1254,12 @@ const hudTime = (): number => hudClock;
 
 function handleCommand(c: HudCommand): void {
   if (c.kind === 'edit') return editCommand(c.action);
+  if (c.kind === 'release') {
+    const res = releaseCompanion(world, c.id, 0.3 + Math.random() * 0.4, tankTier(world).maxSnails, () => newId(world));
+    hud.toast(res.text);
+    if (res.ok) save(storage, world);
+    return;
+  }
   switch (c.kind) {
     case 'feed-mode':
       return;
@@ -1861,6 +1870,10 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
         return { ...mods.state, dim: mods.dim };
       },
       boxOf: (id: number) => mods.boxOf(id),
+    },
+    /** Where each companion is drawn, in tank pixels, with the water's surface and gravel rows for comparison. */
+    get companionSpots() {
+      return { surfaceY: geom.surfaceY, gravelY: geom.gravelY, w: geom.w, spots: (world.companions ?? []).map((c) => ({ kind: c.kind, z: c.z, p: +c.p.toFixed(3), ...companionAt(geom, world, c) })) };
     },
     /** Drops a wished food, by its id, as FEED does with it chosen. */
     feedWith: (look: number, fx: number) => dropFood(world, fx, look),

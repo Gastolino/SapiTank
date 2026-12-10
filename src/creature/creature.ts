@@ -27,9 +27,11 @@ import {
   wantsFood,
   wishesOpen,
 } from '../world/world';
-import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, toX, toXAt } from '../tank/geom';
+import { BACK_SCALE, floorAt, fromXAt, leftAt, rightAt, scaleAt, surfaceAt, toX, toXAt } from '../tank/geom';
 import type { TankGeom } from '../tank/geom';
 import { BACK_HAZE, moundShape, pelletY, snailPlace } from '../tank/scene';
+import { companionAt } from '../tank/companions';
+import { companionsMeet, liveDodge } from '../world/companions';
 import type { TankScene } from '../tank/scene';
 import { inHole, openingNeed, rockShape, wishShape } from '../tank/shapes';
 import { frontStands, sliceInk } from '../tank/coral';
@@ -291,6 +293,14 @@ export class Creature {
       }
     }
     body.update(dt, cmd, senses.bounds, this.time);
+    // Companions and live food mind the fish's snout: they dart off, stand their ground, or jerk away.
+    if (fish.alive && body.z <= 1 && ((s.companions?.length ?? 0) > 0 || s.pellets.some((p) => p.live))) {
+      const k = clamp01(body.z);
+      const top = surfaceAt(g, k) + 3;
+      const fy = clamp01((body.y - top) / Math.max(1, floorAt(g, k) - 1 - top));
+      companionsMeet(s, fromXAt(g, body.x, k), fy, body.z);
+      liveDodge(s, fromXAt(g, body.x, 0), clamp01((body.y - g.surfaceY - 2) / Math.max(1, g.gravelY - g.surfaceY - 3)));
+    }
     // The floor of the layer the body is in now, for the drawing to rest on.
     this.floorNow = floorAt(g, clamp01(body.z));
     if (fish.alive) {
@@ -415,6 +425,12 @@ export class Creature {
       const shape = rockShape(g, d);
       pois.push({ key: `rock:${d.id}`, x: shape.cx, y: shape.base - shape.H * 0.6, kind: 'rock', cover: true, z });
       if (shape.hole) pois.push({ key: `hole:${d.id}`, x: shape.hole.x, y: shape.hole.y, kind: 'hole', cover: true, z, hole: shape.hole, fits: fits(shape.hole) });
+    }
+    // Companions are watched and nudged as snails are; one darting off is not there to watch.
+    for (const c of s.companions ?? []) {
+      if (c.kind === 'strider') continue;
+      const at = companionAt(g, s, c);
+      pois.push({ key: `snail:${c.id}`, x: at.x, y: at.y, kind: 'snail', cover: false, z: c.z >= 0.5 ? 1 : 0, id: c.id, retracted: c.mode === 'flee' });
     }
     for (const n of s.snails) {
       const at = snailPlace(g, n, s);

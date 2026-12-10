@@ -124,13 +124,28 @@ Some requests are natural and cannot be expressed today. Each would need a new p
 | Owner asks for | What it would need |
 |---|---|
 | a portal, a teleporter | A second linked thing, and a way to move the fish between them without breaking its body; the movement rules make this the hardest. |
-| a pet snail, shrimp or a friend fish that lives | Spawning creatures: the snails exist, but a mod adding them needs a cap and a cost, and a friend fish is a second animal the game does not have. |
+| a friend fish that lives | A second fish is a second animal with the fish's whole body and mind; the companions below are the small animals the tank can hold. |
 | paint the fish, make it faster, give it a hat | Changing the fish itself; its look comes from its genome and its care by design, so this would cut against how the fish grows. |
 | a heater, a thermometer | The water's temperature exists but the simulation does not act on it yet; a heater would be decoration until it does. |
 | a game: a racetrack, a maze, a ball pit | Games are their own kind with their own parts (the teaching games); a mod could hand over to them, but the game parts would have to grow first. |
 | a radio that plays my playlist, a screen with my photos | The smart things already do this outside mods, and a mod can sit on top of them; anything that reaches the owner's own accounts goes through the smart things, never a mod. |
 | change the day length, make it always night | World rules shared by every tank and by the server's catch-up; a mod could dim the light for a moment, but changing the clock would change the fish's sleep and the owner's care. |
 | something that grows over days | A mod with stages, as the corals have; the vocabulary has no memory of age yet. |
+
+## Companions and live food
+
+Beside mods, an offer may now bring a small animal to live in the tank, or a food that is alive. Claude chooses from a fixed list; code checks it as it checks a mod.
+
+| Part | What it is | Range |
+|---|---|---|
+| `companion` on a decor | `animal`: `crab` (scuttles sideways along the gravel; a bold one raises its claws at the fish), `shrimp` (picks at the gravel, hops off when startled), `starfish` (creeps slowly over the floor and the glass), `beetle` (a diving beetle: swims, and goes up for air now and then), `strider` (a water strider skating in darts on the surface), `seahorse` (drifts upright and clings to the plants); `temper` shy, bold or busy; `diet` algae, leftovers or none; `count` 1 to 3 | |
+| `live` on a food | `worm` (sinks wriggling, then wriggles on the gravel), `larva` (wriggles up to the surface and down again), `flea` (hops about as it sinks, as daphnia), `fly` (floats twitching on the surface) | |
+
+- **Releasing:** a companion is let into the tank from its "?" page, not placed; it goes where it likes. The owner pays its price the first time; one that has died can be let in again for nothing.
+- **Room:** companions share the snails' room for small creatures, so the first tank holds six in all, snails included, and a bigger tank more.
+- **Living:** each eats by its diet, starves after four days without it and dies, and the owner is told; one that eats nothing lives on as long as the tank does. Their lives run in the world's own code, so they go on while the owner is away.
+- **The fish:** a curious fish watches companions as it watches snails, a bold one nudges them, and they dart off, or a bold crab stands its ground. A companion is a friend and is never eaten.
+- **Live food:** it dodges the fish's snout in short jerks, so the fish hunts it, and is eaten as food is; what is not eaten burrows into the gravel, hatches or flies away, and never fouls the water as flakes do.
 
 ## How to read a mod in the sandbox
 

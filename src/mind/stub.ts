@@ -172,7 +172,30 @@ export const stubJudge = (prompt: string): unknown => {
     smart: keywordSmart(name, kind) ?? 'none',
     ...(coral === 'any' ? {} : { coral: coral ?? 'none' }),
     ...(modsEnabled() && !coral ? stubMod(offer) : {}),
+    ...(modsEnabled() && !coral && kind === 'decor' ? stubCompanion(offer) : {}),
+    ...(modsEnabled() && kind === 'food' ? stubLive(offer) : {}),
   };
+};
+
+/** The stand-in's companion for a small animal offered as a friend, by its name. */
+const stubCompanion = (offer: string): { companion?: unknown } => {
+  if (/statue|ornament|figure|toy/.test(offer)) return {};
+  if (/crab/.test(offer)) return { companion: { animal: 'crab', temper: 'bold', diet: 'leftovers', count: 1 } };
+  if (/shrimp|prawn/.test(offer)) return { companion: { animal: 'shrimp', temper: 'busy', diet: 'algae', count: 3 } };
+  if (/starfish|sea star/.test(offer)) return { companion: { animal: 'starfish', temper: 'shy', diet: 'algae', count: 1 } };
+  if (/seahorse|sea horse|sea dragon/.test(offer)) return { companion: { animal: 'seahorse', temper: 'shy', diet: 'leftovers', count: 1 } };
+  if (/beetle|bug/.test(offer)) return { companion: { animal: 'beetle', temper: 'busy', diet: 'leftovers', count: 2 } };
+  if (/strider|skater|skimmer/.test(offer)) return { companion: { animal: 'strider', temper: 'shy', diet: 'none', count: 2 } };
+  return {};
+};
+
+/** The stand-in's live food, by the food's name. */
+const stubLive = (offer: string): { live?: string } => {
+  if (/mosquito|larva/.test(offer)) return { live: 'larva' };
+  if (/blood ?worm|worm|grub/.test(offer)) return { live: 'worm' };
+  if (/daphnia|flea|cyclops|brine|artemia|sea monkey|live shrimp/.test(offer)) return { live: 'flea' };
+  if (/fly|gnat|cricket|grasshopper/.test(offer)) return { live: 'fly' };
+  return {};
 };
 
 /**
