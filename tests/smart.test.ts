@@ -174,7 +174,7 @@ describe('station links for the radio', () => {
 describe('picture links for the frame', () => {
   it('accepts an https image link and nothing else', () => {
     expect(parseImageLink('https://example.org/cat.JPG?size=2')).toEqual({ ok: true, source: { url: 'https://example.org/cat.JPG?size=2' } });
-    for (const ok of ['a.jpeg', 'a.png', 'a.gif', 'a.webp']) expect(parseImageLink(`https://example.org/${ok}`).ok).toBe(true);
+    for (const ok of ['a.jpeg', 'a.png', 'a.gif', 'a.webp', 'a.avif']) expect(parseImageLink(`https://example.org/${ok}`).ok).toBe(true);
     for (const bad of [
       'http://example.org/cat.jpg',
       'https://example.org/cat.svg',
@@ -184,10 +184,20 @@ describe('picture links for the frame', () => {
       'data:image/png;base64,AAAA',
       'https://u:p@example.org/a.png',
       'https://example.org/a".png',
-      'example.org/a.png',
     ])
       expect(parseImageLink(bad).ok).toBe(false);
     expect(frame.restore({ url: 'http://example.org/a.png' })).toBeNull();
+  });
+
+  it('takes a pasted link as the owner meant it', () => {
+    const u = 'https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Mona_Lisa.jpg/250px-Mona_Lisa.jpg.webp';
+    for (const pasted of [u, `${u}\u200b`, `\u200e${u}`, `<${u}>`, `"${u}"`, `\u201c${u}\u201d`, `${u}.`, ` ${u} `, u.replace('https://', '')])
+      expect(parseImageLink(pasted)).toEqual({ ok: true, source: { url: u } });
+  });
+
+  it('leaves a picture host that names no file ending to the loading', () => {
+    expect(parseImageLink('https://images.example.com/photo-123?w=800&fm=jpg').ok).toBe(true);
+    expect(parseImageLink('https://example.org/pictures/42').ok).toBe(true);
   });
 });
 
