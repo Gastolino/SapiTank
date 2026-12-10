@@ -14,7 +14,7 @@ import type { Decor, EggState, Mound, Plant, Snail, WishItem, WorldState } from 
 import { isLightOn, dirtOf } from '../world/world';
 import { floorAt, leftAt, rightAt, scaleAt, snailPos, surfaceAt, toX, toXAt, toY } from './geom';
 import type { TankGeom } from './geom';
-import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, wishShape, wishTop } from './shapes';
+import { SNAIL_ROOM, inHole, openingNeed, outlineTopAt, rockShape, rockTopAt, turnRows, wishShape, wishTop } from './shapes';
 import type { Hole, RockShape } from './shapes';
 import { drawBottle } from './bottle';
 import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
@@ -365,6 +365,10 @@ interface TapRing {
 
 export class TankScene {
   time = 0;
+  /** A decoration the owner is arranging, not drawn where it stood while its copy is moved about. */
+  hiddenDecor: number | null = null;
+  /** The decoration being placed or arranged, drawn in its layer as it will stand. */
+  previewDecor: Decor | null = null;
   bubbles: Bubble[] = [];
   motes: Mote[] = [];
   ripples: Ripple[] = [];
@@ -537,7 +541,8 @@ export class TankScene {
     const snails = s.snails.filter((n) => n.z >= 0.5).map((n) => ({ n, at: snailPlace(g, n, s) }));
     const hidden = snails.filter(({ n, at }) => behindWish(g, s, n, at, 1));
     for (const { n, at } of hidden) this.drawSnail(sc, g, n, at, s);
-    for (const d of holesLast(s)) if (d.z > 0.5) this.drawDecor(sc, g, d, s);
+    for (const d of holesLast(s)) if (d.z > 0.5 && d.id !== this.hiddenDecor) this.drawDecor(sc, g, d, s);
+    if (this.previewDecor && this.previewDecor.z > 0.5) this.drawDecor(sc, g, this.previewDecor, s);
     for (const one of snails) if (!hidden.includes(one)) this.drawSnail(sc, g, one.n, one.at, s);
     const lines = this.lines;
     r.drawHazed(sc, BACK_HAZE, undefined, (x, y) => lines[y * sc.w + x] === 1);
@@ -551,7 +556,8 @@ export class TankScene {
     for (const { n, at } of hidden) this.drawSnail(r, g, n, at, s);
     // A coral colony's stands stand deeper than what is on the front gravel, so they are drawn first.
     for (const sl of frontStands(g, s)) drawCoralArt(r, sl.art, sl.x0, sl.y0);
-    for (const d of holesLast(s)) if (d.z <= 0.5) this.drawDecor(r, g, d, s);
+    for (const d of holesLast(s)) if (d.z <= 0.5 && d.id !== this.hiddenDecor) this.drawDecor(r, g, d, s);
+    if (this.previewDecor && this.previewDecor.z <= 0.5) this.drawDecor(r, g, this.previewDecor, s);
     for (const p of s.plants) if (p.z <= 0.5 && !p.front) this.drawPlant(r, g, p);
     this.drawAerator(r, g);
     drawBottle(r, g, bottleOf(s));
@@ -644,7 +650,8 @@ export class TankScene {
     r.draw(this.gravel, 0, 0);
   }
 
-  private drawDecor(r: Raster, g: TankGeom, d: Decor, s: WorldState): void {
+  /** Draws one decoration; the page also draws the one being placed with it, before it is in the tank. */
+  drawDecor(r: Raster, g: TankGeom, d: Decor, s: WorldState): void {
     if (d.kind === 'wish') {
       const item = s.wishes.find((w) => w.id === d.wishId);
       if (item) this.drawWishDecor(r, g, d, item, s);
@@ -693,7 +700,8 @@ export class TankScene {
       return;
     }
     // A thing drawn as rows with a second frame moves between them; one drawn in shapes stands as it is.
-    const frame = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : shape.rows;
+    const second = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : null;
+    const frame = second ? (Math.abs(d.angle ?? 0) > 1e-3 ? turnRows(second, d.angle ?? 0, item.kind !== 'thing') : second) : shape.rows;
     // A thing drawn in shapes has a dark rim, so its light outline reads against the gravel and the plants.
     if (item.drawing) drawHalo(r, frame, shape.x0, shape.y0);
     this.drawSprite(r, frame, shape.x0, shape.y0, shape.px, false);

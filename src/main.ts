@@ -3,8 +3,8 @@
  * passed while the owner was away, and runs the frame loop that ties the
  * world, the fish, the scene, the mini-games and the controls together.
  */
-import { clamp01, dist } from './util/math';
-import { CLEAR, Raster } from './render/raster';
+import { clamp, clamp01, dist } from './util/math';
+import { CLEAR, INK, PAPER, Raster } from './render/raster';
 import { blitToImageData, cssColor, paletteFor } from './render/palette';
 import type { Palette } from './render/palette';
 import { hungerOf, tankTier } from './world/biology';
@@ -12,7 +12,7 @@ import { SAVE_KEY, loadOrCreate, save, wipe } from './world/save';
 import { SANDBOX, sandboxWorld } from './world/sandbox';
 import { ServerStorage } from './site/serverStorage';
 import type { ServerBoot } from './site/serverStorage';
-import type { WorldState } from './world/types';
+import type { Decor, WorldState } from './world/types';
 import {
   advance,
   buy,
@@ -27,6 +27,10 @@ import {
   nameFish,
   nightness,
   placeStored,
+  wishHasHole,
+  adjustDecor,
+  decorLayer,
+  itemLabel,
   recordGame,
   recordTap,
   removeDecor,
@@ -38,7 +42,7 @@ import {
 } from './world/world';
 import { TankScene } from './tank/scene';
 import { floorAt, fromX, fromXAt, makeGeom, scaleAt, toX, toXAt } from './tank/geom';
-import { openingNeed, rockShape, wishShape } from './tank/shapes';
+import { SIZE_MIN, openingNeed, rockShape, wishShape } from './tank/shapes';
 import { CoralSides, drawCoralArt, frontStands, sliceNear } from './tank/coral';
 import { CORAL_TYPES, isCoralType } from './art/coral';
 import { CORAL_STAGE_DAYS } from './world/coral';
@@ -46,7 +50,7 @@ import type { TankGeom } from './tank/geom';
 import { Creature } from './creature/creature';
 import type { PointerView } from './creature/brain';
 import { Hud } from './ui/hud';
-import type { HudCommand } from './ui/hud';
+import type { DecorEdit, EditAction, HudCommand } from './ui/hud';
 import { Sheet } from './ui/sheet';
 import { FLAG_TAGS, FlagStore, describeBehaviour, takeSnapshot } from './dev/flags';
 import { buildReport, reportToShortText, reportToText } from './dev/report';
@@ -840,6 +844,11 @@ canvas.addEventListener('pointerdown', (e) => {
     uy: u.y,
   });
   pointer.ui = hud.pointerDown(u.x, u.y);
+  if (hud.edit && !pointer.ui) {
+    // Grabbed where the finger is, so the thing moves with it rather than jumping under it.
+    const a = editAnchor(hud.edit);
+    hud.edit.grab = { dx: a.x - t.x, dy: a.y - t.y };
+  }
 });
 
 canvas.addEventListener('pointermove', (e) => {
@@ -854,6 +863,11 @@ canvas.addEventListener('pointermove', (e) => {
   if (!pointer.down) pointer.touch = e.pointerType !== 'mouse';
   pointer.lastMove = performance.now();
   if (pointer.down && dist(t.x, t.y, pointer.startX, pointer.startY) > 4) pointer.dragging = true;
+  const ed = hud.edit;
+  if (ed && pointer.down) {
+    if (pointer.ui && ed.turning && !ed.fixed) ed.draft.angle = normalAngle(ed.turning.angle + (u.x - ed.turning.ux) * 0.05);
+    else if (!pointer.ui && pointer.dragging) moveEdit(ed, t.x, t.y, true);
+  }
 });
 
 const release = (e: PointerEvent, cancelled: boolean): void => {
@@ -862,6 +876,10 @@ const release = (e: PointerEvent, cancelled: boolean): void => {
   if (!cancelled && pointer.down && !pointer.ui && !pointer.dragging && quick) tankTap(t.x, t.y);
   pointer.down = false;
   pointer.dragging = false;
+  if (hud.edit) {
+    hud.edit.turning = null;
+    hud.edit.grab = null;
+  }
   if (pointer.touch) pointer.inside = false;
 };
 canvas.addEventListener('pointerup', (e) => release(e, false));
@@ -890,7 +908,7 @@ const hovering = (): boolean =>
   !hud.covers(pointer.ux, pointer.uy);
 
 const pointerView = (): PointerView | null =>
-  pointer.inside && (!pointer.touch || pointer.down)
+  !hud.edit && pointer.inside && (!pointer.touch || pointer.down)
     ? {
         x: pointer.x,
         y: pointer.y,
@@ -936,6 +954,187 @@ function thingAt(x: number, y: number): { kind: 'plant' | 'decor'; id: number } 
   return null;
 }
 
+// ------------------------------------------------------------ placing and arranging
+
+const TURN_STEP = Math.PI / 12;
+const normalAngle = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** Whether a decoration has an opening the fish goes into, which must not shrink below its own size. */
+const hasOpening = (d: Decor): boolean => {
+  if (d.kind === 'cave') return true;
+  return d.kind === 'wish' && wishHasHole(world, d.wishId);
+};
+
+const makeEdit = (origin: DecorEdit['origin'], draft: Decor, storedIndex?: number): DecorEdit => {
+  const item = draft.kind === 'wish' ? world.wishes.find((w) => w.id === draft.wishId) : undefined;
+  return {
+    origin,
+    draft,
+    storedIndex,
+    hung: item?.kind === 'thing',
+    sizeMin: hasOpening(draft) ? 1 : SIZE_MIN,
+    name: itemLabel(world, draft),
+    turning: null,
+    grab: null,
+    fixed: !!item?.coral,
+  };
+};
+
+/**
+ * Turns a choice to place something into the placing controls: a rock from the shop, a stored
+ * rock, cave or wished thing, or a wished decoration or thing, which then appears in the middle
+ * of the tank. Plants are still placed with a tap.
+ */
+function beginEdit(): void {
+  if (hud.edit) return;
+  const mid = 0.5;
+  if (hud.placing === 'rock') {
+    hud.placing = null;
+    hud.edit = makeEdit('shop', { id: -1, kind: 'rock', fx: mid, seed: 1 + Math.floor(Math.random() * 1e9), scale: 0.8 + Math.random() * 0.5, z: 0 });
+    return;
+  }
+  if (hud.placingStored !== null) {
+    const i = hud.placingStored;
+    const item = world.stored[i];
+    if (!item || item.kind === 'plant') return;
+    hud.placingStored = null;
+    const z = decorLayer(world, item.kind, item.wishId, 0);
+    const thing = item.kind === 'wish' && world.wishes.find((w) => w.id === item.wishId)?.kind === 'thing';
+    hud.edit = makeEdit(
+      'stored',
+      {
+        id: -1,
+        kind: item.kind,
+        fx: mid,
+        seed: item.seed,
+        scale: item.scale,
+        z,
+        ...(item.wishId !== undefined ? { wishId: item.wishId } : {}),
+        ...(thing ? { lift: item.lift ?? 0.5 } : {}),
+        ...(item.size !== undefined ? { size: item.size } : {}),
+        ...(item.angle !== undefined ? { angle: item.angle } : {}),
+      },
+      i,
+    );
+    return;
+  }
+  if (hud.placingWish !== null) {
+    const item = world.wishes.find((w) => w.id === hud.placingWish);
+    hud.placingWish = null;
+    if (!item || (item.kind !== 'decor' && item.kind !== 'thing')) return;
+    hud.edit = makeEdit('wish', {
+      id: -1,
+      kind: 'wish',
+      fx: mid,
+      seed: item.id,
+      scale: 1,
+      z: decorLayer(world, 'wish', item.id, 0),
+      wishId: item.id,
+      ...(item.kind === 'thing' ? { lift: 0.5 } : {}),
+    });
+  }
+}
+
+/** Where the thing being placed stands, in tank pixels: the middle of its foot, or of its height on the back glass. */
+const editAnchor = (e: DecorEdit): { x: number; y: number } => {
+  const d = e.draft;
+  const k = d.z > 0.5 ? 1 : 0;
+  const top = floorAt(geom, 1);
+  const y = e.hung ? top - clamp01(d.lift ?? 0.5) * Math.max(1, top - geom.surfaceY) : floorAt(geom, k);
+  return { x: toXAt(geom, d.fx, k), y };
+};
+
+/**
+ * Moves the thing being placed to a point in the tank: across, and up or down between the front
+ * gravel and the floor behind it, or up and down the back glass for a hung thing. A drag keeps
+ * the thing where it was grabbed; a tap puts it right there.
+ */
+function moveEdit(e: DecorEdit, x: number, y: number, dragged: boolean): void {
+  const gx = x + (dragged && e.grab ? e.grab.dx : 0);
+  const gy = y + (dragged && e.grab ? e.grab.dy : 0);
+  const d = e.draft;
+  const top = floorAt(geom, 1);
+  if (e.hung) {
+    d.z = 1;
+    d.lift = clamp(clamp01((top - gy) / Math.max(1, top - geom.surfaceY)), 0.15, 0.8);
+  } else {
+    // Nearer the floor behind than the front gravel, it goes to the back; caves and homes stay there.
+    const between = (top + floorAt(geom, 0)) / 2;
+    d.z = decorLayer(world, d.kind, d.wishId, gy < between ? 1 : 0);
+  }
+  d.fx = clamp(fromXAt(geom, gx, d.z > 0.5 ? 1 : 0), 0.08, 0.92);
+}
+
+function editCommand(a: EditAction): void {
+  const e = hud.edit;
+  if (!e) return;
+  const d = e.draft;
+  switch (a) {
+    case 'bigger':
+    case 'smaller': {
+      if (e.fixed) return;
+      const step = a === 'bigger' ? 0.1 : -0.1;
+      d.size = Math.round(clamp((d.size ?? 1) + step, e.sizeMin, 2.5) * 10) / 10;
+      return;
+    }
+    case 'turn-left':
+    case 'turn-right':
+      if (e.fixed) return;
+      d.angle = normalAngle((d.angle ?? 0) + (a === 'turn-left' ? -TURN_STEP : TURN_STEP));
+      return;
+    case 'cancel':
+      hud.edit = null;
+      return;
+    case 'take-out':
+      if (e.origin === 'existing') hud.toast(removeDecor(world, d.id));
+      hud.edit = null;
+      return;
+    case 'place': {
+      const look = { size: d.size, angle: d.angle };
+      let res: { ok: boolean; text: string };
+      if (e.origin === 'existing') res = { ok: true, text: adjustDecor(world, d.id, { fx: d.fx, z: d.z, lift: d.lift, ...look }) };
+      else if (e.origin === 'shop') res = buy(world, 'rock', d.fx, d.z, { ...look, seed: d.seed, scale: d.scale });
+      else if (e.origin === 'stored') res = placeStored(world, e.storedIndex ?? -1, d.fx, d.z, d.lift, look);
+      else res = buyWish(world, d.wishId ?? -1, d.fx, d.z, d.lift ?? 0, look);
+      hud.toast(res.text);
+      hud.edit = null;
+      save(storage, world);
+      return;
+    }
+  }
+}
+
+/** Corner marks round the thing being placed, so it reads as picked up. */
+function drawEditMarks(e: DecorEdit): void {
+  const d = e.draft;
+  let box: { x0: number; y0: number; x1: number; y1: number };
+  if (d.kind === 'wish') {
+    const item = world.wishes.find((w) => w.id === d.wishId);
+    if (!item) return;
+    const sh = wishShape(geom, d, item, openingNeed(world.fish));
+    box = { x0: sh.x0, y0: sh.y0, x1: sh.x0 + sh.w * sh.px, y1: sh.y0 + sh.h * sh.px };
+  } else {
+    const sh = rockShape(geom, d);
+    const xs = sh.pts.map((p) => p.x);
+    const ys = sh.pts.map((p) => p.y);
+    box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  }
+  const x0 = Math.round(box.x0) - 2;
+  const y0 = Math.round(box.y0) - 2;
+  const x1 = Math.round(box.x1) + 1;
+  const y1 = Math.round(box.y1) + 1;
+  const L = 3;
+  // Light corners with a dark rim, so they show on gravel and in open water alike.
+  for (const [cx, cy, sx, sy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) {
+    for (let i = 0; i <= L; i++) {
+      tankRaster.seti(cx + sx * i, cy, INK);
+      tankRaster.seti(cx, cy + sy * i, INK);
+      tankRaster.seti(cx + sx * i, cy - sy, PAPER);
+      tankRaster.seti(cx - sx, cy + sy * i, PAPER);
+    }
+  }
+}
+
 function tankTap(x: number, y: number): void {
   if (game) {
     game.tap(x, y);
@@ -948,6 +1147,11 @@ function tankTap(x: number, y: number): void {
     scene.ripple(x);
     hud.feedModeUntil = hudTime() + 8;
     if (msg) hud.toast(msg);
+    return;
+  }
+  if (hud.edit) {
+    // A tap while placing puts the thing there, as a drag would.
+    moveEdit(hud.edit, x, y, false);
     return;
   }
   if (hud.placing || hud.placingStored !== null) {
@@ -991,7 +1195,15 @@ function tankTap(x: number, y: number): void {
       return;
     }
     const hit = thingAt(x, y);
-    hud.toast(!hit ? 'TAP RIGHT ON A ROCK, THE CAVE OR A PLANT.' : hit.kind === 'plant' ? removePlant(world, hit.id) : removeDecor(world, hit.id));
+    if (hit?.kind === 'decor') {
+      const d = world.decor.find((q) => q.id === hit.id);
+      if (d) {
+        hud.clearModes();
+        hud.edit = makeEdit('existing', { ...d });
+        return;
+      }
+    }
+    hud.toast(!hit ? 'TAP RIGHT ON A ROCK, THE CAVE, A WISHED THING OR A PLANT.' : hit.kind === 'plant' ? removePlant(world, hit.id) : removeDecor(world, hit.id));
     return;
   }
   if (hud.trimMode) {
@@ -1023,6 +1235,7 @@ const hudTime = (): number => hudClock;
 // ------------------------------------------------------------ commands
 
 function handleCommand(c: HudCommand): void {
+  if (c.kind === 'edit') return editCommand(c.action);
   switch (c.kind) {
     case 'feed-mode':
       return;
@@ -1423,6 +1636,9 @@ const frame = (now: number): void => {
   // A question out about a fish that has died, or a tank that was replaced, is dropped.
   if (pendingAsk && (pendingAsk.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingAsk.bornAt)) cancelAsk();
   if (pendingTeach && (pendingTeach.world !== world || !world.fish?.alive || world.fish.bornAt !== pendingTeach.bornAt)) cancelTeach();
+  beginEdit();
+  scene.previewDecor = hud.edit?.draft ?? null;
+  scene.hiddenDecor = hud.edit?.origin === 'existing' ? hud.edit.draft.id : null;
   creature.sync(world, geom, scene);
   if (pendingArrival !== null && creature.body && world.fish?.alive) {
     creature.brain.onOwnerArrive(pendingArrival, world.fish.bond);
@@ -1512,6 +1728,7 @@ const frame = (now: number): void => {
   if (wantBehindBottle !== behindBottle && !creature.overlapsBottle(world, geom)) behindBottle = wantBehindBottle;
   if (!atBack && behindBottle) drawBottleOver(tankRaster, geom, bottleOf(world));
   scene.drawForeground(tankRaster, world, geom);
+  if (hud.edit) drawEditMarks(hud.edit);
   // A fish leaping out of the water shows above it, in front of the air the foreground paints there.
   if (creature.aboveWater(geom)) creature.drawAboveWater(tankRaster, world, geom, pointAt);
   if (game) game.draw(tankRaster, geom);
@@ -1641,6 +1858,18 @@ if (import.meta.env.DEV || location.search.includes('debug')) {
     hudPlaceWish: (id: number) => {
       hud.clearModes();
       hud.placingWish = id;
+    },
+    hudPlace: (id: string) => {
+      hud.clearModes();
+      hud.placing = id as typeof hud.placing;
+    },
+    /** The decoration being placed or arranged, and where its foot is drawn, in CSS pixels. */
+    get edit() {
+      const e = hud.edit;
+      if (!e) return null;
+      const a = editAnchor(e);
+      const dpr = window.devicePixelRatio || 1;
+      return { origin: e.origin, draft: { ...e.draft }, foot: { x: (a.x * tankScale) / dpr, y: (a.y * tankScale) / dpr } };
     },
     /**
      * Coral, for checks and pictures: put one of a type in the tank at a stage (0 to 7, full grown by default),

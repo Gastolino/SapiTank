@@ -190,6 +190,10 @@ export interface Decor {
   wishId?: number;
   /** Height above the floor as a fraction of the water, for things hung on the back glass; 0 on the gravel. */
   lift?: number;
+  /** How large the owner made it, as a factor on its own size; 1 when never changed. */
+  size?: number;
+  /** How far the owner turned it, in radians, positive clockwise on the screen; 0 when never turned. */
+  angle?: number;
 }
 
 /** A decoration or a plant the owner took out of the tank, kept to be placed again for free. */
@@ -200,6 +204,9 @@ export interface StoredItem {
   wishId?: number;
   /** Height on the back glass, for a thing hung there. */
   lift?: number;
+  /** The size and turn the owner gave it in the tank, kept for when it is placed again. */
+  size?: number;
+  angle?: number;
   /** For a plant: its kind, its growth and its health, kept while it waits. */
   species?: PlantSpecies;
   growth?: number;

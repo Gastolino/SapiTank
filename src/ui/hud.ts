@@ -11,7 +11,7 @@ import type { Pixel, Raster } from '../render/raster';
 import { MIND_STAGES, SHOP_ITEMS, TANK_TIERS } from '../world/constants';
 import type { ShopId } from '../world/constants';
 import { capacity, enrichmentOf, feedingRegularity, hungerOf, lengthFor, nutritionOf, tankTier } from '../world/biology';
-import type { GameEnd, GameParts, TeachRole, ToyKind, WishItem, WishKind, WorldState } from '../world/types';
+import type { Decor, GameEnd, GameParts, TeachRole, ToyKind, WishItem, WishKind, WorldState } from '../world/types';
 import { END_WORDS, ENDS, FRESH_LESSONS, ROLES, ROLE_WORDS, TAUGHT_LIMIT, TOYS, TOY_WORDS, TREATS_PER_LESSON, playable, stageSentence, stageWords } from '../world/teach';
 import { comfortOf, effectiveStress, hourOfDay, itemLabel, mindStageOf, nextTankPrice, plantCover } from '../world/world';
 import type { Brain } from '../creature/brain';
@@ -47,7 +47,33 @@ export type HudCommand =
   | { kind: 'name-game'; parts: GameParts }
   | { kind: 'describe-game' }
   | { kind: 'stop-describing' }
-  | { kind: 'forget-game'; id: number };
+  | { kind: 'forget-game'; id: number }
+  | { kind: 'edit'; action: EditAction };
+
+/** What the placing controls ask: resize, turn, put it down, give up, or take it out of the tank. */
+export type EditAction = 'bigger' | 'smaller' | 'turn-left' | 'turn-right' | 'place' | 'cancel' | 'take-out';
+
+/**
+ * A decoration being placed or arranged: a copy the owner moves, resizes and turns before it is
+ * put down. A new one comes from the shop, a wish or the store; an existing one stays where it was
+ * until the owner puts it down, hidden while its copy is shown.
+ */
+export interface DecorEdit {
+  origin: 'shop' | 'wish' | 'stored' | 'existing';
+  draft: Decor;
+  storedIndex?: number;
+  /** It hangs on the back glass rather than standing on a floor. */
+  hung: boolean;
+  /** The smallest size it may take: a thing with an opening the fish goes into keeps its own size. */
+  sizeMin: number;
+  name: string;
+  /** A turn being dragged along the arrow: where the press began, in UI pixels, and the angle then. */
+  turning: { ux: number; angle: number } | null;
+  /** Where the copy was grabbed, from its foot, in tank pixels, so a drag does not make it jump. */
+  grab: { dx: number; dy: number } | null;
+  /** A coral grows to its own size and stands upright: it can only be moved. */
+  fixed: boolean;
+}
 
 export type DevAction =
   | 'hatch'
@@ -207,6 +233,8 @@ export class Hud {
   feedLook: number | null = null;
   /** A wished decoration or thing waiting to be placed. */
   placingWish: number | null = null;
+  /** A decoration being placed or arranged with the placing controls, or null. */
+  edit: DecorEdit | null = null;
   /** The food dropped last, which FEED starts with: a wished food, or null for flakes. */
   lastFood: number | null = null;
   /** The bottom of the placing banner in the last frame, where toasts start below it; null with no banner. */
@@ -276,6 +304,7 @@ export class Hud {
     this.feedLook = null;
     this.placingWish = null;
     this.forgetting = false;
+    this.edit = null;
   }
 
   /** Starts dropping food: flakes, or a food the fish wished for. */
@@ -302,7 +331,7 @@ export class Hud {
    */
   covers(x: number, y: number): boolean {
     if (this.panel !== 'none' || this.feedMode || this.trimMode || this.arranging || this.movingBottle || this.forgetting) return true;
-    if (this.placing || this.placingStored !== null || this.placingWish !== null) return true;
+    if (this.placing || this.placingStored !== null || this.placingWish !== null || this.edit) return true;
     return this.hits.some((h) => x >= h.x - 3 && y >= h.y - 3 && x < h.x + h.w + 3 && y < h.y + h.h + 3);
   }
 
@@ -381,7 +410,11 @@ export class Hud {
   }
 
   /** Returns whether the press landed on the HUD. */
+  /** Where the last press landed, in UI pixels. */
+  private pressX = 0;
+
   pointerDown(x: number, y: number): boolean {
+    this.pressX = x;
     for (let i = this.hits.length - 1; i >= 0; i--) {
       const h = this.hits[i];
       if (x >= h.x && y >= h.y && x < h.x + h.w && y < h.y + h.h) {
@@ -430,7 +463,8 @@ export class Hud {
     if (c.game?.lesson) this.drawLessonBar(r, c.game, c);
     else if (c.game) this.drawGameBar(r, c.game, c);
     else this.drawToolbar(r, c);
-    this.drawBanner(r, c);
+    if (this.edit) this.drawEditor(r, c, this.edit);
+    else this.drawBanner(r, c);
     if (c.teach.hint && c.game) this.drawHint(r, c, c.teach.hint);
     // Over an open panel, toasts are drawn last and inverted, so a panel never hides them.
     if (this.panel !== 'none') {
@@ -524,7 +558,7 @@ export class Hud {
       {
         icon: 'shop',
         label: 'SHOP',
-        active: this.panel === 'shop' || !!this.placing || this.placingStored !== null || this.arranging || this.placingWish !== null,
+        active: this.panel === 'shop' || !!this.placing || this.placingStored !== null || this.arranging || this.placingWish !== null || !!this.edit,
         fn: () => this.toggle('shop'),
       },
       { icon: 'kit', label: 'KIT', active: this.panel === 'kit', fn: () => this.toggle('kit') },
@@ -843,6 +877,66 @@ export class Hud {
     drawRows(r, rows, x + Math.floor((size - w * px) / 2), y + Math.floor((size - h * px) / 2), px, fg, bg);
   }
 
+  /**
+   * The placing controls: what is being placed and how to move it at the top, with - and + to
+   * resize it, PLACE and a close button; at the bottom, above the toolbar, a small curved arrow
+   * that turns it, a step a press on either end and freely while the press drags along it.
+   */
+  private drawEditor(r: Raster, c: HudContext, e: DecorEdit): void {
+    const cmd = (action: EditAction) => () => this.onCommand({ kind: 'edit', action });
+    let y = c.safeTop + 22;
+    const head = e.origin === 'existing' ? `${e.name}: DRAG IT TO MOVE IT` : `${e.name}: DRAG IT WHERE IT SHOULD GO`;
+    for (const line of wrap(head, r.w - 16)) {
+      const x = Math.floor((r.w - textWidth(line)) / 2);
+      r.fillRect(x - 2, y - 2, textWidth(line) + 4, CHAR_H + 3, INK);
+      drawText(r, line, x, y, PAPER);
+      y += CHAR_H + 3;
+    }
+    y += 2;
+    const bh = 13;
+    const word = (text: string) => (bx: number, by: number, inv: boolean) => drawText(r, text, bx + 3, by + 3, inv ? PAPER : INK);
+    const pm = (plus: boolean) => (bx: number, by: number, inv: boolean) => {
+      const v = inv ? PAPER : INK;
+      r.fillRect(bx + 3, by + 6, 7, 1, v);
+      if (plus) r.fillRect(bx + 6, by + 3, 1, 7, v);
+    };
+    const size = e.draft.size ?? 1;
+    const parts: { w: number; draw: (x: number) => void }[] = [
+      { w: 13, draw: (x) => this.button(r, x, y, 13, bh, cmd('smaller'), false, pm(false), e.fixed || size <= e.sizeMin + 1e-6, 'SMALLER') },
+      { w: 13, draw: (x) => this.button(r, x, y, 13, bh, cmd('bigger'), false, pm(true), e.fixed || size >= 2.5 - 1e-6, 'BIGGER') },
+    ];
+    if (e.origin === 'existing') parts.push({ w: textWidth('TAKE OUT') + 6, draw: (x) => this.button(r, x, y, textWidth('TAKE OUT') + 6, bh, cmd('take-out'), false, word('TAKE OUT'), false, 'TAKE OUT') });
+    parts.push({ w: textWidth('PLACE') + 6, draw: (x) => this.button(r, x, y, textWidth('PLACE') + 6, bh, cmd('place'), false, word('PLACE'), false, 'PLACE') });
+    parts.push({ w: 13, draw: (x) => this.button(r, x, y, 13, bh, cmd('cancel'), false, (bx, by, inv) => drawIcon(r, 'close', bx + 4, by + 4, inv ? PAPER : INK), false, 'CANCEL') });
+    const gap = 3;
+    let x = Math.floor((r.w - (parts.reduce((a, p) => a + p.w, 0) + gap * (parts.length - 1))) / 2);
+    for (const p of parts) {
+      p.draw(x);
+      x += p.w + gap;
+    }
+    this.bannerBottom = y + bh + 4;
+    if (e.fixed) return;
+    // The turning arrow, small, just above the toolbar: an arc with a head at each end.
+    const aw = 25;
+    const ah = 9;
+    const ax = Math.floor((r.w - aw) / 2);
+    const ay = r.h - c.safeBottom - 22 - 3 - ah - 4;
+    r.fillRect(ax - 1, ay - 1, aw + 2, ah + 2, PAPER);
+    const v = INK;
+    for (let i = 3; i <= aw - 4; i++) {
+      const t = (i - aw / 2) / (aw / 2 - 3);
+      r.seti(ax + i, ay + 2 + Math.round(t * t * 4), v);
+    }
+    // A head at each end of the arc, a small v pointing down along it.
+    for (const ex of [ax + 3, ax + aw - 4]) for (let k = -2; k <= 2; k++) r.seti(ex + k, ay + 6 - Math.abs(k), v);
+    const turn = (dir: -1 | 1) => () => {
+      this.onCommand({ kind: 'edit', action: dir < 0 ? 'turn-left' : 'turn-right' });
+      if (this.edit) this.edit.turning = { ux: this.pressX, angle: this.edit.draft.angle ?? 0 };
+    };
+    this.hit(ax - 4, ay - 4, Math.ceil(aw / 2) + 4, ah + 8, turn(-1), 'TURN LEFT');
+    this.hit(ax + Math.ceil(aw / 2), ay - 4, Math.floor(aw / 2) + 4, ah + 8, turn(1), 'TURN RIGHT');
+  }
+
   private drawBanner(r: Raster, c: HudContext): void {
     let text = '';
     const s = c.world;
@@ -861,7 +955,7 @@ export class Hud {
       text = item ? whereFor(item.kind, item.kind === 'wish' ? wished(item.wishId) : undefined) : GRAVEL;
     } else if (this.placing) text = GRAVEL;
     else if (this.movingBottle) text = 'TAP THE GRAVEL WHERE THE BOTTLE SHOULD LIE';
-    else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A PLANT TO TAKE IT OUT, OR THE BOTTLE TO MOVE IT';
+    else if (this.arranging) text = 'TAP A ROCK, THE CAVE OR A WISHED THING TO MOVE, RESIZE OR TURN IT, A PLANT TO TAKE IT OUT, OR THE BOTTLE TO MOVE IT';
     if (!text) return;
     const lines = wrap(text, r.w - 16);
     let y = c.safeTop + 22;
@@ -1367,7 +1461,7 @@ export class Hud {
       text: `WISHES BEFORE THE MIND WAKES ${s.debug.wishesEarly ? 'ON' : 'OFF'}`,
       onClick: () => this.onCommand({ kind: 'dev', action: 'wishes-early' }),
     });
-    rows.push({ text: c.mind.label, gap: true });
+    if (c.mind.label) rows.push({ text: c.mind.label, gap: true });
     rows.push({ text: 'FOUL THE WATER', onClick: () => this.onCommand({ kind: 'dev', action: 'dirty' }) });
     rows.push({ text: 'KILL THE FISH', onClick: () => this.onCommand({ kind: 'dev', action: 'kill' }), disabled: !s.fish?.alive });
     rows.push({ text: 'START A NEW TANK', onClick: () => this.onCommand({ kind: 'dev', action: 'reset' }) });

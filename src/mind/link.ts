@@ -162,10 +162,8 @@ export class MindLink {
     this.ctl = null;
   }
 
-  /** Where answers come from, for the "?" tab; empty until that is known. */
+  /** A line for the developer's panel when asking is off in this view; otherwise nothing is said. */
   get label(): string {
-    if (this.gate === 'off') return 'ASKING IS OFF IN THIS VIEW.';
-    if (this.gate === 'waiting') return '';
-    return this.source === 'claude' ? 'ANSWERS COME FROM CLAUDE.' : 'ANSWERS COME FROM A STAND-IN FOR CLAUDE.';
+    return this.gate === 'off' ? 'ASKING IS OFF IN THIS VIEW.' : '';
   }
 }
