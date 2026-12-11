@@ -20,13 +20,37 @@ export interface Config {
   secret: string;
   stripe?: { secretKey: string; priceId: string; webhookSecret: string };
   spotify?: { clientId: string; clientSecret: string };
-  /** The key that answers for subscribers, the model for routine questions, and how many a day each owner may ask. */
-  anthropic?: { apiKey: string; model: string; dailyCalls: number };
-  /** How many questions a day an owner's own key may answer, so a stolen session cannot run up their bill (200). */
-  ownKeyDailyCalls?: number;
+  /** The key that answers for subscribers, and a subscriber's daily allowance in units (400): see GEAR_UNITS. */
+  anthropic?: { apiKey: string; dailyUnits: number };
+  /** The model behind each gear of question, whichever key answers; DEFAULT_MODELS where unset. */
+  models?: Partial<Record<Gear, string>>;
+  /** The daily allowance in units of an owner's own key, so a stolen session cannot run up their bill (2000). */
+  ownKeyDailyUnits?: number;
   /** Accounts that see the developer tools in the tank. */
   testers: string[];
 }
+
+/** How hard a question is: the game picks the gear, and the gear picks the model. */
+export type Gear = 'quick' | 'default' | 'complex';
+
+export const GEARS: readonly Gear[] = ['quick', 'default', 'complex'];
+
+/** The models each gear asks unless the server is told otherwise. */
+export const DEFAULT_MODELS: Record<Gear, string> = { quick: 'claude-haiku-5-5', default: 'claude-sonnet-5-5', complex: 'claude-opus-5-5' };
+
+/**
+ * What one question of each gear counts against the daily allowance, in proportion to what the
+ * default models cost per token: Haiku 5.5 at $0.10 and $0.50 a million tokens in and out, Sonnet 5.5
+ * at $2 and $10, Opus 5.5 at $4 and $20. A quick question counts 1, so a subscriber's 400 units
+ * buy 400 quick questions, 20 everyday ones, or any mix of the two.
+ */
+export const GEAR_UNITS: Record<Gear, number> = { quick: 1, default: 20, complex: 40 };
+
+/** How much each gear thinks before it answers: little for a quick question, more for a drawing or a letter. */
+const GEAR_EFFORT: Record<Gear, string> = { quick: 'low', default: 'medium', complex: 'high' };
+
+/** Models that take an effort setting; an older model asked with one would refuse the whole request. */
+const takesEffort = (model: string): boolean => /^claude-(haiku|sonnet|opus|fable|mythos)-5/.test(model) || /^claude-opus-4-[5-8]/.test(model);
 
 export interface Mailer {
   send: (to: string, subject: string, text: string) => Promise<void>;
@@ -532,20 +556,28 @@ export const createApp = (deps: Deps): Hono<Env> => {
     const mind = mindOf(u);
     const key = mind === 'own_key' ? unseal(config.secret, u.api_key_sealed!) : mind ? (config.anthropic?.apiKey ?? null) : null;
     if (!key) return c.json({ error: { code: 'not_granted' } }, 403);
-    const body = (await c.req.json().catch(() => ({}))) as { input?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { input?: unknown; tier?: unknown };
     if (typeof body.input !== 'string' || body.input.length > 20_000) return c.json({ error: { code: 'invalid_request' } }, 400);
-    // Every fish asks a bounded number of questions a day: a subscriber's within what the subscription pays for, and an owner's own key within a cap that limits what a stolen session could spend.
+    // A game from before the gears sends none, and its questions go to the everyday model.
+    const gear = body.tier === undefined ? 'default' : GEARS.find((g) => g === body.tier);
+    if (!gear) return c.json({ error: { code: 'invalid_request' } }, 400);
+    // Every fish asks within a daily allowance: a subscriber's within what the subscription pays for, and an owner's own key within a cap that limits what a stolen session could spend.
+    // A question counts by its gear, so the allowance follows what the questions cost.
     const day = new Date(now()).toISOString().slice(0, 10);
     const used = (db.prepare('SELECT calls FROM mind_calls WHERE user_id = ? AND day = ?').get(u.id, day) as { calls: number } | undefined)?.calls ?? 0;
-    const cap = mind === 'subscription' ? (config.anthropic?.dailyCalls ?? 40) : (config.ownKeyDailyCalls ?? 200);
-    if (used >= cap) return c.json({ error: { code: 'rate_limited', reason: 'usage_limit' } }, 429);
-    db.prepare('INSERT INTO mind_calls (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1').run(u.id, day);
+    const cap = mind === 'subscription' ? (config.anthropic?.dailyUnits ?? 400) : (config.ownKeyDailyUnits ?? 2000);
+    const units = GEAR_UNITS[gear];
+    if (used + units > cap) return c.json({ error: { code: 'rate_limited', reason: 'usage_limit' } }, 429);
+    db.prepare('INSERT INTO mind_calls (user_id, day, calls) VALUES (?, ?, ?) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + excluded.calls').run(u.id, day, units);
+    const model = config.models?.[gear] ?? DEFAULT_MODELS[gear];
     const res = await deps.fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: config.anthropic?.model ?? 'claude-haiku-5-5',
-        max_tokens: 2048,
+        model,
+        // Room for the model's thinking as well as the answer, so a long drawing is not cut off.
+        max_tokens: 8192,
+        ...(takesEffort(model) ? { output_config: { effort: GEAR_EFFORT[gear] } } : {}),
         system: 'Answer with one JSON object only, no prose and no code fence.',
         messages: [{ role: 'user', content: body.input }],
       }),

@@ -12,14 +12,15 @@
  *   RESEND_API_KEY, MAIL_FROM          send sign-in links by email; without them, links are printed here
  *   STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET   the subscription
  *   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET                    linking Spotify
- *   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, MIND_DAILY_CALLS        the mind for subscribers
- *   OWN_KEY_DAILY_CALLS   questions a day an owner's own key may answer (200)
+ *   ANTHROPIC_API_KEY, MIND_DAILY_UNITS                         the mind for subscribers, and their daily allowance (400 units)
+ *   ANTHROPIC_MODEL_QUICK, ANTHROPIC_MODEL_DEFAULT, ANTHROPIC_MODEL_COMPLEX   the model behind each gear of question
+ *   OWN_KEY_DAILY_UNITS   the daily allowance of an owner's own key (2000 units)
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { createApp } from './app';
+import { DEFAULT_MODELS, createApp } from './app';
 import type { Config, Mailer } from './app';
 import { openDb } from './db';
 
@@ -40,10 +41,14 @@ const config: Config = {
     ? { stripe: { secretKey: env.STRIPE_SECRET_KEY, priceId: env.STRIPE_PRICE_ID, webhookSecret: env.STRIPE_WEBHOOK_SECRET } }
     : {}),
   ...(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET ? { spotify: { clientId: env.SPOTIFY_CLIENT_ID, clientSecret: env.SPOTIFY_CLIENT_SECRET } } : {}),
-  ...(env.ANTHROPIC_API_KEY
-    ? { anthropic: { apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL ?? 'claude-haiku-5-5', dailyCalls: Number(env.MIND_DAILY_CALLS ?? 40) } }
-    : {}),
-  ownKeyDailyCalls: Number(env.OWN_KEY_DAILY_CALLS ?? 200),
+  ...(env.ANTHROPIC_API_KEY ? { anthropic: { apiKey: env.ANTHROPIC_API_KEY, dailyUnits: Number(env.MIND_DAILY_UNITS ?? 400) } } : {}),
+  // The models hold for every key that answers, the site's and owners' own.
+  models: {
+    quick: env.ANTHROPIC_MODEL_QUICK ?? DEFAULT_MODELS.quick,
+    default: env.ANTHROPIC_MODEL_DEFAULT ?? DEFAULT_MODELS.default,
+    complex: env.ANTHROPIC_MODEL_COMPLEX ?? DEFAULT_MODELS.complex,
+  },
+  ownKeyDailyUnits: Number(env.OWN_KEY_DAILY_UNITS ?? 2000),
 };
 
 const mailFrom = env.MAIL_FROM ?? 'Aquarimo <tank@aquarimo.com>';

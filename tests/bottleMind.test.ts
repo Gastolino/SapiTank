@@ -5,7 +5,7 @@ import type { Stage } from '../src/world/constants';
 import { MARK_NAMES, bottleOf, limitsFor, ownerWrite } from '../src/world/bottle';
 import { channelSum } from '../src/world/biology';
 import { buildBottlePrompt, lastWroteWords, readBottleAnswer } from '../src/mind/bottle';
-import { BottleTalk, bottleFacts } from '../src/mind/bottleTalk';
+import { BottleTalk, bottleFacts, bottleGear } from '../src/mind/bottleTalk';
 import { isBottlePrompt, stubBottle } from '../src/mind/bottleStub';
 import { stubJudge } from '../src/mind/stub';
 import { MindLink } from '../src/mind/link';
@@ -84,6 +84,12 @@ describe('the bottle question', () => {
     expect(lastWroteWords(now - 26 * 3_600_000, now)).toBe('yesterday');
     expect(lastWroteWords(now - 4 * 86_400_000, now)).toBe('some days ago');
     expect(lastWroteWords(now - 30 * 86_400_000, now)).toBe('a long time ago');
+  });
+});
+
+describe('the gear of a bottle question', () => {
+  it('asks the quick model for marks, words and sentences, and the everyday model for letters', () => {
+    expect([0, 1, 2, 3, 4].map(bottleGear)).toEqual(['quick', 'quick', 'quick', 'quick', 'default']);
   });
 });
 

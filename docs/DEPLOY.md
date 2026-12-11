@@ -51,8 +51,23 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 | `TESTERS` | Emails that see the developer tools. |
 | `RESEND_API_KEY`, `MAIL_FROM` | Sends sign-in links through Resend. `MAIL_FROM` must be an address on a domain you have verified there. |
 | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | The subscription. Without all three, the account page says subscriptions are not open yet. |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `MIND_DAILY_CALLS` | The key that answers subscribers' fish, the model it asks, and how many questions a subscriber's fish may ask a day (40 by default). Owners who give their own key are not counted against this. |
-| `OWN_KEY_DAILY_CALLS` | How many questions a day an owner's own Claude key may answer (200 by default), so a stolen session cannot run up their bill. |
+| `ANTHROPIC_API_KEY`, `MIND_DAILY_UNITS` | The key that answers subscribers' fish, and a subscriber's daily allowance in units (400 by default; see Gears below). Owners who give their own key are not counted against this. |
+| `ANTHROPIC_MODEL_QUICK`, `ANTHROPIC_MODEL_DEFAULT`, `ANTHROPIC_MODEL_COMPLEX` | The model behind each gear of question, for the site's key and owners' own keys alike: `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5` by default. |
+| `OWN_KEY_DAILY_UNITS` | The daily allowance in units of an owner's own Claude key (2000 by default), so a stolen session cannot run up their bill. |
+
+The settings `ANTHROPIC_MODEL`, `MIND_DAILY_CALLS` and `OWN_KEY_DAILY_CALLS` from before the gears are no longer read, and can be deleted.
+
+### Gears
+
+The game puts each question to Claude in a gear, and the gear picks the model and how long it thinks.
+
+| Gear | Questions | Model by default | Effort | Units |
+| --- | --- | --- | --- | --- |
+| quick | bottle replies in marks, words or sentences; offers on the food and play pages; a game described to the fish | Haiku 5.5 | low | 1 |
+| default | bottle letters; offers on the shop and "?" pages, and offers made with no page, which ask for a drawing | Sonnet 5.5 | medium | 20 |
+| complex | nothing yet | Opus 5.5 | high | 40 |
+
+A question counts against the day's allowance by its gear's units, which follow what the models cost per token (Haiku 5.5 $0.10 in and $0.50 out a million tokens, Sonnet 5.5 $2 and $10, Opus 5.5 $4 and $20). A subscriber's 400 units buy 400 quick questions, 20 default ones, or any mix of the two. When a quick answer comes back unreadable, or says it understood but fails the game's checks, the game asks the same question once more in the default gear, and that second question counts too. An effort setting is sent only to models that take one, so an older model named in these settings still answers.
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Linking Spotify. |
 
 ## Setting up the services
@@ -71,7 +86,7 @@ Every tank opens only with a passkey: a key kept on the owner's phone or compute
 
 The email link proves the owner holds the inbox: it is random, works once, lasts fifteen minutes, and is stored only as a hash. Opening the link shows a page with one button, and only pressing it signs in, so a mail scanner that opens links cannot use one up. The session cookie is random, readable only by the server (HttpOnly), sent only over HTTPS (Secure) and not with requests from other sites (SameSite=Lax); the server also refuses any change whose Origin header names another site.
 
-Saving or removing a Claude key, adding or removing a passkey, making new recovery codes, emptying the tank and deleting the account need the passkey used in the last fifteen minutes; otherwise the account page asks for it. Every change to the key or the passkeys, and every recovery code used, sends the owner an email. The key is checked with Anthropic before it is kept, sealed with AES-256-GCM under `SERVER_SECRET`, and never sent to a browser again; the account page shows only its last four characters. An owner's own key answers at most `OWN_KEY_DAILY_CALLS` questions a day. One network address may ask for twenty sign-in links an hour, and one email address for five. Sign out everywhere ends every session at once.
+Saving or removing a Claude key, adding or removing a passkey, making new recovery codes, emptying the tank and deleting the account need the passkey used in the last fifteen minutes; otherwise the account page asks for it. Every change to the key or the passkeys, and every recovery code used, sends the owner an email. The key is checked with Anthropic before it is kept, sealed with AES-256-GCM under `SERVER_SECRET`, and never sent to a browser again; the account page shows only its last four characters. An owner's own key answers within `OWN_KEY_DAILY_UNITS` units a day. One network address may ask for twenty sign-in links an hour, and one email address for five. Sign out everywhere ends every session at once.
 
 The accounts that run the site hold the keys to all of this: whoever controls the Railway project can read `SERVER_SECRET` and the database. Protect Railway, GitHub, Cloudflare, Resend, Anthropic and the email account behind them with two-factor sign-in.
 

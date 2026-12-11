@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { advance, createWorld, newId } from '../src/world/world';
 import { wishFacts } from '../src/world/wishes';
-import { judgeTeach, knownTeachNo, nameFromWords, recordTeachAnswer, recordTeachDeclined, wordsKey } from '../src/world/teach';
+import { judgeTeach, knownTeachNo, teachUsable, nameFromWords, recordTeachAnswer, recordTeachDeclined, wordsKey } from '../src/world/teach';
 import { DESCRIPTION_MAX, buildTeachPrompt } from '../src/mind/teach';
 import type { TeachAsk } from '../src/mind/teach';
 import { stubJudge, stubSample, stubTeachJudge } from '../src/mind/stub';
@@ -205,5 +205,17 @@ describe('the stand-in on a developer’s computer', () => {
     expect(recordTeachAnswer(s, 'pass the ball', raw, 'offline').answer).toBe('yes');
     // A wish prompt still gets the wish stand-in.
     expect(stubJudge('OFFER: "a ball"')).toMatchObject({ kind: 'game' });
+  });
+});
+
+describe('the gear of a described game', () => {
+  it('asks in the quick gear, and once more a gear up when an understood answer fails the checks', async () => {
+    const s = hatched();
+    const tiers: string[] = [];
+    const bad = { understood: true, take: true, toy: 'no such toy', role: 'x', end: 'y' };
+    const link = new MindLink({ use: async () => ({ json: async (_i: string, o?: { modelTier?: string }) => (tiers.push(o?.modelTier ?? ''), bad) }) });
+    await link.askTeach({ words: 'chase the ball', fish: wishFacts(s), looks: [] }, 0, { usable: (raw) => teachUsable(raw, s) });
+    expect(tiers).toEqual(['quick', 'default']);
+    expect(teachUsable({ understood: false }, s)).toBe(true);
   });
 });

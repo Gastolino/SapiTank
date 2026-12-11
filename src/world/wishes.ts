@@ -874,3 +874,14 @@ export const devCoral = (s: WorldState, type: CoralType, stage = CORAL_LAST_STAG
   s.decor.push(d);
   return d.id;
 };
+
+/**
+ * Whether the game can use a mind's answer to an offer as it came. An answer the mind said it
+ * understood but that fails the checks (a drawing out of bounds, a missing part) cannot be used,
+ * and a quick question is asked once more a gear up. A plain no, or an offer found unsafe, stands.
+ */
+export const wishUsable = (raw: unknown, offer: string): boolean => {
+  const j = judge(raw, offer);
+  if (j.ok || j.why === 'unsafe') return true;
+  return !(raw && typeof raw === 'object' && (raw as Record<string, unknown>).understood === true);
+};

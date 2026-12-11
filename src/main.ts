@@ -81,12 +81,13 @@ import {
   wishFacts,
   wishesClosedReason,
   wishesOpen,
+  wishUsable,
 } from './world/wishes';
 import type { WishResult } from './world/wishes';
 import type { WishKind } from './world/types';
 import type { DevReport } from './dev/report';
 import { buildLabel } from './dev/build';
-import { TAUGHT_LIMIT, answerTeachAgain, knownTeachNo, recordTaughtGame, recordTeachAnswer, recordTeachDeclined } from './world/teach';
+import { TAUGHT_LIMIT, answerTeachAgain, knownTeachNo, recordTaughtGame, recordTeachAnswer, recordTeachDeclined, teachUsable } from './world/teach';
 import type { TeachAnswer } from './world/teach';
 import { GAMES } from './games/registry';
 import type { MiniGame } from './games/types';
@@ -483,7 +484,7 @@ async function offerWish(words: string, page: WishKind | null): Promise<void> {
   const token = { world, bornAt: fish.bornAt, words, page };
   pendingAsk = token;
   creature.onAsked(world);
-  const reply = await mind.ask(wishAsk(words, page), Date.now());
+  const reply = await mind.ask(wishAsk(words, page), Date.now(), { usable: (raw) => wishUsable(raw, words) });
   if (pendingAsk !== token) return;
   pendingAsk = null;
   const now = world.fish;
@@ -582,7 +583,7 @@ async function offerGame(words: string): Promise<void> {
   const token = { world, bornAt: fish.bornAt, words };
   pendingTeach = token;
   creature.onAsked(world);
-  const reply = await mind.askTeach(teachAsk(words), Date.now());
+  const reply = await mind.askTeach(teachAsk(words), Date.now(), { usable: (raw) => teachUsable(raw, world) });
   if (pendingTeach !== token) return;
   pendingTeach = null;
   const now = world.fish;

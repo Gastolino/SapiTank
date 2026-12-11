@@ -540,6 +540,10 @@ export const judgeTeach = (raw: unknown, s: WorldState): TeachJudged => {
   return parts ? { ok: true, parts, take: o.take } : { ok: false };
 };
 
+/** Whether the game can use an answer to a described game; one that says it understood but fails the checks cannot. */
+export const teachUsable = (raw: unknown, s: WorldState): boolean =>
+  judgeTeach(raw, s).ok || !(raw && typeof raw === 'object' && (raw as Record<string, unknown>).understood === true);
+
 /** Answers within the last day, newest first. */
 const recentTeach = (s: WorldState): TeachRecord[] => s.teachLog.filter((e) => s.simTime - e.t <= DAY_MS).reverse();
 

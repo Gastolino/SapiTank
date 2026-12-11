@@ -320,7 +320,7 @@ describe('paying for the mind', () => {
 });
 
 describe('the mind asks Claude through the server', () => {
-  const anthropic = { apiKey: 'sk-ant-server', model: 'claude-haiku-5-5', dailyCalls: 2 };
+  const anthropic = { apiKey: 'sk-ant-server', dailyUnits: 40 };
   const subscribe = (h: ReturnType<typeof harness>) =>
     h.db.prepare("UPDATE users SET sub_status = 'active', sub_until = ?").run(h.now() + 86_400_000);
 
@@ -364,7 +364,7 @@ describe('the mind asks Claude through the server', () => {
   });
 
   it('passes on a refusal, an empty answer and an answer that is not JSON in the codes the game knows', async () => {
-    const h = harness({ anthropic: { ...anthropic, dailyCalls: 10 } });
+    const h = harness({ anthropic: { ...anthropic, dailyUnits: 400 } });
     await h.signIn();
     subscribe(h);
     const answer = (msg: unknown) => {
@@ -379,6 +379,47 @@ describe('the mind asks Claude through the server', () => {
     expect(await code()).toBe('invalid_json');
     h.replies['https://api.anthropic.com/v1/messages'] = () => json({}, 429);
     expect(await code()).toBe('rate_limited');
+  });
+
+  it('asks the model of each gear, with its effort, and counts each question by its gear', async () => {
+    const h = harness({ anthropic, models: { default: 'claude-sonnet-test' } });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":1}' }] });
+    await h.signIn();
+    subscribe(h);
+    const ask = (tier?: string) => h.req('/api/mind/sample', { method: 'POST', body: tier === undefined ? { input: 'Q' } : { input: 'Q', tier } });
+    const sent = () => JSON.parse(h.calls.filter((c) => c.url.endsWith('/v1/messages')).at(-1)!.init!.body as string) as { model: string; output_config?: { effort: string } };
+    expect((await ask('quick')).status).toBe(200);
+    expect(sent()).toMatchObject({ model: 'claude-haiku-5-5', output_config: { effort: 'low' } });
+    // A game from before the gears sends no tier and is answered in the default gear.
+    expect((await ask()).status).toBe(200);
+    expect(sent().model).toBe('claude-sonnet-test');
+    // The allowance is 40 units: 1 and 20 are spent, so another default question (20) would pass it, while quick ones still fit.
+    expect((await ask('default')).status).toBe(429);
+    for (let i = 0; i < 19; i++) expect((await ask('quick')).status).toBe(200);
+    expect((await ask('quick')).status).toBe(429);
+    expect((await ask('fast')).status).toBe(400);
+  });
+
+  it('leaves the effort out for a model that does not take it', async () => {
+    const h = harness({ anthropic, models: { quick: 'claude-haiku-4-5' } });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":1}' }] });
+    await h.signIn();
+    subscribe(h);
+    await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q', tier: 'quick' } });
+    const body = JSON.parse(h.calls.find((c) => c.url.endsWith('/v1/messages'))!.init!.body as string) as Record<string, unknown>;
+    expect(body.model).toBe('claude-haiku-4-5');
+    expect(body.output_config).toBeUndefined();
+  });
+
+  it('asks the gear models with an owner’s own key too', async () => {
+    const h = harness();
+    h.replies['https://api.anthropic.com/v1/models'] = () => json({ data: [] });
+    h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{}' }] });
+    await h.signIn();
+    await h.req('/api/key', { method: 'PUT', body: { key: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz' } });
+    await h.req('/api/mind/sample', { method: 'POST', body: { input: 'Q', tier: 'default' } });
+    const body = JSON.parse(h.calls.find((c) => c.url.endsWith('/v1/messages'))!.init!.body as string) as { model: string };
+    expect(body.model).toBe('claude-sonnet-5-5');
   });
 });
 
@@ -477,7 +518,7 @@ describe('safety', () => {
   });
 
   it('caps the questions an owner’s own key answers in a day', async () => {
-    const h = harness({ ownKeyDailyCalls: 2 });
+    const h = harness({ ownKeyDailyUnits: 40 });
     h.replies['https://api.anthropic.com/v1/models'] = () => json({ data: [] });
     h.replies['https://api.anthropic.com/v1/messages'] = () => json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{}' }] });
     await h.signIn();

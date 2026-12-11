@@ -31,11 +31,12 @@ import {
   wantOffer,
   wishFacts,
   wishesOpen,
+  wishUsable,
 } from '../src/world/wishes';
 import { buildWishPrompt, fenceWords } from '../src/mind/wish';
 import type { WishAsk } from '../src/mind/wish';
 import { stubJudge, stubSample } from '../src/mind/stub';
-import { MindLink } from '../src/mind/link';
+import { MindLink, wishGear } from '../src/mind/link';
 import type { SampleFn } from '../src/mind/link';
 
 const START = Date.UTC(2026, 0, 1, 10);
@@ -672,7 +673,63 @@ describe('the link to Claude', () => {
     const opts = calls[0].opts as { signal?: AbortSignal; cache?: { gcTime?: number }; modelTier?: string };
     expect(opts.signal).toBeInstanceOf(AbortSignal);
     expect(opts.cache).toEqual({ gcTime: 86_400_000 });
-    expect(opts.modelTier).toBe('default');
+    // Food is a quick question.
+    expect(opts.modelTier).toBe('quick');
+  });
+
+  it('puts food and toys in the quick gear and decorations, things and pageless offers in the default one', () => {
+    expect(wishGear('food')).toBe('quick');
+    expect(wishGear('game')).toBe('quick');
+    expect(wishGear('decor')).toBe('default');
+    expect(wishGear('thing')).toBe('default');
+    expect(wishGear(null)).toBe('default');
+  });
+
+  it('asks a quick question once more a gear up when its answer cannot be used, and never a third time', async () => {
+    const tiers: string[] = [];
+    // Understood, but with no decision in it: the checks fail.
+    const bad = judged({ take: 'maybe' });
+    const link = new MindLink(runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), tiers.length === 1 ? bad : judged())));
+    const reply = await link.ask(ask('a hot dog', 'food'), 0, { usable: (raw) => wishUsable(raw, 'a hot dog') });
+    expect(tiers).toEqual(['quick', 'default']);
+    expect(reply).toEqual({ kind: 'judged', raw: judged() });
+    // Both answers unusable: the second stands, and nothing is asked a third time.
+    tiers.length = 0;
+    const stuck = new MindLink(runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), bad)));
+    expect(await stuck.ask(ask('a hot dog', 'food'), 0, { usable: (raw) => wishUsable(raw, 'a hot dog') })).toEqual({ kind: 'judged', raw: bad });
+    expect(tiers).toEqual(['quick', 'default']);
+  });
+
+  it('climbs a gear after an answer that is not JSON, but not after a plain no or a refusal', async () => {
+    const tiers: string[] = [];
+    const garbled = new MindLink(
+      runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), tiers.length === 1 ? Promise.reject({ code: 'invalid_json' }) : judged())),
+    );
+    expect((await garbled.ask(ask('a ball', 'game'), 0)).kind).toBe('judged');
+    expect(tiers).toEqual(['quick', 'default']);
+    tiers.length = 0;
+    const no = judged({ understood: false });
+    const plain = new MindLink(runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), no)));
+    expect(await plain.ask(ask('a ball', 'game'), 0, { usable: (raw) => wishUsable(raw, 'a ball') })).toEqual({ kind: 'judged', raw: no });
+    tiers.length = 0;
+    const refusing = new MindLink(runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), Promise.reject({ code: 'refused' }))));
+    expect((await refusing.ask(ask('a ball', 'game'), 0)).kind).toBe('declined');
+    expect(tiers).toEqual(['quick']);
+  });
+
+  it('keeps the quick answer when the gear up cannot be reached, and never climbs from the default gear', async () => {
+    const tiers: string[] = [];
+    const capped = new MindLink(
+      runtime(async (_input, opts) =>
+        (tiers.push(opts?.modelTier ?? ''), tiers.length === 1 ? Promise.reject({ code: 'empty_completion' }) : Promise.reject({ code: 'rate_limited', reason: 'usage_limit' })),
+      ),
+    );
+    expect((await capped.ask(ask('a ball', 'game'), 0)).kind).toBe('unclear');
+    expect(capped.restingAt(1)).toEqual({ usage: true });
+    tiers.length = 0;
+    const decor = new MindLink(runtime(async (_input, opts) => (tiers.push(opts?.modelTier ?? ''), Promise.reject({ code: 'invalid_json' }))));
+    expect((await decor.ask(ask('a castle', 'decor'), 0)).kind).toBe('unclear');
+    expect(tiers).toEqual(['default']);
   });
 
   for (const code of ['not_granted', 'sampling_disabled', 'not_declared', 'capability_disabled', 'capability_removed']) {

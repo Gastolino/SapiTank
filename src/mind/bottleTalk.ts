@@ -19,7 +19,7 @@ import type { UrgeKind } from '../world/bottle';
 import type { WorldState } from '../world/types';
 import { buildBottlePrompt, lastWroteWords, readBottleAnswer } from './bottle';
 import type { BottleFacts } from './bottle';
-import type { MindLink, MindReply } from './link';
+import type { Gear, MindLink, MindReply } from './link';
 
 /** How long the fish takes, by the tank clock, before it swims back with what it wrote: a minute or so. */
 export const WRITE_DELAY_MS: readonly [number, number] = [45_000, 100_000];
@@ -135,7 +135,8 @@ export class BottleTalk {
     this.asking = token;
     let reply: MindReply;
     try {
-      reply = await this.link.askPrompt(buildBottlePrompt({ fish: bottleFacts(s), stage, message, lastWrote: lastWroteWords(lastAt, s.simTime), why }), this.now());
+      const prompt = buildBottlePrompt({ fish: bottleFacts(s), stage, message, lastWrote: lastWroteWords(lastAt, s.simTime), why });
+      reply = await this.link.askPrompt(prompt, this.now(), false, { gear: bottleGear(stage), usable: (raw) => readBottleAnswer(raw, stage, prompted).ok });
     } finally {
       if (this.asking === token) this.asking = null;
     }
@@ -198,3 +199,9 @@ export class BottleTalk {
     return 'THERE IS A MESSAGE IN THE BOTTLE.';
   }
 }
+
+/** The mind stage from which the fish writes letters. */
+const LETTERS_STAGE = 4;
+
+/** A reply in marks, words or sentences is a quick question; a letter goes to the everyday model. */
+export const bottleGear = (stage: number): Gear => (stage >= LETTERS_STAGE ? 'default' : 'quick');

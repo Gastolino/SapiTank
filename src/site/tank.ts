@@ -15,16 +15,19 @@ interface SampleError {
 const answers = new Map<string, { at: number; result: unknown }>();
 
 const siteSample = {
-  json: async (input: string, opts?: { signal?: AbortSignal; cache?: boolean | { gcTime?: number } }): Promise<unknown> => {
+  json: async (input: string, opts?: { modelTier?: string; signal?: AbortSignal; cache?: boolean | { gcTime?: number } }): Promise<unknown> => {
     const keep = typeof opts?.cache === 'object' ? (opts.cache.gcTime ?? 0) : 0;
-    const known = answers.get(input);
+    // The gear decides which model answers on the server; an answer is kept apart from one given in another gear.
+    const tier = opts?.modelTier ?? 'default';
+    const kept = `${tier}\n${input}`;
+    const known = answers.get(kept);
     if (known && Date.now() - known.at < keep) return known.result;
     let res: Response;
     try {
       res = await fetch('/api/mind/sample', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ input }),
+        body: JSON.stringify({ input, tier }),
         credentials: 'same-origin',
         signal: opts?.signal,
       });
@@ -33,7 +36,7 @@ const siteSample = {
     }
     const j = (await res.json().catch(() => ({}))) as { result?: unknown; error?: SampleError };
     if (!res.ok || j.error) throw j.error ?? ({ code: res.status === 401 ? 'not_granted' : 'upstream_error' } satisfies SampleError);
-    if (keep) answers.set(input, { at: Date.now(), result: j.result });
+    if (keep) answers.set(kept, { at: Date.now(), result: j.result });
     return j.result;
   },
 };
