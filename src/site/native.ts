@@ -28,7 +28,7 @@ export interface NativeMethods {
   'health.today': [Record<string, never>, HealthToday];
   'calendar.request': [Record<string, never>, { granted: boolean }];
   'calendar.busy': [{ from: number; to: number }, { busy: Busy[] }];
-  /** Minutes another app (Spotify, Apple Music, a podcast player) played sound while the tank was open, today. */
+  /** Minutes another app (Spotify, Apple Music, a podcast player) played sound while Aquarimo was open, today. */
   'music.today': [Record<string, never>, { day: string; minutes: number }];
   /** Opens a provider's sign-in in the system's sheet; resolves with the address it came back to. */
   'link.open': [{ url: string }, { callback: string }];
