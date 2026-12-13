@@ -72,6 +72,10 @@ Every integration stays off until the owner switches it on.
 | Steps and walking | Apple Health on iPhone | Energy and growth |
 | Time outdoors | Location or daylight on iPhone | Mood and colour of the tank |
 | Local weather | Web and iPhone | Light and mood of the tank |
+| Gmail inbox | Web and iPhone | The number of unread conversations, shown as letters in a wished letterbox |
+| Google Calendar, or the iPhone's calendars | Web and iPhone (Google); iPhone (its own) | When the owner is busy today, shown on a wished notice board |
+
+On 13 December 2026 the owner asked for the iPhone app with social, Spotify, Gmail, calendar and health connectors. As built that day: Apple Health gives the day's steps and time in daylight, read on the phone and credited to the steps and outdoors channels; music another app plays while the app is open counts toward the music channel at the neutral half, except when Spotify is linked, whose plays (when each began and the track's length) count instead, so nothing counts twice; Gmail is read only for the inbox label's unread count (`gmail.labels`), and Google Calendar only for busy times (`calendar.freebusy`), the narrowest scopes that give these and neither of them restricted; the iPhone's calendars are read on the phone for busy, timed events and never sent to the server. Social accounts are not read, since Instagram closed its reading API in 2024 and X charges for it; "socials" became sharing a picture of the tank through the system's share sheet. Each total or play counts once, by cursors kept in the save (`src/world/feeds.ts`), and each is bounded to a day's worth. The busy times and the unread count are not saved. The iPhone app and its submission are set out in docs/IOS.md.
 
 Further sources the owner may enable, each opt-in: sleep, workouts and mindful minutes from Apple Health; sunrise and sunset at the owner's location. The moon's phase and the season need no permission and can shape the tank for everyone.
 
@@ -310,12 +314,15 @@ The TV and the frame share one pipeline (`src/smart/picture.ts`). The image is l
 
 Nothing passes through a server of ours. The radio's search sends only the words the owner types to radio-browser.info; a station streams from its own server; a TV's stills come from i.ytimg.com; a picture comes from its host. Each sees the viewer's address, as any site does. The site sets no Content-Security-Policy today. If one is added, it needs only what the kinds declare (`cspNeeds()`): `connect-src` for the directory's API hosts, `media-src https:` for stations, and `img-src https:` for pictures, since images cannot run code; no frames. In claude.ai's published page the network is closed: tuning fails, and the sheet says the radio, the TV or the frame cannot reach its source there, while Tank FM still plays.
 
+### The notice board and the letterbox
+
+Built on 13 December 2026 with the calendar and Gmail links (`src/smart/board.ts`, `src/smart/letterbox.ts`). Neither takes a typed link: its sheet offers the owner's own linked source as a built-in (YOUR CALENDAR, YOUR INBOX), and a link typed there is refused with a pointer to the ME page. The board draws the owner's day from six in the morning to midnight across its screen, a solid bar for each busy block, open paper for free time, a baseline, and a dotted column at the present moment; untuned or with no calendar linked it shows bare cork. The letterbox draws a five-by-four envelope for each unread conversation, from the bottom up, as many as its screen holds, or dots where none fits; empty when the inbox is read, a closed slot when no inbox is linked. The tank page fills what both show every five minutes while it is in view (`src/site/signals.ts`, `src/smart/linked.ts`), and none of it is saved. Claude may choose either kind for a wish; code reads notice boards, cork boards, calendars, planners, diaries and schedules as boards, and letterboxes, mailboxes, postboxes and inboxes as letterboxes. Both declare `connect-src 'self'`, for the site's own `/api/signals`.
+
 ### Candidate kinds, not built
 
 - A window that shows the weather where the owner lives, from the linked weather, as light and rain in the tank's colours.
 - A clock that keeps the owner's own time.
 - A music player that plays the linked Spotify account, its sound passing through the water like the radio's.
-- A notice board that shows the shape of the owner's day from a linked calendar, without words.
 
 ## Teaching games
 
@@ -403,7 +410,7 @@ Code keeps every number. Claude never holds the record of how hungry the fish is
 1. Body and world in the browser, with no Claude: the segmented body, burst-and-glide swimming, scored behaviours and the nitrogen cycle. This stage succeeds when the fish holds an observer's attention for ten minutes. The first prototype of this step, with Bubble Tap as its first mini-game, was built on 3 December 2026; the README describes it.
 2. The server, with the catch-up simulation and accounts.
 3. The mind and the bottles, including the privacy layers. Wishes came first; the message bottle followed on 6 December 2026.
-4. The iPhone shell and its integrations.
+4. The iPhone shell and its integrations. Built on 13 December 2026: a SwiftUI app around a web view of the site, with Apple Health, the phone's calendars and music, the share sheet, App Store purchase and local notices (docs/IOS.md).
 5. Fish-sitting, visits and mating between owners.
 
 ### Judging the prototype

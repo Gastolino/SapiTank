@@ -798,3 +798,22 @@ describe('the iPhone app and App Review', () => {
     expect((await (await h.req('/api/tank')).json()).mind).toBeNull();
   });
 });
+
+describe('the App Store in production', () => {
+  it('asks the sandbox when production does not know a transaction, as for App Review', async () => {
+    const { generateKeyPairSync } = await import('node:crypto');
+    const { subscriptionOf } = await import('../server/appstore');
+    const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const asked: string[] = [];
+    const jws = (o: object) => `e30.${Buffer.from(JSON.stringify(o)).toString('base64url')}.sig`;
+    const f = (async (url: string) => {
+      asked.push(new URL(url).host);
+      if (url.includes('sandbox'))
+        return json({ data: [{ lastTransactions: [{ status: 1, signedTransactionInfo: jws({ originalTransactionId: '7', productId: 'p', expiresDate: 5 }) }] }] });
+      return json({ errorCode: 4040010 }, 404);
+    }) as typeof fetch;
+    const c = { issuerId: 'i', keyId: 'k', privateKey, bundleId: 'b', productId: 'p', environment: 'Production' as const };
+    expect(await subscriptionOf(f, c, '7', 0)).toEqual({ originalTransactionId: '7', until: 5, appAccountToken: null });
+    expect(asked).toEqual(['api.storekit.itunes.apple.com', 'api.storekit-sandbox.itunes.apple.com']);
+  });
+});

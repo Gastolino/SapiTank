@@ -75,6 +75,9 @@ export interface SubscriptionState {
   appAccountToken: string | null;
 }
 
+const PRODUCTION = 'https://api.storekit.itunes.apple.com';
+const SANDBOX = 'https://api.storekit-sandbox.itunes.apple.com';
+
 /** Apple's statuses: 1 active, 2 expired, 3 in billing retry, 4 in the billing grace period, 5 revoked. */
 const LIVE = new Set([1, 4]);
 
@@ -84,9 +87,14 @@ const LIVE = new Set([1, 4]);
  */
 export const subscriptionOf = async (f: typeof fetch, c: AppStoreConfig, transactionId: string, nowMs: number): Promise<SubscriptionState | null> => {
   if (!/^\d{1,32}$/.test(transactionId)) return null;
-  const host = c.environment === 'Production' ? 'https://api.storekit.itunes.apple.com' : 'https://api.storekit-sandbox.itunes.apple.com';
-  const res = await f(`${host}/inApps/v1/subscriptions/${transactionId}`, { headers: { authorization: `Bearer ${appStoreJwt(c, nowMs)}` } });
-  if (!res.ok) return null;
+  // A live app is asked about in production first, then in the sandbox, where App Review and TestFlight buy, as Apple advises.
+  const hosts = c.environment === 'Production' ? [PRODUCTION, SANDBOX] : [SANDBOX];
+  let res: Response | null = null;
+  for (const host of hosts) {
+    res = await f(`${host}/inApps/v1/subscriptions/${transactionId}`, { headers: { authorization: `Bearer ${appStoreJwt(c, nowMs)}` } });
+    if (res.ok || res.status !== 404) break;
+  }
+  if (!res?.ok) return null;
   const j = (await res.json()) as {
     bundleId?: string;
     data?: { lastTransactions?: { status?: number; originalTransactionId?: string; signedTransactionInfo?: string; signedRenewalInfo?: string }[] }[];

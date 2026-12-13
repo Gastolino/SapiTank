@@ -31,9 +31,14 @@ jobs:
       - name: Compile for the simulator
         if: ${{ !inputs.testflight }}
         run: |
+          set +e
           xcodebuild -project Aquarimo.xcodeproj -scheme Aquarimo -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tail -n 60
-          exit ${PIPESTATUS[0]}
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build > build.log 2>&1
+          status=$?
+          # Every warning and error from the app's own sources, then how the build ended.
+          grep -E "Aquarimo/Sources/.*(warning|error):" build.log | sort -u
+          tail -n 15 build.log
+          exit $status
       - name: Install fastlane
         if: ${{ inputs.testflight }}
         run: bundle install

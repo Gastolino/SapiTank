@@ -54,6 +54,10 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `MIND_DAILY_CALLS` | The key that answers subscribers' fish, the model it asks, and how many questions a subscriber's fish may ask a day (40 by default). Owners who give their own key are not counted against this. |
 | `OWN_KEY_DAILY_CALLS` | How many questions a day an owner's own Claude key may answer (200 by default), so a stolen session cannot run up their bill. |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Linking Spotify. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Linking the Gmail inbox's unread count and Google Calendar's busy times. Without them, the ME page shows both as not open yet. |
+| `IOS_TEAM_ID`, `IOS_BUNDLE_ID` | The iPhone app. With both, the server serves `/.well-known/apple-app-site-association`, which lets the app use the site's passkeys and open sign-in links. |
+| `APPSTORE_ISSUER_ID`, `APPSTORE_KEY_ID`, `APPSTORE_PRIVATE_KEY`, `APPSTORE_PRODUCT_ID`, `APPSTORE_ENVIRONMENT` | The subscription sold in the iPhone app (with `IOS_BUNDLE_ID`). `APPSTORE_ENVIRONMENT` is `Sandbox` or `Production`. |
+| `REVIEW_EMAIL`, `REVIEW_CODE` | The one account App Review signs in to with a code instead of an email link and a passkey. The code must be at least twelve characters; without both, no account signs in that way. |
 
 ## Setting up the services
 
@@ -62,6 +66,10 @@ Put the server behind HTTPS. The session cookie is marked Secure whenever `BASE_
 **Resend.** Verify the domain you send from and create an API key with permission to send.
 
 **Spotify.** Create an app in Spotify's developer dashboard and add `https://<your site>/api/links/spotify/callback` as a redirect URI. The server asks only for recently played tracks. Since February 2026 an app in Spotify's Development Mode needs a Premium account behind it and admits only a handful of users, each added by hand in the app's settings; opening it to everyone takes Spotify's extended quota, for which Spotify reviews applications from established businesses. Until then, leave the Spotify settings unset and the account page shows Spotify as not open yet, or set them and add your testers as users.
+
+**Google.** One OAuth client of the Web application type serves both Gmail and Calendar. Its redirect URIs are `https://<your site>/api/links/gmail/callback` and `https://<your site>/api/links/calendar/callback`, and its consent screen asks for `gmail.labels` and `calendar.freebusy` only. [IOS.md](IOS.md) sets out the consent screen and Google's verification.
+
+**The iPhone app and the App Store.** [IOS.md](IOS.md) sets out the Apple side: the app record, the subscription, the notification URL `https://<your site>/api/appstore/notifications`, and the keys.
 
 **Anthropic.** Create an API key for the server's own account. It answers only for owners with a live subscription.
 
@@ -77,4 +85,4 @@ The accounts that run the site hold the keys to all of this: whoever controls th
 
 ## What the server keeps
 
-The server keeps an owner's email, their sessions (hashed), their tank, their subscription's status, their linked services (sealed), and the number of questions their fish asked each day. A sign-in link is stored only as a hash, so a copy of the database holds no link that works. The weather link keeps the owner's place rounded to a tenth of a degree. Deleting the account removes every row that belongs to it.
+The server keeps an owner's email, their sessions (hashed), their tank, their subscription's status (from Stripe, and from the App Store with the original transaction's id), their linked services (sealed), and the number of questions their fish asked each day. A link begun in the iPhone app waits, sealed, for at most ten minutes until the owner's page completes it. What linked services say (Spotify's plays, the inbox's unread count, the busy times) is kept in memory for two minutes and never written down; Spotify's titles and artists are dropped as they arrive. A sign-in link is stored only as a hash, so a copy of the database holds no link that works. The weather link keeps the owner's place rounded to a tenth of a degree. Deleting the account removes every row that belongs to it.
