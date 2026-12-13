@@ -1,0 +1,87 @@
+# Builds the app, sends it to TestFlight and keeps the App Store listing, with an App Store Connect API key.
+#
+# Environment:
+#   AQUARIMO_TEAM_ID   the Apple Developer team id (10 characters)
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64   an App Store Connect API key with the App Manager role
+#
+#   bundle exec fastlane beta      build and upload to TestFlight
+#   bundle exec fastlane metadata  upload the listing in fastlane/metadata (no binary, no screenshots)
+#   bundle exec fastlane submit    submit the latest build for review
+default_platform(:ios)
+
+platform :ios do
+  def api_key
+    app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
+      is_key_content_base64: true,
+      in_house: false
+    )
+  end
+
+  # xcodebuild signs automatically with the same key, so no certificates live in the repository.
+  def key_file
+    path = File.expand_path("../build/asc_key.p8", __dir__)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, Base64.decode64(ENV.fetch("ASC_KEY_P8_BASE64")))
+    path
+  end
+
+  lane :generate do
+    sh("cd .. && xcodegen generate")
+  end
+
+  desc "Build and upload to TestFlight"
+  lane :beta do
+    key = api_key
+    generate
+    build = latest_testflight_build_number(api_key: key, initial_build_number: 0) + 1
+    increment_build_number(xcodeproj: "Aquarimo.xcodeproj", build_number: build)
+    build_app(
+      project: "Aquarimo.xcodeproj",
+      scheme: "Aquarimo",
+      configuration: "Release",
+      export_method: "app-store",
+      output_directory: "build",
+      xcargs: [
+        "-allowProvisioningUpdates",
+        "-authenticationKeyPath #{key_file}",
+        "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')}",
+        "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')}",
+        "DEVELOPMENT_TEAM=#{ENV.fetch('AQUARIMO_TEAM_ID')}"
+      ].join(" ")
+    )
+    upload_to_testflight(api_key: key, skip_waiting_for_build_processing: true)
+  end
+
+  desc "Upload the App Store listing"
+  lane :metadata do
+    deliver(
+      api_key: api_key,
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      metadata_path: "./fastlane/metadata",
+      force: true,
+      submit_for_review: false,
+      run_precheck_before_submit: false
+    )
+  end
+
+  desc "Submit the latest TestFlight build for review"
+  lane :submit do
+    key = api_key
+    deliver(
+      api_key: key,
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      skip_metadata: false,
+      metadata_path: "./fastlane/metadata",
+      build_number: latest_testflight_build_number(api_key: key).to_s,
+      submit_for_review: true,
+      automatic_release: false,
+      force: true,
+      submission_information: { add_id_info_uses_idfa: false, export_compliance_uses_encryption: false }
+    )
+  end
+end

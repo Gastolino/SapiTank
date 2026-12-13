@@ -1,0 +1,2 @@
+app_identifier(ENV["AQUARIMO_BUNDLE_ID"] || "com.aquarimo.app")
+team_id(ENV["AQUARIMO_TEAM_ID"])

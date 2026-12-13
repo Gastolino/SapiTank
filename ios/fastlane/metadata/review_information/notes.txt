@@ -1,0 +1,9 @@
+Sign in: on the first screen, enter the demo email in "Your email" and tick "I am 18 or older", then press "Send me a link". A field for a review code appears; enter the demo password there. (Owners sign in with an emailed link and a passkey; this account alone signs in with a code, so that review needs no inbox.)
+
+The tank: the egg hatches within five minutes. FEED, then tap the water, drops food. ME, at the top right, opens the account page.
+
+Linked sources are on the ME page, under "What your fish may know". Apple Health (steps, time in daylight), the iPhone's calendar and notices each ask for permission when switched on. Health data is read only on the device and becomes the fish's growth; the calendar's busy times are shown on a notice board in the tank and never leave the device.
+
+The subscription, "Subscribe in the App Store" on the ME page, gives the fish its mind (answers written by Claude). The demo account already has a mind, so wishes and the message bottle work without buying.
+
+SHARE, beside ME, sends a picture of the tank to the share sheet.

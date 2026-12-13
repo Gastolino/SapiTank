@@ -10,6 +10,7 @@
  *   --svg writes logo.svg, logo-stacked.svg and mark.svg, in the tank's colours on a clear ground
  *   --png writes the same three as PNGs on the tank's paper, `scale` screen pixels a logo pixel
  *   --ascii prints each lockup's rows, light as a block, dark as a space and clear as a dot
+ *   --appicon writes the iPhone app's icon to the given file: the fish alone, 1024 pixels square, opaque
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -181,3 +182,26 @@ if (pngDir) {
   const scale = Number(opt('scale') ?? 8);
   for (const [name, rows] of lockups) writeFileSync(join(pngDir, `${name}.png`), rowsToPng(rows, scale));
 }
+
+/**
+ * The iPhone app's icon: the fish alone on the tank's paper, 1024 pixels square
+ * and opaque, as the App Store requires, at the largest whole scale that leaves
+ * three logo pixels of margin; iOS rounds the corners itself.
+ */
+export const appIconPng = (): Buffer => {
+  const rows = markLogo();
+  const { w } = rowsSize(rows);
+  const SIZE = 1024;
+  const scale = Math.floor(SIZE / (w + 6));
+  const off = Math.floor((SIZE - w * scale) / 2);
+  const rgb = new Uint8Array(SIZE * SIZE * 3);
+  for (let y = 0; y < SIZE; y++)
+    for (let x = 0; x < SIZE; x++) {
+      const c = rows[Math.floor((y - off) / scale)]?.[Math.floor((x - off) / scale)];
+      rgb.set(c === '#' && y >= off && x >= off ? [0xdb, 0xe9, 0xcf] : [0x15, 0x10, 0x1e], (y * SIZE + x) * 3);
+    }
+  return encodePng(SIZE, SIZE, rgb);
+};
+
+const iconFile = opt('appicon');
+if (iconFile) writeFileSync(iconFile, appIconPng());

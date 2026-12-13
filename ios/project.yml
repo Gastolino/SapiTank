@@ -1,0 +1,44 @@
+# The Aquarimo iPhone app. Generate the Xcode project with XcodeGen (brew install xcodegen):
+#   cd ios && AQUARIMO_TEAM_ID=XXXXXXXXXX xcodegen generate
+# The generated Aquarimo.xcodeproj is not kept in git; this file is the source of truth.
+name: Aquarimo
+options:
+  bundleIdPrefix: com.aquarimo
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: ${AQUARIMO_TEAM_ID}
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Aquarimo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Aquarimo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aquarimo.app
+        PRODUCT_NAME: Aquarimo
+        INFOPLIST_FILE: Aquarimo/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Aquarimo/Aquarimo.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        # Where the site is. A test build can point at a staging server; passkeys and links follow the host.
+        AQUARIMO_BASE_URL: https://aquarimo.com
+        AQUARIMO_HOST: aquarimo.com
+schemes:
+  Aquarimo:
+    build:
+      targets:
+        Aquarimo: all
+    run:
+      config: Debug
+    archive:
+      config: Release
