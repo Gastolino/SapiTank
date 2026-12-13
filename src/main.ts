@@ -114,6 +114,8 @@ import { BottleSheet } from './ui/bottleSheet';
 import { BOTTLE_Z, bottleHit, drawBottleOver } from './tank/bottle';
 import { bottleOf, maskBottle, moveBottle } from './world/bottle';
 import { bottleHooks } from './dev/bottleDebug';
+import { native } from './site/native';
+import { startSignals } from './site/signals';
 
 const SPEED_KEY = 'sapitank.dev.speed';
 
@@ -1302,6 +1304,9 @@ function handleCommand(c: HudCommand): void {
       save(storage, world);
       location.href = '/account';
       return;
+    case 'share':
+      void shareTank();
+      return;
     case 'sound':
       sound.cycleLevel();
       return;
@@ -1773,6 +1778,7 @@ const frame = (now: number): void => {
       quickFlag,
       dev: devTools,
       account: !!server,
+      share: !!server,
       sound: sound.level,
       mind: {
         label: mind.label,
@@ -1826,6 +1832,46 @@ const frame = (now: number): void => {
 };
 
 requestAnimationFrame(frame);
+
+/**
+ * A picture of the tank for the owner to share: the tank alone, without the
+ * HUD, in its two colours, scaled up in whole pixels. In the iPhone app it goes
+ * to the system's share sheet, which reaches Instagram, TikTok, Messages and
+ * the rest; in a browser, to the browser's share sheet where it takes files,
+ * and otherwise it downloads.
+ */
+async function shareTank(): Promise<void> {
+  const k = Math.max(1, Math.round(1080 / Math.max(1, tankRaster.w)));
+  const out = document.createElement('canvas');
+  out.width = tankRaster.w * k;
+  out.height = tankRaster.h * k;
+  const o = out.getContext('2d')!;
+  o.imageSmoothingEnabled = false;
+  o.drawImage(tankCanvas, 0, 0, out.width, out.height);
+  const name = world.fish?.name ? world.fish.name.toUpperCase() : 'MY FISH';
+  const text = world.fish?.alive ? `${name}, ${world.fish.stage.toUpperCase()}, IN MY TANK ON AQUARIMO` : 'MY TANK ON AQUARIMO';
+  const url = 'https://aquarimo.com';
+  if (native.available) {
+    await native.call('share.image', { image: out.toDataURL('image/png'), text, url }).catch(() => hud.toast('THE PICTURE COULD NOT BE SHARED.', 4));
+    return;
+  }
+  const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/png'));
+  if (!blob) return;
+  const file = new File([blob], 'aquarimo.png', { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file], text, url }).catch(() => undefined);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'aquarimo.png';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// On the site, the owner's linked sources reach the tank (src/site/signals.ts).
+if (server)
+  startSignals({ world: () => world, fetch: (...a) => fetch(...a), now: () => Date.now(), hidden: () => document.visibilityState === 'hidden' });
 
 // A handle for automated checks and debugging from the console.
 if (import.meta.env.DEV || location.search.includes('debug')) {

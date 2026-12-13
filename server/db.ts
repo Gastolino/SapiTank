@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS links (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, service)
 );
+CREATE TABLE IF NOT EXISTS link_pending (
+  state_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  data_sealed TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS passkeys (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -94,6 +101,9 @@ const ADDED: [table: string, column: string, type: string][] = [
   // A session from before passkeys counts as one that has only followed an email link, so its owner makes a passkey.
   ['sessions', 'level', 'INTEGER NOT NULL DEFAULT 1'],
   ['sessions', 'verified_at', 'INTEGER'],
+  // The subscription bought in the iPhone app: the original transaction Apple names it by, and until when it is paid.
+  ['users', 'appstore_original_tx', 'TEXT'],
+  ['users', 'appstore_until', 'INTEGER'],
 ];
 
 export const openDb = (path: string): Db => {
@@ -120,4 +130,7 @@ export interface UserRow {
   api_key_checked_at: number | null;
   /** Whether Anthropic accepted the key when it was last checked: 1, 0, or null before any check. */
   api_key_ok: number | null;
+  /** The App Store subscription's original transaction id, and until when it is paid. */
+  appstore_original_tx: string | null;
+  appstore_until: number | null;
 }

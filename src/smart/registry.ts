@@ -4,7 +4,9 @@
  * Claude may choose from.
  */
 import type { SmartId } from './ids';
+import { board } from './board';
 import { frame } from './frame';
+import { letterbox } from './letterbox';
 import { radio } from './radio';
 import { screen } from './screen';
 import type { SmartAdapter } from './types';
@@ -13,6 +15,8 @@ export const SMART: Record<SmartId, SmartAdapter> = {
   radio: radio as SmartAdapter,
   screen: screen as SmartAdapter,
   frame: frame as SmartAdapter,
+  board: board as SmartAdapter,
+  letterbox: letterbox as SmartAdapter,
 };
 
 /** The adapter for a kind, or null for a kind this build does not know (kept in the save for a later build). */

@@ -29,6 +29,10 @@
           <label class="check"><input id="adult" type="checkbox" required /> <span>I am 18 or older</span></label>
           <button type="submit">Send me a link</button>
         </form>
+        <form id="review-form" class="rows" hidden style="margin-top: calc(var(--p) * 3)">
+          <input id="review-code" type="password" autocomplete="off" spellcheck="false" placeholder="Review code" aria-label="Review code" />
+          <button type="submit">Sign in with the code</button>
+        </form>
         <p class="dim" style="margin-top: calc(var(--p) * 3)">No password. A link comes by email, then your passkey opens the tank.</p>
         <div class="rows" style="margin-top: calc(var(--p) * 3)">
           <button id="passkey-button" type="button">Sign in with a passkey</button>
@@ -55,6 +59,7 @@
         <p>Grown, it starts to want things. You offer; it decides.</p>
         <p>Its mind runs on your own Claude key or a subscription.</p>
       </section>
+      <p class="dim" style="margin-top: calc(var(--p) * 4)"><a href="/privacy">Privacy</a> · <a href="/support">Support</a></p>
     </main>
     <script type="module" src="../src/site/landing.ts"></script>
   </body>

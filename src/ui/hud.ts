@@ -39,6 +39,7 @@ export type HudCommand =
   | { kind: 'speed'; value: number }
   | { kind: 'dev'; action: DevAction }
   | { kind: 'account' }
+  | { kind: 'share' }
   | { kind: 'sound' }
   | { kind: 'teach-lesson'; id: number }
   | { kind: 'teach-play'; id: number }
@@ -165,6 +166,8 @@ export interface HudContext {
   dev: boolean;
   /** Whether the ME button to the owner's account page shows: on the site only. */
   account: boolean;
+  /** Whether the SHARE button shows: where the page can hand a picture of the tank to the system's share sheet. */
+  share?: boolean;
   /** The overall sound level, for the KIT panel's SOUND row; the row shows only where the page gives it. */
   sound?: LevelWord;
   /**
@@ -501,10 +504,18 @@ export class Hud {
       this.button(r, devX, y - 2, devW, 9, () => this.toggle('dev'), this.panel === 'dev', (bx, by, inv) =>
         drawText(r, 'DEV', bx + 2, by + 2, inv ? PAPER : INK),
       );
+    let left = devX - (c.dev ? 5 : 0);
     if (c.account) {
       const aw = textWidth('ME') + 4;
-      const ax = devX - (c.dev ? 5 : 0) - aw;
-      this.button(r, ax, y - 2, aw, 9, () => this.onCommand({ kind: 'account' }), false, (bx, by, inv) => drawText(r, 'ME', bx + 2, by + 2, inv ? PAPER : INK));
+      left -= aw;
+      this.button(r, left, y - 2, aw, 9, () => this.onCommand({ kind: 'account' }), false, (bx, by, inv) => drawText(r, 'ME', bx + 2, by + 2, inv ? PAPER : INK));
+      left -= 5;
+    }
+    // SHARE stands left of ME where it fits clear of the title, and gives way on a narrow screen.
+    const sw = textWidth('SHARE') + 4;
+    if (c.share && left - sw >= 3 + textWidth(title) + 5) {
+      left -= sw;
+      this.button(r, left, y - 2, sw, 9, () => this.onCommand({ kind: 'share' }), false, (bx, by, inv) => drawText(r, 'SHARE', bx + 2, by + 2, inv ? PAPER : INK));
     }
     // Second row, right to left: the quick flag button, the time speed, the fish's age.
     let x2 = r.w - 3;

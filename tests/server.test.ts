@@ -627,3 +627,174 @@ describe('passkeys', () => {
     expect(await (await h.req('/api/tank')).json()).toEqual({ error: 'passkey_needed' });
   });
 });
+
+describe('linking from the iPhone app and reading what is linked', () => {
+  const APP_UA = { 'user-agent': 'Mozilla/5.0 (iPhone) AppleWebKit/605 AquarimoApp/1.0' };
+  const google = { clientId: 'gid', clientSecret: 'gsecret' };
+
+  it('offers the iPhone sources only inside the app, and Google ones only with a client', async () => {
+    const h = harness({ google });
+    await h.signIn();
+    const web = Object.fromEntries(((await (await h.req('/api/links')).json()).services as { id: string; available: boolean }[]).map((s) => [s.id, s.available]));
+    expect(web).toMatchObject({ gmail: true, calendar: true, steps: false, 'phone-music': false });
+    const app = Object.fromEntries(((await (await h.req('/api/links', { headers: APP_UA })).json()).services as { id: string; available: boolean }[]).map((s) => [s.id, s.available]));
+    expect(app).toMatchObject({ steps: true, outdoors: true, 'phone-music': true, 'phone-calendar': true });
+    expect((await (await h.req('/api/me', { headers: APP_UA })).json()).inApp).toBe(true);
+  });
+
+  it('links Gmail from the app in two steps that only the owner who began it can finish', async () => {
+    const h = harness({ google });
+    h.replies['https://oauth2.googleapis.com/token'] = () => json({ refresh_token: 'g-rt', access_token: 'g-at', expires_in: 3600 });
+    await h.signIn();
+    const { url } = await (await h.req('/api/links/gmail/url')).json();
+    const auth = new URL(url);
+    expect(auth.host).toBe('accounts.google.com');
+    expect(auth.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/gmail.labels');
+    expect(auth.searchParams.get('access_type')).toBe('offline');
+    const state = auth.searchParams.get('state')!;
+    // The system's sign-in sheet has no cookie of the app's.
+    const cookies = new Map(h.jar);
+    h.signOut();
+    const back = await h.req(`/api/links/gmail/callback?state=${encodeURIComponent(state)}&code=c1`);
+    const to = new URL(back.headers.get('location')!);
+    expect(to.protocol).toBe('aquarimo:');
+    expect(to.searchParams.get('result')).toBe('ok');
+    // Nothing is linked until the owner's page completes it.
+    expect((h.db.prepare("SELECT COUNT(*) AS n FROM links WHERE service = 'gmail'").get() as { n: number }).n).toBe(0);
+    // Another owner cannot complete it.
+    await h.signIn('other@example.com');
+    expect((await h.req('/api/links/complete', { method: 'POST', body: { state } })).status).toBe(403);
+    h.signOut();
+    for (const [k, v] of cookies) h.jar.set(k, v);
+    expect((await (await h.req('/api/links/complete', { method: 'POST', body: { state: to.searchParams.get('state') } })).json()).service).toBe('gmail');
+    // It completes once.
+    expect((await h.req('/api/links/complete', { method: 'POST', body: { state } })).status).toBe(410);
+    const row = h.db.prepare("SELECT enabled, data_sealed FROM links WHERE service = 'gmail'").get() as { enabled: number; data_sealed: string };
+    expect(row.enabled).toBe(1);
+    expect(row.data_sealed).not.toContain('g-rt');
+  });
+
+  it('reads plays, the unread count and busy blocks, and passes on no title, sender or subject', async () => {
+    const h = harness({ google, spotify: { clientId: 'cid', clientSecret: 'cs' } });
+    h.replies['https://accounts.spotify.com/api/token'] = () => json({ refresh_token: 's-rt', access_token: 's-at', expires_in: 3600 });
+    h.replies['https://oauth2.googleapis.com/token'] = () => json({ refresh_token: 'g-rt', access_token: 'g-at', expires_in: 3600 });
+    h.replies['https://api.spotify.com/v1/me/player/recently-played'] = () =>
+      json({ items: [{ played_at: '2026-12-05T11:50:00.000Z', track: { name: 'Secret Song', duration_ms: 200_000, artists: [{ name: 'Band' }] } }] });
+    h.replies['https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX'] = () => json({ id: 'INBOX', name: 'INBOX', messagesUnread: 9, threadsUnread: 7 });
+    h.replies['https://www.googleapis.com/calendar/v3/freeBusy'] = () =>
+      json({ calendars: { primary: { busy: [{ start: '2026-12-05T14:00:00Z', end: '2026-12-05T15:30:00Z' }, { start: '2026-12-04T20:00:00Z', end: '2026-12-05T01:00:00Z' }] } } });
+    await h.signIn();
+    for (const service of ['spotify', 'gmail', 'calendar']) {
+      const loc = new URL((await h.req(`/api/links/${service}/start`)).headers.get('location')!);
+      await h.req(`/api/links/${service}/callback?state=${encodeURIComponent(loc.searchParams.get('state')!)}&code=c`);
+    }
+    const from = Date.UTC(2026, 11, 5);
+    const to = from + 86_400_000;
+    const res = await (await h.req(`/api/signals?from=${from}&to=${to}`)).json();
+    expect(res.spotify.plays).toEqual([{ at: Date.UTC(2026, 11, 5, 11, 50), ms: 200_000 }]);
+    expect(res.gmail).toEqual({ unread: 7 });
+    expect(res.calendar.busy).toEqual([
+      { start: from, end: Date.UTC(2026, 11, 5, 1) },
+      { start: Date.UTC(2026, 11, 5, 14), end: Date.UTC(2026, 11, 5, 15, 30) },
+    ]);
+    expect(JSON.stringify(res)).not.toMatch(/Secret|Band|INBOX/);
+    // The calendar is asked about the owner's day and nothing wider.
+    expect((await (await h.req(`/api/signals?from=${from}&to=${from + 5 * 86_400_000}`)).json()).calendar).toBeNull();
+    // A second ask within two minutes does not reach Google again.
+    const n = h.calls.filter((c) => c.url.includes('gmail.googleapis')).length;
+    await h.req(`/api/signals?from=${from}&to=${to}`);
+    expect(h.calls.filter((c) => c.url.includes('gmail.googleapis')).length).toBe(n);
+  });
+
+  it('switches a link off when the owner took the grant back, and revokes Google on unlink', async () => {
+    const h = harness({ google });
+    let revoked = false;
+    h.replies['https://oauth2.googleapis.com/token'] = (init) =>
+      String(init?.body).includes('grant_type=refresh_token') && revoked ? json({ error: 'invalid_grant' }, 400) : json({ refresh_token: 'g-rt', access_token: 'g-at', expires_in: 1 });
+    h.replies['https://oauth2.googleapis.com/revoke'] = () => json({});
+    h.replies['https://gmail.googleapis.com/'] = () => json({ threadsUnread: 1 });
+    await h.signIn();
+    const loc = new URL((await h.req('/api/links/gmail/start')).headers.get('location')!);
+    await h.req(`/api/links/gmail/callback?state=${encodeURIComponent(loc.searchParams.get('state')!)}&code=c`);
+    revoked = true;
+    h.advance(5 * 60_000);
+    expect((await (await h.req('/api/signals')).json()).gmail).toBeNull();
+    expect((h.db.prepare("SELECT enabled FROM links WHERE service = 'gmail'").get() as { enabled: number }).enabled).toBe(0);
+    // Linked again, then unlinked: the grant is revoked at Google.
+    revoked = false;
+    const loc2 = new URL((await h.req('/api/links/gmail/start')).headers.get('location')!);
+    await h.req(`/api/links/gmail/callback?state=${encodeURIComponent(loc2.searchParams.get('state')!)}&code=c`);
+    await h.req('/api/links/gmail', { method: 'DELETE' });
+    expect(h.calls.some((c) => c.url.startsWith('https://oauth2.googleapis.com/revoke?token=g-rt'))).toBe(true);
+  });
+
+  it('keeps only whether an iPhone source is on, and lists it for the tank', async () => {
+    const h = harness();
+    await h.signIn();
+    expect((await h.req('/api/links/device/steps', { method: 'PUT', body: { enabled: true } })).status).toBe(200);
+    expect((await h.req('/api/links/device/spotify', { method: 'PUT', body: { enabled: true } })).status).toBe(404);
+    expect((await (await h.req('/api/signals')).json()).device).toEqual(['steps']);
+  });
+});
+
+describe('the iPhone app and App Review', () => {
+  it('serves the association file for passkeys and sign-in links in the app', async () => {
+    const h = harness({ apple: { teamId: 'TEAM123456', bundleId: 'com.aquarimo.app' } });
+    const aasa = await (await h.req('/.well-known/apple-app-site-association')).json();
+    expect(aasa.webcredentials.apps).toEqual(['TEAM123456.com.aquarimo.app']);
+    expect(aasa.applinks.details[0].components.map((c: { '/': string }) => c['/'])).toContain('/auth/verify');
+    expect((await harness().req('/.well-known/apple-app-site-association')).status).toBe(404);
+  });
+
+  it('signs App Review in to its one account with the code, and sends no email', async () => {
+    const h = harness({ review: { email: 'review@aquarimo.com', code: 'review-code-123' }, anthropic: { apiKey: 'k', model: 'm', dailyCalls: 5 } });
+    expect(await (await h.req('/api/auth/request', { method: 'POST', body: { email: 'Review@Aquarimo.com' } })).json()).toEqual({ ok: true, review: true });
+    expect(h.mail).toHaveLength(0);
+    expect((await h.req('/api/auth/review', { method: 'POST', body: { email: 'review@aquarimo.com', code: 'wrong' } })).status).toBe(403);
+    expect((await h.req('/api/auth/review', { method: 'POST', body: { email: 'owner@example.com', code: 'review-code-123' } })).status).toBe(403);
+    expect((await h.req('/api/auth/review', { method: 'POST', body: { email: 'review@aquarimo.com', code: 'review-code-123' } })).status).toBe(200);
+    const tank = await (await h.req('/api/tank')).json();
+    expect(tank.mind).toBe('tester');
+    expect(tank.tester).toBe(false);
+    // Guessing is bounded.
+    h.signOut();
+    for (let i = 0; i < 10; i++) await h.req('/api/auth/review', { method: 'POST', body: { email: 'review@aquarimo.com', code: `x${i}` } });
+    expect((await h.req('/api/auth/review', { method: 'POST', body: { email: 'review@aquarimo.com', code: 'review-code-123' } })).status).toBe(429);
+    expect((await harness().req('/api/auth/review', { method: 'POST', body: {} })).status).toBe(404);
+  });
+
+  it('grants the mind for an App Store subscription only to the owner whose token the purchase carries', async () => {
+    const { generateKeyPairSync } = await import('node:crypto');
+    const { accountToken } = await import('../server/appstore');
+    const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const appStore = { issuerId: 'iss', keyId: 'KEY', privateKey, bundleId: 'com.aquarimo.app', productId: 'com.aquarimo.app.mind.monthly', environment: 'Sandbox' as const };
+    const h = harness({ appStore });
+    const jws = (o: object) => `e30.${Buffer.from(JSON.stringify(o)).toString('base64url')}.sig`;
+    let status = 1;
+    let tokenOnPurchase = '';
+    const until = Date.UTC(2027, 0, 5);
+    h.replies['https://api.storekit-sandbox.itunes.apple.com/inApps/v1/subscriptions/'] = () =>
+      json({
+        bundleId: 'com.aquarimo.app',
+        data: [{ lastTransactions: [{ status, originalTransactionId: '1000', signedTransactionInfo: jws({ originalTransactionId: '1000', productId: appStore.productId, bundleId: appStore.bundleId, expiresDate: until, appAccountToken: tokenOnPurchase }) }] }],
+      });
+    await h.signIn();
+    const { appAccountToken } = await (await h.req('/api/appstore/token')).json();
+    expect(appAccountToken).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    // A purchase made for someone else.
+    tokenOnPurchase = accountToken('test-secret', 'someone-else');
+    expect((await h.req('/api/appstore/claim', { method: 'POST', body: { transactionId: '2000' } })).status).toBe(403);
+    tokenOnPurchase = appAccountToken;
+    expect((await h.req('/api/appstore/claim', { method: 'POST', body: { transactionId: 'not-a-number' } })).status).toBe(400);
+    expect(await (await h.req('/api/appstore/claim', { method: 'POST', body: { transactionId: '2000' } })).json()).toEqual({ ok: true, until });
+    const apple = h.calls.find((c) => c.url.includes('storekit-sandbox'))!;
+    const auth = String((apple.init?.headers as Record<string, string>).authorization);
+    const head = JSON.parse(Buffer.from(auth.slice(7).split('.')[0], 'base64url').toString());
+    expect(head).toEqual({ alg: 'ES256', kid: 'KEY', typ: 'JWT' });
+    expect((await (await h.req('/api/tank')).json()).mind).toBe('subscription');
+    // Apple says it lapsed: the notice makes the server ask again, and only Apple's answer counts.
+    status = 2;
+    await h.req('/api/appstore/notifications', { method: 'POST', body: { signedPayload: jws({ data: { signedTransactionInfo: jws({ originalTransactionId: '1000' }) } }) } });
+    expect((await (await h.req('/api/tank')).json()).mind).toBeNull();
+  });
+});

@@ -8,10 +8,15 @@
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { timingSafeEqual } from 'node:crypto';
 import type { Db, UserRow } from './db';
 import { seal, sha256, sign, token, unseal, verifySigned, verifyStripe } from './crypto';
 import { addPasskeyRoutes, defaultWebAuthn } from './passkeys';
 import type { WebAuthnLib } from './passkeys';
+import { BUSY_SPAN_MAX, PROVIDERS, authorizeUrl, isOAuthService, readBusy, readPlays, readUnread, tokenRequest } from './oauth';
+import type { OAuthClient, OAuthService } from './oauth';
+import { accountToken, notificationSubject, subscriptionOf } from './appstore';
+import type { AppStoreConfig } from './appstore';
 
 export interface Config {
   /** Where the site is served, without a trailing slash, e.g. https://aquarimo.com. */
@@ -19,7 +24,15 @@ export interface Config {
   /** The server's own secret, for sealing owners' secrets and signing OAuth states. */
   secret: string;
   stripe?: { secretKey: string; priceId: string; webhookSecret: string };
-  spotify?: { clientId: string; clientSecret: string };
+  spotify?: OAuthClient;
+  /** One Google OAuth client, for the Gmail inbox count and the calendar's busy blocks. */
+  google?: OAuthClient;
+  /** The subscription sold in the iPhone app (see appstore.ts). */
+  appStore?: AppStoreConfig;
+  /** The iPhone app, for the association file that lets it use the site's passkeys and open sign-in links. */
+  apple?: { teamId: string; bundleId: string };
+  /** One account App Review signs in to with a code instead of an email link and a passkey. */
+  review?: { email: string; code: string };
   /** The key that answers for subscribers, the model for routine questions, and how many a day each owner may ask. */
   anthropic?: { apiKey: string; model: string; dailyCalls: number };
   /** How many questions a day an owner's own key may answer, so a stolen session cannot run up their bill (200). */
@@ -37,7 +50,7 @@ export interface Pages {
   html: (name: PageName) => string | null;
 }
 
-export type PageName = 'index' | 'tank' | 'account' | 'signin' | 'passkey';
+export type PageName = 'index' | 'tank' | 'account' | 'signin' | 'passkey' | 'privacy' | 'support';
 
 export interface Deps {
   db: Db;
@@ -60,13 +73,30 @@ const FRESH_MINUTES = 15;
 const LINKS_PER_IP = 20;
 /** Where a sign-in link may lead. */
 const NEXT = new Set(['/tank', '/account']);
+/**
+ * The services an owner may link. A web service works wherever the owner signs
+ * in; an iPhone one only in the iPhone app, which reads it on the phone and
+ * tells the server no more than that it is switched on.
+ */
 const SERVICES = [
   { id: 'presence', label: 'Time with you', platform: 'web', always: true },
   { id: 'weather', label: 'Local weather', platform: 'web' },
   { id: 'spotify', label: 'Spotify', platform: 'web' },
+  { id: 'gmail', label: 'Gmail inbox', platform: 'web' },
+  { id: 'calendar', label: 'Google Calendar', platform: 'web' },
   { id: 'steps', label: 'Steps', platform: 'iphone' },
   { id: 'outdoors', label: 'Time outdoors', platform: 'iphone' },
+  { id: 'phone-music', label: 'Music on your iPhone', platform: 'iphone' },
+  { id: 'phone-calendar', label: 'Calendar on your iPhone', platform: 'iphone' },
+  { id: 'notices', label: 'A notice when your fish looks hungry', platform: 'iphone' },
 ] as const;
+const DEVICE_SERVICES = new Set<string>(SERVICES.filter((s) => s.platform === 'iphone').map((s) => s.id));
+/** The iPhone app names itself in its user agent, so the pages can offer what only it can do. */
+export const APP_AGENT = /\bAquarimoApp\/\d/;
+/** How long the server keeps what a linked service said before it asks again. */
+const SIGNAL_CACHE_MS = 120_000;
+/** Codes one network address may try for the review account in an hour. */
+const REVIEW_TRIES_PER_IP = 10;
 
 /**
  * A signed-in browser. Level 1 has followed an email link and may do nothing
@@ -174,11 +204,12 @@ export const createApp = (deps: Deps): Hono<Env> => {
   const mindOf = (u: UserRow): 'subscription' | 'own_key' | 'tester' | null =>
     u.api_key_sealed
       ? 'own_key'
-      : (u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now()
+      : ((u.sub_status === 'active' || u.sub_status === 'trialing') && (u.sub_until ?? 0) > now()) || (u.appstore_until ?? 0) > now()
         ? 'subscription'
-        : config.anthropic && isTester(u)
+        : config.anthropic && (isTester(u) || u.email === config.review?.email)
           ? 'tester'
           : null;
+  const inApp = (c: Context<Env>): boolean => APP_AGENT.test(c.req.header('user-agent') ?? '');
 
   // ------------------------------------------------------------ signing in
 
@@ -187,6 +218,8 @@ export const createApp = (deps: Deps): Hono<Env> => {
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return c.json({ error: 'bad_email' }, 400);
     const next = typeof body.next === 'string' && NEXT.has(body.next) ? body.next : '/tank';
+    // App Review's account signs in with a code, since a reviewer cannot read its inbox; no link is sent.
+    if (config.review && email === config.review.email) return c.json({ ok: true, review: true });
     // One network address may not send links to many inboxes.
     const ip = ipOf(c);
     const asks = (linkAsks.get(ip) ?? []).filter((t) => t > now() - 3_600_000);
@@ -235,6 +268,30 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.redirect(`/passkey?next=${encodeURIComponent(next)}`, 303);
   });
 
+  /** App Review's account: the code in the review notes stands in for the email link and the passkey, for this one account only. */
+  const reviewTries = new Map<string, number[]>();
+  app.post('/api/auth/review', async (c) => {
+    if (!config.review) return c.json({ error: 'not_found' }, 404);
+    const ip = ipOf(c);
+    const tries = (reviewTries.get(ip) ?? []).filter((t) => t > now() - 3_600_000);
+    if (tries.length >= REVIEW_TRIES_PER_IP) return c.json({ error: 'too_many' }, 429);
+    reviewTries.set(ip, [...tries, now()]);
+    const body = (await c.req.json().catch(() => ({}))) as { email?: unknown; code?: unknown };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    // Hashes of equal length compared in constant time, so the code cannot be guessed a character at a time.
+    const same = timingSafeEqual(Buffer.from(sha256(code)), Buffer.from(sha256(config.review.code)));
+    if (email !== config.review.email || !same) return c.json({ error: 'bad_code' }, 403);
+    let user = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as unknown as UserRow | undefined;
+    if (!user) {
+      const id = token(12);
+      db.prepare('INSERT INTO users (id, email, created_at, tester) VALUES (?, ?, ?, 0)').run(id, email, now());
+      user = userBy(id)!;
+    }
+    startSession(c, user.id, 2);
+    return c.json({ ok: true, next: '/tank' });
+  });
+
   app.post('/api/auth/logout', (c) => {
     const raw = getCookie(c, SESSION_COOKIE);
     if (raw) db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(sha256(raw));
@@ -272,6 +329,10 @@ export const createApp = (deps: Deps): Hono<Env> => {
       tester: isTester(u),
       mind: mindOf(u),
       subscription: { status: u.sub_status, until: u.sub_until, available: !!config.stripe },
+      /** The subscription bought in the iPhone app, which the owner manages in the App Store. */
+      appStore: { until: u.appstore_until, available: !!config.appStore, productId: config.appStore?.productId ?? null },
+      /** Whether this page is open in the iPhone app, where purchases go through the App Store. */
+      inApp: inApp(c),
       ownKey: !!u.api_key_sealed,
       key: u.api_key_sealed ? { hint: u.api_key_hint, checkedAt: u.api_key_checked_at, ok: u.api_key_ok === null ? null : u.api_key_ok === 1 } : null,
       level: 2,
@@ -291,6 +352,8 @@ export const createApp = (deps: Deps): Hono<Env> => {
       });
       if (!res.ok && res.status !== 404) return c.json({ error: 'billing_unreachable' }, 502);
     }
+    // Google's grants are taken back, so nothing linked outlives the account.
+    for (const service of ['gmail', 'calendar']) await revokeLink(u.id, service);
     // Everything goes with the account: sessions, tank, links and the mind, by the database's cascades.
     db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
@@ -443,7 +506,7 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.json({
       services: SERVICES.map((s) => {
         const row = linkOf(u.id, s.id);
-        const available = s.platform === 'web' && (s.id !== 'spotify' || !!config.spotify);
+        const available = s.platform === 'iphone' ? inApp(c) : isOAuthService(s.id) ? !!clientOf(s.id) : true;
         return { id: s.id, label: s.label, platform: s.platform, available, enabled: 'always' in s ? true : !!row?.enabled };
       }),
     });
@@ -477,46 +540,231 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return c.json({ weather: { temperature: cur.temperature_2m ?? null, cloud: cur.cloud_cover ?? null, rain: cur.precipitation ?? null, day: cur.is_day === 1 } });
   });
 
-  app.get('/api/links/spotify/start', requireUser, (c) => {
-    if (!config.spotify) return c.json({ error: 'unavailable' }, 503);
-    const state = sign(config.secret, `${c.get('user').id}:${now()}`);
-    const q = new URLSearchParams({
-      client_id: config.spotify.clientId,
-      response_type: 'code',
-      redirect_uri: `${config.baseUrl}/api/links/spotify/callback`,
-      scope: 'user-read-recently-played',
-      state,
-    });
-    return c.redirect(`https://accounts.spotify.com/authorize?${q}`);
+  /** The OAuth client a service uses, or undefined when the server has none set, and the service is shown as not open yet. */
+  const clientOf = (service: OAuthService): OAuthClient | undefined => (service === 'spotify' ? config.spotify : config.google);
+  const redirectOf = (service: OAuthService) => `${config.baseUrl}/api/links/${service}/callback`;
+  /** A state only the server can make: the service, the owner, when, and whether the iPhone app began the link. */
+  const stateFor = (service: OAuthService, userId: string, mode: 'web' | 'app') => sign(config.secret, `${service}:${userId}:${now()}:${mode}`);
+  /** Reads a state back; one that is forged, for another service, or older than ten minutes reads as nothing. */
+  const readState = (raw: string, service?: OAuthService): { service: OAuthService; userId: string; mode: 'web' | 'app' } | null => {
+    const v = verifySigned(config.secret, raw);
+    if (!v) return null;
+    const [s, userId, at, mode] = v.split(':');
+    if (!isOAuthService(s) || (service && s !== service) || !userId || now() - Number(at) > 600_000) return null;
+    return { service: s, userId, mode: mode === 'app' ? 'app' : 'web' };
+  };
+  /** Trades the code the provider sent back for a refresh token. */
+  const exchange = async (service: OAuthService, code: string): Promise<string | null> => {
+    const res = await tokenRequest(deps.fetch, PROVIDERS[service], clientOf(service)!, { grant_type: 'authorization_code', code, redirect_uri: redirectOf(service) });
+    if (!res.ok) return null;
+    const tok = (await res.json().catch(() => ({}))) as { refresh_token?: string };
+    return tok.refresh_token ?? null;
+  };
+  /** Takes back a Google grant when the owner unlinks it or deletes the account; a provider that cannot be reached does not stop either. */
+  const revokeLink = async (userId: string, service: string): Promise<void> => {
+    if (!isOAuthService(service)) return;
+    const revoke = PROVIDERS[service].revoke;
+    const row = linkOf(userId, service);
+    const data = row?.data_sealed ? (JSON.parse(unseal(config.secret, row.data_sealed) ?? 'null') as { refresh?: string } | null) : null;
+    access.delete(`${userId}:${service}`);
+    if (!revoke || !data?.refresh) return;
+    try {
+      await deps.fetch(revoke(data.refresh), { method: 'POST' });
+    } catch {
+      // The grant stays at the provider; the server forgets its token all the same.
+    }
+  };
+
+  /** On the web: the browser goes to the provider and comes back to the callback with its cookie. */
+  app.get('/api/links/:service/start', requireUser, (c) => {
+    const service = c.req.param('service') ?? '';
+    if (!isOAuthService(service)) return c.json({ error: 'unknown_service' }, 404);
+    const client = clientOf(service);
+    if (!client) return c.json({ error: 'unavailable' }, 503);
+    return c.redirect(authorizeUrl(PROVIDERS[service], client, redirectOf(service), stateFor(service, c.get('user').id, 'web')));
   });
 
-  app.get('/api/links/spotify/callback', requireUser, async (c) => {
-    if (!config.spotify) return c.json({ error: 'unavailable' }, 503);
-    const state = verifySigned(config.secret, c.req.query('state') ?? '');
-    const [userId, at] = (state ?? '').split(':');
-    if (!state || userId !== c.get('user').id || now() - Number(at) > 600_000) return c.redirect('/account?link=failed');
+  /**
+   * In the iPhone app: providers refuse to sign in inside an app's web view, so
+   * the app opens this address in the system's sign-in sheet, which does not
+   * share the app's cookie. The callback therefore holds the token aside, and
+   * the app's page, which has the cookie, completes the link.
+   */
+  app.get('/api/links/:service/url', requireUser, (c) => {
+    const service = c.req.param('service') ?? '';
+    if (!isOAuthService(service)) return c.json({ error: 'unknown_service' }, 404);
+    const client = clientOf(service);
+    if (!client) return c.json({ error: 'unavailable' }, 503);
+    return c.json({ url: authorizeUrl(PROVIDERS[service], client, redirectOf(service), stateFor(service, c.get('user').id, 'app')) });
+  });
+
+  app.get('/api/links/:service/callback', async (c) => {
+    const service = c.req.param('service') ?? '';
+    if (!isOAuthService(service) || !clientOf(service)) return c.json({ error: 'unavailable' }, 503);
+    const rawState = c.req.query('state') ?? '';
+    const st = readState(rawState, service);
+    const back = (result: string) =>
+      st?.mode === 'app'
+        ? c.redirect(`aquarimo://linked?${new URLSearchParams({ service, result, ...(result === 'ok' ? { state: rawState } : {}) })}`)
+        : c.redirect(`/account?link=${result === 'ok' ? service : result}`);
+    if (!st) return back('failed');
+    if (st.mode === 'web') {
+      // On the web the flow must come back to the browser of the owner who began it.
+      const s = sessionOf(c);
+      if (!s || s.level < 2 || s.user.id !== st.userId) return back('failed');
+    }
     const code = c.req.query('code');
-    if (!code) return c.redirect('/account?link=declined');
-    const res = await deps.fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      headers: {
-        authorization: `Basic ${Buffer.from(`${config.spotify.clientId}:${config.spotify.clientSecret}`).toString('base64')}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: `${config.baseUrl}/api/links/spotify/callback` }).toString(),
-    });
-    if (!res.ok) return c.redirect('/account?link=failed');
-    const tok = (await res.json()) as { refresh_token?: string };
-    if (!tok.refresh_token) return c.redirect('/account?link=failed');
-    setLink(c.get('user').id, 'spotify', true, { refresh: tok.refresh_token });
-    return c.redirect('/account?link=spotify');
+    if (!code) return back('declined');
+    const refresh = await exchange(service, code);
+    if (!refresh) return back('failed');
+    if (st.mode === 'web') setLink(st.userId, service, true, { refresh });
+    else
+      db.prepare('INSERT OR REPLACE INTO link_pending (state_hash, user_id, service, data_sealed, expires_at) VALUES (?, ?, ?, ?, ?)').run(
+        sha256(rawState),
+        st.userId,
+        service,
+        seal(config.secret, JSON.stringify({ refresh })),
+        now() + 600_000,
+      );
+    return back('ok');
   });
 
-  app.delete('/api/links/:service', requireUser, (c) => {
+  /** The app's page completes a link begun in the sign-in sheet: only the owner the state names can. */
+  app.post('/api/links/complete', requireUser, async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { state?: unknown };
+    const raw = typeof body.state === 'string' ? body.state : '';
+    const st = readState(raw);
+    if (!st || st.userId !== c.get('user').id) return c.json({ error: 'bad_state' }, 403);
+    const row = db.prepare('SELECT service, data_sealed, expires_at FROM link_pending WHERE state_hash = ? AND user_id = ?').get(sha256(raw), st.userId) as
+      | { service: string; data_sealed: string; expires_at: number }
+      | undefined;
+    db.prepare('DELETE FROM link_pending WHERE state_hash = ? OR expires_at < ?').run(sha256(raw), now());
+    if (!row || row.expires_at < now() || row.service !== st.service) return c.json({ error: 'expired' }, 410);
+    db.prepare(
+      'INSERT INTO links (user_id, service, enabled, data_sealed, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT (user_id, service) DO UPDATE SET enabled = 1, data_sealed = excluded.data_sealed, updated_at = excluded.updated_at',
+    ).run(st.userId, st.service, row.data_sealed, now());
+    return c.json({ ok: true, service: st.service });
+  });
+
+  /** A source the iPhone app reads on the phone: the server keeps only whether it is on, never what it reads. */
+  app.put('/api/links/device/:service', requireUser, async (c) => {
+    const service = c.req.param('service') ?? '';
+    if (!DEVICE_SERVICES.has(service)) return c.json({ error: 'unknown_service' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: unknown };
+    setLink(c.get('user').id, service, body.enabled === true, null);
+    return c.json({ ok: true });
+  });
+
+  app.delete('/api/links/:service', requireUser, async (c) => {
     const service = c.req.param('service') ?? '';
     if (!SERVICES.some((s) => s.id === service && !('always' in s))) return c.json({ error: 'unknown_service' }, 404);
+    await revokeLink(c.get('user').id, service);
     setLink(c.get('user').id, service, false, null);
     return c.json({ ok: true });
+  });
+
+  /** Access tokens, in memory only, for their hour. */
+  const access = new Map<string, { token: string; until: number }>();
+  /** An access token for a linked service, refreshed when it has run out; null when the link is off or was taken back. */
+  const accessFor = async (userId: string, service: OAuthService): Promise<string | null> => {
+    const key = `${userId}:${service}`;
+    const hit = access.get(key);
+    if (hit && hit.until > now() + 30_000) return hit.token;
+    const client = clientOf(service);
+    const row = linkOf(userId, service);
+    if (!client || !row?.enabled || !row.data_sealed) return null;
+    const data = JSON.parse(unseal(config.secret, row.data_sealed) ?? 'null') as { refresh?: string } | null;
+    if (!data?.refresh) return null;
+    const res = await tokenRequest(deps.fetch, PROVIDERS[service], client, { grant_type: 'refresh_token', refresh_token: data.refresh });
+    const tok = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; refresh_token?: string; error?: string };
+    // The owner took the grant back at the provider: the link goes off, and the account page shows it unlinked.
+    if (tok.error === 'invalid_grant') {
+      setLink(userId, service, false, null);
+      return null;
+    }
+    if (!res.ok || !tok.access_token) return null;
+    if (tok.refresh_token && tok.refresh_token !== data.refresh) setLink(userId, service, true, { refresh: tok.refresh_token });
+    access.set(key, { token: tok.access_token, until: now() + (tok.expires_in ?? 3600) * 1000 });
+    return tok.access_token;
+  };
+  /** What each service said lately, so a tank that asks often does not ask the service as often. */
+  const said = new Map<string, { at: number; value: unknown }>();
+  const cached = async <T>(key: string, read: () => Promise<T>): Promise<T> => {
+    const hit = said.get(key);
+    if (hit && now() - hit.at < SIGNAL_CACHE_MS) return hit.value as T;
+    const value = await read();
+    said.set(key, { at: now(), value });
+    return value;
+  };
+
+  /**
+   * What the owner's linked services say, for the tank: when recent Spotify
+   * plays began and how long they were, how many conversations in the inbox
+   * are unread, and the busy blocks of the owner's day between from and to.
+   * Each is null when it is not linked or did not answer. Also which sources
+   * the iPhone app reads on the phone.
+   */
+  app.get('/api/signals', requireUser, async (c) => {
+    const u = c.get('user');
+    const from = Number(c.req.query('from'));
+    const to = Number(c.req.query('to'));
+    const span = Number.isFinite(from) && Number.isFinite(to) && to > from && to - from <= BUSY_SPAN_MAX && Math.abs(from - now()) < 2 * 86_400_000;
+    const read = async <T>(service: OAuthService, extra: string, fn: (token: string) => Promise<T | null>): Promise<T | null> =>
+      cached(`${u.id}:${service}:${extra}`, async () => {
+        try {
+          const tok = await accessFor(u.id, service);
+          return tok ? await fn(tok) : null;
+        } catch {
+          return null;
+        }
+      });
+    const [plays, unread, busy] = await Promise.all([
+      read('spotify', '', (t) => readPlays(deps.fetch, t)),
+      read('gmail', '', (t) => readUnread(deps.fetch, t)),
+      span ? read('calendar', `${from}:${to}`, (t) => readBusy(deps.fetch, t, from, to)) : Promise.resolve(null),
+    ]);
+    const device = SERVICES.filter((s) => s.platform === 'iphone' && !!linkOf(u.id, s.id)?.enabled).map((s) => s.id);
+    return c.json({
+      spotify: plays ? { plays } : null,
+      gmail: unread === null ? null : { unread },
+      calendar: busy ? { busy } : null,
+      device,
+    });
+  });
+
+  // ------------------------------------------------------------ the subscription in the iPhone app
+
+  /** The token the app puts on a purchase, so the server knows whose it is. */
+  app.get('/api/appstore/token', requireUser, (c) => {
+    if (!config.appStore) return c.json({ error: 'unavailable' }, 503);
+    return c.json({ appAccountToken: accountToken(config.secret, c.get('user').id), productId: config.appStore.productId });
+  });
+
+  /** The app bought or restored the subscription: the server asks Apple about it and keeps what Apple says. */
+  app.post('/api/appstore/claim', requireUser, async (c) => {
+    if (!config.appStore) return c.json({ error: 'unavailable' }, 503);
+    const u = c.get('user');
+    const body = (await c.req.json().catch(() => ({}))) as { transactionId?: unknown };
+    const id = typeof body.transactionId === 'string' || typeof body.transactionId === 'number' ? String(body.transactionId) : '';
+    const sub = await subscriptionOf(deps.fetch, config.appStore, id, now()).catch(() => null);
+    if (!sub) return c.json({ error: 'unknown_transaction' }, 400);
+    // A purchase made for another account is not this owner's.
+    if (sub.appAccountToken !== accountToken(config.secret, u.id)) return c.json({ error: 'not_yours' }, 403);
+    db.prepare('UPDATE users SET appstore_original_tx = ?, appstore_until = ? WHERE id = ?').run(sub.originalTransactionId, sub.until, u.id);
+    return c.json({ ok: true, until: sub.until });
+  });
+
+  /** Apple's notice that a subscription changed. Only Apple's own answer to the server's question is believed. */
+  app.post('/api/appstore/notifications', async (c) => {
+    if (!config.appStore) return c.json({ error: 'unavailable' }, 503);
+    const original = notificationSubject(await c.req.json().catch(() => null));
+    const owner = original ? (db.prepare('SELECT id FROM users WHERE appstore_original_tx = ?').get(original) as { id: string } | undefined) : undefined;
+    if (owner && original) {
+      const sub = await subscriptionOf(deps.fetch, config.appStore, original, now()).catch(() => null);
+      if (sub && sub.appAccountToken === accountToken(config.secret, owner.id)) db.prepare('UPDATE users SET appstore_until = ? WHERE id = ?').run(sub.until, owner.id);
+    }
+    // Apple sends a notice again until it is answered with 200, whatever the server made of it.
+    return c.json({ received: true });
   });
 
   // ------------------------------------------------------------ the mind asks Claude
@@ -591,6 +839,20 @@ export const createApp = (deps: Deps): Hono<Env> => {
     return html ? c.html(html) : c.text('Not built yet: run npm run build:site.', 503);
   };
   app.get('/', (c) => page(c, 'index'));
+  app.get('/privacy', (c) => page(c, 'privacy'));
+  app.get('/support', (c) => page(c, 'support'));
+  /**
+   * The association file Apple reads to let the iPhone app use the site's passkeys and
+   * open sign-in links in the app rather than in Safari.
+   */
+  app.get('/.well-known/apple-app-site-association', (c) => {
+    if (!config.apple) return c.json({ error: 'not_found' }, 404);
+    const appId = `${config.apple.teamId}.${config.apple.bundleId}`;
+    return c.json({
+      applinks: { details: [{ appIDs: [appId], components: [{ '/': '/auth/verify', comment: 'Sign-in links open in the app.' }, { '/': '/tank' }, { '/': '/account' }] }] },
+      webcredentials: { apps: [appId] },
+    });
+  });
   /** The tank and the account open only to a browser that has passed the passkey. */
   const behindPasskey = (name: 'tank' | 'account') => (c: Context<Env>) => {
     const s = sessionOf(c);

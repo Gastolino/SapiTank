@@ -3,11 +3,14 @@ import { $, ApiError, api, notice } from './api';
 import { makePasskey, passkeyTrouble, showCodes, usePasskey } from './passkeyClient';
 import { deviceStore, readMix, readSoundSetting, writeMix, writeSoundSetting } from '../audio/settings';
 import type { SoundMix } from '../audio/settings';
+import { linkInApp, native } from './native';
 
 interface Me {
   email: string;
   mind: 'subscription' | 'own_key' | 'tester' | null;
   subscription: { status: string | null; until: number | null; available: boolean };
+  appStore: { until: number | null; available: boolean; productId: string | null };
+  inApp: boolean;
   key: { hint: string | null; checkedAt: number | null; ok: boolean | null } | null;
   freshUntil: number;
   sessions: number;
@@ -27,6 +30,8 @@ const q = new URLSearchParams(location.search);
 const said: Record<string, string> = {
   subscribed: 'Thank you. Your fish has a mind from now on.',
   spotify: 'Spotify is linked.',
+  gmail: 'Gmail is linked. Your fish sees only how many conversations are unread.',
+  calendar: 'Google Calendar is linked. Your fish sees only when you are busy.',
   failed: 'Linking did not work. Try again in a moment.',
   declined: 'Linking was cancelled.',
 };
@@ -73,17 +78,30 @@ async function showMe(): Promise<void> {
   }
   $('who').textContent = `Signed in as ${me.email}`;
   const sub = me.subscription;
+  const store = me.appStore;
+  const storeLive = (store.until ?? 0) > Date.now();
+  const paidUntil = Math.max(sub.until ?? 0, store.until ?? 0);
   $('mind-status').textContent =
     me.mind === 'own_key'
       ? 'Your fish has a mind. It asks with your own Claude key.'
       : me.mind === 'subscription'
-        ? `Your fish has a mind through your subscription${sub.until ? `, paid until ${when(sub.until)}` : ''}.`
+        ? `Your fish has a mind through your subscription${paidUntil ? `, paid until ${when(paidUntil)}` : ''}.`
         : me.mind === 'tester'
           ? 'Your fish has a mind. As a tester it asks with the site\'s own key; you need no key of your own.'
         : 'No mind yet. Your fish lives and grows all the same; its wishes stay closed.';
-  $('subscribe').hidden = !sub.available || me.mind === 'subscription';
-  $('manage').hidden = !sub.available || !sub.status;
-  $('billing-off').hidden = sub.available;
+  // In the iPhone app the subscription is sold through the App Store, and nothing there leads to another way to pay.
+  const inApp = me.inApp && native.available;
+  const web = sub.available && !inApp;
+  const apple = store.available && inApp;
+  $('subscribe').hidden = !web || me.mind === 'subscription';
+  $('manage').hidden = !web || !sub.status;
+  $('appstore-subscribe').hidden = !apple || me.mind === 'subscription';
+  $('appstore-restore').hidden = !apple || me.mind === 'subscription';
+  $('appstore-manage').hidden = !apple || !store.until;
+  $('billing-off').hidden = inApp ? apple : sub.available;
+  $('appstore-delete').hidden = !storeLive;
+  // In the app, a key of the owner's own is kept or changed on the web; the app does not unlock the mind any way but the App Store.
+  $('key-form').hidden = inApp;
 
   const k = me.key;
   $('key-saved').hidden = !k;
@@ -121,7 +139,7 @@ async function showLinks(): Promise<void> {
     if (s.id === 'presence') {
       v.textContent = 'Always';
       b.disabled = true;
-    } else if (s.platform === 'iphone') {
+    } else if (s.platform === 'iphone' && !s.available) {
       v.textContent = 'iPhone app';
       b.disabled = true;
     } else if (!s.available) {
@@ -136,13 +154,75 @@ async function showLinks(): Promise<void> {
   $('links').replaceChildren(...rows);
 }
 
+const OAUTH = new Set(['spotify', 'gmail', 'calendar']);
+const phoneRefused: Record<string, string> = {
+  'phone-calendar': 'The iPhone did not allow the calendar. You can allow it in Settings, under Aquarimo.',
+  notices: 'The iPhone did not allow notices. You can allow them in Settings, under Aquarimo.',
+};
+
+/** Asks the iPhone for what a source needs. Apple Health never says whether reading was allowed, so asking is enough there. */
+async function askPhone(id: string): Promise<boolean> {
+  try {
+    if (id === 'steps' || id === 'outdoors') return (await native.call('health.request', {})).asked;
+    if (id === 'phone-calendar') return (await native.call('calendar.request', {})).granted;
+    if (id === 'notices') return (await native.call('notify.request', {})).granted;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Buys or restores the subscription with StoreKit, then has the server ask Apple about it. */
+async function appStore(action: 'buy' | 'restore'): Promise<void> {
+  if (!me) return;
+  try {
+    let ids: string[];
+    if (action === 'buy') {
+      const t = await api<{ appAccountToken: string; productId: string }>('/api/appstore/token');
+      notice('The App Store is opening...');
+      ids = [(await native.call('store.buy', { productId: t.productId, appAccountToken: t.appAccountToken })).transactionId];
+    } else ids = (await native.call('store.restore', {})).transactionIds;
+    let claimed = false;
+    for (const transactionId of ids) {
+      try {
+        await api('/api/appstore/claim', { method: 'POST', body: { transactionId } });
+        claimed = true;
+        break;
+      } catch (err) {
+        if (handled(err)) return;
+      }
+    }
+    notice(claimed ? said.subscribed : action === 'restore' ? 'No subscription of this account was found to restore.' : 'The purchase could not be confirmed. Use Restore a purchase in a moment.');
+    await showMe();
+  } catch (err) {
+    if (!handled(err)) notice((err as Error).message === 'cancelled' ? '' : 'The App Store could not be reached. Try again in a moment.');
+  }
+}
+
+$('appstore-subscribe').addEventListener('click', () => void appStore('buy'));
+$('appstore-restore').addEventListener('click', () => void appStore('restore'));
+$('appstore-manage').addEventListener('click', () => void native.call('store.manage', {}).catch(() => undefined));
+
 async function toggle(s: Service, b: HTMLButtonElement): Promise<void> {
   b.disabled = true;
   try {
-    if (s.enabled) await api(`/api/links/${s.id}`, { method: 'DELETE' });
-    else if (s.id === 'spotify') {
-      location.href = '/api/links/spotify/start';
-      return;
+    if (s.enabled) await api(`/api/links/${s.platform === 'iphone' ? `device/${s.id}` : s.id}`, s.platform === 'iphone' ? { method: 'PUT', body: { enabled: false } } : { method: 'DELETE' });
+    else if (s.platform === 'iphone') {
+      // The phone asks the owner first; the server learns only that the source is on.
+      if (!(await askPhone(s.id))) {
+        notice(phoneRefused[s.id] ?? 'The iPhone did not allow it.');
+        b.disabled = false;
+        return;
+      }
+      await api(`/api/links/device/${s.id}`, { method: 'PUT', body: { enabled: true } });
+    } else if (OAUTH.has(s.id)) {
+      if (!native.available) {
+        location.href = `/api/links/${s.id}/start`;
+        return;
+      }
+      // Providers refuse to sign in inside the app's page, so the app opens the system's sign-in sheet.
+      const r = await linkInApp(s.id);
+      notice(r === 'linked' ? (said[s.id] ?? 'Linked.') : r === 'declined' ? said.declined : said.failed);
     } else if (s.id === 'weather') {
       // Only a rounded place is kept on the server: enough for the weather, not enough to find a house.
       const pos = await new Promise<GeolocationPosition>((resolve, reject) =>

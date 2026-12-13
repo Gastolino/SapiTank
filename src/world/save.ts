@@ -10,6 +10,7 @@ import { soundAndSmart } from './wishes';
 import { validDrawing } from '../art/shapes';
 import { validSound } from '../audio/presets';
 import { migrateBottle } from './bottle';
+import { migrateFeeds } from './feeds';
 import { coralAtBack, stepCorals } from './coral';
 
 /** Where the tank is saved in a browser's storage, and the key the site's server storage keeps on the server. The sandbox keeps its own. */
@@ -81,6 +82,8 @@ export const migrate = (state: WorldState): WorldState => {
   migrateTaught(state);
   // A tank from before the message bottle gets one, empty, at its usual spot.
   migrateBottle(state);
+  // Cursors of linked sources: only well-formed ones are kept; a tank from before them has none.
+  migrateFeeds(state);
   // A tank from before mounds has none; a mound that is not whole is dropped.
   s.mounds = (Array.isArray(s.mounds) ? s.mounds : []).filter((m) => Number.isFinite(m?.fx) && Number.isFinite(m?.size));
   for (const m of s.mounds) {

@@ -1,5 +1,6 @@
 import type { RngState } from '../util/rng';
 import type { Channel, Stage } from './constants';
+import type { FeedState } from './feeds';
 import type { WishSound } from '../audio/presets';
 import type { Drawing } from '../art/shapes';
 import type { SmartState } from '../smart/ids';
@@ -595,6 +596,8 @@ export interface WorldState {
   snailWary?: number;
   /** The message bottle on the front gravel, the one place where owner and fish exchange words (see bottle.ts). */
   bottle?: Bottle;
+  /** What the owner's linked sources have already given, so each total or play counts once (see feeds.ts). */
+  feeds?: FeedState;
   debug: {
     enrichmentOverride: number | null;
     autoCare: AutoCare | null;

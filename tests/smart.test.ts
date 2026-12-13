@@ -38,7 +38,7 @@ describe('the registry of smart kinds', () => {
 
   it('asks a Content-Security-Policy for only what its kinds need: images and media over https, the directory for connect, no frames', () => {
     const csp = cspNeeds();
-    expect(csp['connect-src']).toEqual(['https://*.api.radio-browser.info', 'https://all.api.radio-browser.info']);
+    expect(csp['connect-src']).toEqual(["'self'", 'https://*.api.radio-browser.info', 'https://all.api.radio-browser.info']);
     expect(csp['media-src']).toEqual(['https:']);
     expect(csp['img-src']).toEqual(['https:', 'https://i.ytimg.com']);
     expect(csp['frame-src']).toBeUndefined();

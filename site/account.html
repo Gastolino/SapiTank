@@ -31,11 +31,14 @@
         <div class="rows">
           <button id="subscribe" type="button" hidden>Subscribe</button>
           <button id="manage" type="button" hidden>Manage the subscription</button>
+          <button id="appstore-subscribe" type="button" hidden>Subscribe in the App Store</button>
+          <button id="appstore-restore" type="button" hidden>Restore a purchase</button>
+          <button id="appstore-manage" type="button" hidden>Manage in the App Store</button>
         </div>
         <p class="dim" id="billing-off" hidden>Subscriptions are not open yet.</p>
       </section>
 
-      <section class="menu">
+      <section class="menu" id="key-section">
         <h2>Claude key</h2>
         <div class="rows" id="key-saved" hidden>
           <button id="key-check" type="button"><span id="key-hint"></span><span class="v" id="key-state"></span></button>
@@ -58,6 +61,7 @@
       <section class="menu">
         <h2>What your fish may know</h2>
         <div class="rows" id="links"></div>
+        <p class="dim" style="margin-top: calc(var(--p) * 3)">Each stays off until you switch it on. Gmail gives only how many conversations are unread; a calendar only when you are busy, never what you do. Apple Health stays on your iPhone: the fish takes only the day's steps and time in daylight. <a href="/privacy">How we keep what you link</a>.</p>
       </section>
 
       <section class="menu">
@@ -91,6 +95,7 @@
       <section class="menu">
         <h2>Delete the account</h2>
         <p>Your tank, your key and everything the server keeps for you are deleted, and any subscription ends.</p>
+        <p class="dim" id="appstore-delete" hidden>A subscription bought in the App Store is Apple's to end: cancel it in Settings, under your name, then Subscriptions.</p>
         <div class="rows"><button id="delete" type="button">Delete my account</button></div>
       </section>
     </main>

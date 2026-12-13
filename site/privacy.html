@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#15101e" />
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="./site.css" />
+    <title>Aquarimo: privacy</title>
+  </head>
+  <body>
+    <div class="bar">
+      <a href="/" class="home"><img class="logo" src="/logo.svg" alt="Aquarimo" width="100" height="18" /></a>
+      <nav><a class="button" href="/">Home</a></nav>
+    </div>
+    <main>
+      <h1>Privacy</h1>
+      <p class="dim">Last changed on 13 December 2026.</p>
+
+      <section class="menu">
+        <h2>Who keeps your data</h2>
+        <p>Aquarimo is the site at aquarimo.com and the Aquarimo app for iPhone. Write to support@aquarimo.com about anything on this page, or to ask for a copy of your data.</p>
+      </section>
+
+      <section class="menu">
+        <h2>What the server keeps</h2>
+        <p>Your email address, so a sign-in link can reach you. Your sessions, stored only as one-way hashes. The public half of each passkey; the private half never leaves your device. Your tank, as the game saves it. Your subscription's status and the date it is paid until. If you save a Claude key of your own, the key, sealed with a secret only the server holds, and its last four characters. How many questions your fish asked each day.</p>
+        <p>For each service you link, the server keeps only what it needs to ask that service again, sealed in the same way: a refresh token for Spotify and Google, a place rounded to a tenth of a degree for the weather. For a source the iPhone reads, it keeps only whether you switched it on.</p>
+      </section>
+
+      <section class="menu">
+        <h2>What each linked service gives</h2>
+        <p>Every service stays off until you switch it on, and you can switch it off on the ME page at any time.</p>
+        <p><strong>Spotify:</strong> when each recent play began and how long the track is, counted as minutes of music. Titles and artists are dropped on the server and never stored.</p>
+        <p><strong>Gmail:</strong> the number of unread conversations in your inbox, read from the inbox label with Google's narrowest Gmail permission (gmail.labels). That permission cannot open a message, a subject or a sender.</p>
+        <p><strong>Google Calendar:</strong> when you are busy today (calendar.freebusy). That permission gives no titles, places or guests.</p>
+        <p><strong>Apple Health (iPhone):</strong> today's step count and time in daylight. They are read on your iPhone and become minutes and steps in your fish's enrichment, which is saved with your tank. Nothing else is read from Health, and nothing is written to it.</p>
+        <p><strong>Calendar on your iPhone:</strong> when you are busy today, read on the phone and shown on a notice board in the tank. It is never sent to the server.</p>
+        <p><strong>Music on your iPhone:</strong> how many minutes another app played sound while the tank was open. The app never learns what played.</p>
+        <p><strong>Weather:</strong> the weather at your rounded place, from Open-Meteo.</p>
+        <p>The busy times and the unread count are shown in the tank and then forgotten. They are not saved with your tank.</p>
+        <p>Aquarimo's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Data from Google and Apple Health is never sold, never used for advertising, and never used to train any model.</p>
+      </section>
+
+      <section class="menu">
+        <h2>Who else sees what</h2>
+        <p>Resend delivers sign-in emails. Stripe handles subscriptions bought on the web, and Apple those bought in the App Store. Anthropic answers your fish's questions to Claude; a question carries words about the fish and what you offered or wrote to it, never your email, your name or your fish's name. Railway hosts the server and Cloudflare carries traffic to it.</p>
+        <p>A radio station, a video's stills or a picture you give a thing in the tank are fetched by your browser straight from where they are kept, which sees your address as any website does. Nothing of them passes through our server.</p>
+      </section>
+
+      <section class="menu">
+        <h2>Deleting your data</h2>
+        <p>Delete your account on the ME page and everything the server keeps for you is deleted at once, and Google's permissions are taken back. A subscription bought in the App Store is ended in your iPhone's Settings.</p>
+      </section>
+
+      <section class="menu">
+        <h2>Age</h2>
+        <p>Aquarimo is for adults aged 18 and over.</p>
+      </section>
+    </main>
+  </body>
+</html>

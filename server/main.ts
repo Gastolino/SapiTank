@@ -12,6 +12,11 @@
  *   RESEND_API_KEY, MAIL_FROM          send sign-in links by email; without them, links are printed here
  *   STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET   the subscription
  *   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET                    linking Spotify
+ *   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET                      linking the Gmail inbox count and Google Calendar
+ *   IOS_TEAM_ID, IOS_BUNDLE_ID                                  the iPhone app: passkeys and sign-in links in the app
+ *   APPSTORE_ISSUER_ID, APPSTORE_KEY_ID, APPSTORE_PRIVATE_KEY,
+ *   APPSTORE_PRODUCT_ID, APPSTORE_ENVIRONMENT                   the subscription sold in the iPhone app
+ *   REVIEW_EMAIL, REVIEW_CODE                                   the account App Review signs in to with a code
  *   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, MIND_DAILY_CALLS        the mind for subscribers
  *   OWN_KEY_DAILY_CALLS   questions a day an owner's own key may answer (200)
  */
@@ -40,6 +45,22 @@ const config: Config = {
     ? { stripe: { secretKey: env.STRIPE_SECRET_KEY, priceId: env.STRIPE_PRICE_ID, webhookSecret: env.STRIPE_WEBHOOK_SECRET } }
     : {}),
   ...(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET ? { spotify: { clientId: env.SPOTIFY_CLIENT_ID, clientSecret: env.SPOTIFY_CLIENT_SECRET } } : {}),
+  ...(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } } : {}),
+  ...(env.IOS_TEAM_ID && env.IOS_BUNDLE_ID ? { apple: { teamId: env.IOS_TEAM_ID, bundleId: env.IOS_BUNDLE_ID } } : {}),
+  ...(env.APPSTORE_ISSUER_ID && env.APPSTORE_KEY_ID && env.APPSTORE_PRIVATE_KEY && env.APPSTORE_PRODUCT_ID && env.IOS_BUNDLE_ID
+    ? {
+        appStore: {
+          issuerId: env.APPSTORE_ISSUER_ID,
+          keyId: env.APPSTORE_KEY_ID,
+          privateKey: env.APPSTORE_PRIVATE_KEY,
+          bundleId: env.IOS_BUNDLE_ID,
+          productId: env.APPSTORE_PRODUCT_ID,
+          environment: env.APPSTORE_ENVIRONMENT === 'Production' ? ('Production' as const) : ('Sandbox' as const),
+        },
+      }
+    : {}),
+  // A review code shorter than twelve characters is refused, so a weak one cannot open the account.
+  ...(env.REVIEW_EMAIL && (env.REVIEW_CODE ?? '').length >= 12 ? { review: { email: env.REVIEW_EMAIL.trim().toLowerCase(), code: env.REVIEW_CODE! } } : {}),
   ...(env.ANTHROPIC_API_KEY
     ? { anthropic: { apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL ?? 'claude-haiku-5-5', dailyCalls: Number(env.MIND_DAILY_CALLS ?? 40) } }
     : {}),
@@ -97,5 +118,7 @@ serve({ fetch: app.fetch, port }, () => {
   console.log(`SapiTank at ${baseUrl}`);
   if (!config.stripe) console.log('  billing: off (set STRIPE_SECRET_KEY, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET)');
   if (!config.anthropic) console.log('  mind for subscribers: off (set ANTHROPIC_API_KEY)');
+  if (!config.appStore) console.log('  App Store subscription: off (set APPSTORE_* and IOS_BUNDLE_ID)');
+  if (!config.apple) console.log('  iPhone app association: off (set IOS_TEAM_ID and IOS_BUNDLE_ID)');
   console.log(env.RESEND_API_KEY ? `  email: sent through Resend from ${mailFrom}` : '  email: printed here (set RESEND_API_KEY to send)');
 });

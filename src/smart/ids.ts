@@ -11,7 +11,7 @@
  */
 import type { WishKind } from '../world/types';
 
-export const SMART_IDS = ['radio', 'screen', 'frame'] as const;
+export const SMART_IDS = ['radio', 'screen', 'frame', 'board', 'letterbox'] as const;
 export type SmartId = (typeof SMART_IDS)[number];
 
 /** What each kind is, in words for the question to Claude. */
@@ -19,10 +19,14 @@ export const SMART_WORDS: Record<SmartId, string> = {
   radio: 'a radio, which plays a station the owner tunes it to',
   screen: 'a TV or a screen, which shows stills from videos the owner links',
   frame: 'a picture frame, a poster or a painting, which shows a picture the owner links',
+  board: "a notice board, a calendar or a planner, which shows the shape of the owner's day from their linked calendar",
+  letterbox: "a letterbox or a mailbox, which holds a letter for each unread conversation in the owner's linked inbox",
 };
 
 /** Words in a thing's name that make it smart, most telling first. */
 const KEYWORDS: [RegExp, SmartId][] = [
+  [/\bnotice ?boards?\b|\bcork ?boards?\b|\bcalendars?\b|\bplanners?\b|\bdiar(?:y|ies)\b|\bschedules?\b/, 'board'],
+  [/\bletter ?box(?:es)?\b|\bmail ?box(?:es)?\b|\bpost ?box(?:es)?\b|\binbox(?:es)?\b/, 'letterbox'],
   [/\bradios?\b|\bwireless\b|\bboom ?box(?:es)?\b|\btransistor\b/, 'radio'],
   [/\btvs?\b|\btelevisions?\b|\btelly\b|\bscreens?\b|\bmonitors?\b|\bcinemas?\b|\bprojectors?\b/, 'screen'],
   [/\bpictures?\b|\bphotos?\b|\bphotographs?\b|\bpaintings?\b|\bposters?\b|\bframes?\b|\bportraits?\b/, 'frame'],

@@ -48,7 +48,14 @@ $('signin-form').addEventListener('submit', async (e) => {
   const button = $('signin-form').querySelector('button')!;
   button.disabled = true;
   try {
-    await api('/api/auth/request', { method: 'POST', body: { email } });
+    const r = await api<{ ok: boolean; review?: boolean }>('/api/auth/request', { method: 'POST', body: { email } });
+    if (r.review) {
+      // App Review's account: the code in the review notes stands in for the email link.
+      $('review-form').hidden = false;
+      $<HTMLInputElement>('review-code').focus();
+      notice('Enter the review code.');
+      return;
+    }
     notice(`A link is on its way to ${email}. It works once, for fifteen minutes.`);
   } catch (err) {
     const code = err instanceof ApiError ? err.code : '';
@@ -61,5 +68,18 @@ $('signin-form').addEventListener('submit', async (e) => {
     );
   } finally {
     button.disabled = false;
+  }
+});
+
+$('review-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api<{ next: string }>('/api/auth/review', {
+      method: 'POST',
+      body: { email: $<HTMLInputElement>('email').value.trim(), code: $<HTMLInputElement>('review-code').value },
+    });
+    location.href = r.next;
+  } catch (err) {
+    notice(err instanceof ApiError && err.code === 'too_many' ? 'Too many tries. Wait an hour.' : 'That code is not right.');
   }
 });
