@@ -78,3 +78,7 @@ The accounts that run the site hold the keys to all of this: whoever controls th
 ## What the server keeps
 
 The server keeps an owner's email, their sessions (hashed), their tank, their subscription's status, their linked services (sealed), and the number of questions their fish asked each day. A sign-in link is stored only as a hash, so a copy of the database holds no link that works. The weather link keeps the owner's place rounded to a tenth of a degree. Deleting the account removes every row that belongs to it.
+
+## Before a commercial release
+
+On 13 December 2026 the owner began testing OffBit (bold for titles and buttons, regular for body copy) from a trial licence, on a test page outside the repository. The trial files are not in the repository and must not be added to it. If the release uses OffBit, buy the commercial web licence first and take the font files from that purchase, because the trial carries only letters, digits and the space and has no punctuation for the tank's text.
