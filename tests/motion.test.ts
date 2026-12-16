@@ -547,8 +547,10 @@ describe('a mouse cursor in the water, on a computer', () => {
 
   /** Runs a fish of a temperament for some minutes with a cursor resting in the water, moving or still; on a phone no finger is down. */
   const withCursor = (traits: Partial<Record<'boldness' | 'playfulness' | 'curiosity', number>>, how: 'moving' | 'still' | 'touch', minutes = 2) => {
-    const { s, g, scene, c } = tank(23, 10, 22);
+    const { s, g, scene, c, step } = tank(23, 10, 22);
     Object.assign(s.fish!.traits, traits);
+    // The fish goes about its business for ten seconds before the cursor comes into the water.
+    step(10);
     let chasing = 0;
     let frames = 0;
     let near = 0;
@@ -766,6 +768,8 @@ describe('a leap', () => {
         return false;
       });
       expect(snoutOut).toBe(0);
+      // A leap is made from the upper water, so the fish is let swim until it is there.
+      step(60, () => c.body!.y < g.surfaceY + 0.45 * (g.gravelY - g.surfaceY) && c.body!.z < 0.5 && !c.brain.den);
       const br = c.brain as unknown as { force: (id: string, why: string, body: FishBody, sn: unknown) => void; lastCheck: number };
       br.force('leap', 'done', c.body!, c.senses(s, g, scene, null, null));
       br.lastCheck = 1e9;

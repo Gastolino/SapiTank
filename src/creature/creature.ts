@@ -130,12 +130,20 @@ export class Creature {
       this.identity = id;
       this.brain = new Brain();
       this.telemetry.reset(this.time);
-      const x = toX(g, fish.lastFx);
-      const y = g.gravelY - 5;
-      // A newly hatched fish starts where the egg lay, in the front layer.
-      this.body = new FishBody(x, y, lengthFor(fish.growth), -Math.PI / 2 + (Math.random() - 0.5), fish.genes.seed % 1000);
+      const hatching = s.simTime - fish.bornAt < 60_000;
+      const length = lengthFor(fish.growth);
+      const half = maxHalfWidth(length, fish.stage);
+      // A newly hatched fish starts where the egg lay, in the front layer, just above the gravel; a fish
+      // the owner comes back to is found swimming in the upper two thirds of the water, well clear of it.
+      const x = hatching ? toX(g, fish.lastFx) : toX(g, 0.25 + Math.random() * 0.5);
+      const water = g.gravelY - g.surfaceY;
+      const y = hatching ? g.gravelY - 3 - half : g.surfaceY + water * (0.15 + Math.random() * 0.45);
+      // Level, facing the nearer glass, so the body is laid out along the water towards the middle of the
+      // tank, never down into the gravel and never out through the glass.
+      const heading = x < (g.left + g.right) / 2 ? Math.PI : 0;
+      this.body = new FishBody(x, y, length, heading, fish.genes.seed % 1000);
       this.turnsAtSnout = false;
-      if (s.simTime - fish.bornAt < 60_000) scene.hatchAt(x, y + 1);
+      if (hatching) scene.hatchAt(x, g.gravelY - 4);
       else if (nightness(s) > 0.5 || effectiveStress(fish) > 0.5) {
         // At night, or on edge, the owner may come back to find the fish in its hole.
         const sn = this.senses(s, g, scene, null, null);
@@ -155,6 +163,29 @@ export class Creature {
     }
     this.body!.setLength(lengthFor(fish.growth));
     this.stage = fish.stage;
+  }
+
+  /**
+   * The tank's geometry has changed (the page laid itself out after the first
+   * frames, a phone turned, a window resized): the fish keeps its place in the
+   * water as a share of it, so it is not left under the gravel or in the air.
+   */
+  refit(from: TankGeom, to: TankGeom): void {
+    const body = this.body;
+    if (!body || from.w <= 1 || from === to) return;
+    const fw = from.right - from.left || 1;
+    const fh = from.gravelY - from.surfaceY || 1;
+    const mx = (x: number) => to.left + ((x - from.left) / fw) * (to.right - to.left);
+    const my = (y: number) => to.surfaceY + ((y - from.surfaceY) / fh) * (to.gravelY - to.surfaceY);
+    const dx = mx(body.x) - body.x;
+    const dy = my(body.y) - body.y;
+    body.x += dx;
+    body.y += dy;
+    // The joints move as one, so the body keeps its shape and its heading.
+    for (const j of body.joints) {
+      j.x += dx;
+      j.y += dy;
+    }
   }
 
   /** Carries the whole fish by (dx, dy) tank pixels, keeping its shape, as a current a wished thing makes does. */
@@ -201,6 +232,23 @@ export class Creature {
     body.stream = fish.alive ? streamLift(g, scene, body, fish.stage) : 0;
     const cmd = this.brain.think(dt, body, senses, out);
     this.chooseLook(body);
+    // A fish found under the floor or beyond the glass by half its length or more (left there by a
+    // change the walls made without it) is carried back whole; a leap above the surface, a nose in
+    // the gravel and the soft walls at the edge are left to the body.
+    if (body.z <= 1) {
+      const b = senses.bounds;
+      const far = body.length * 0.5;
+      const dx = body.x < b.left - far ? b.left - body.x : body.x > b.right + far ? b.right - body.x : 0;
+      const dy = body.y > b.bottom + far ? b.bottom - body.y : 0;
+      if (dx || dy) {
+        body.x += dx;
+        body.y += dy;
+        for (const j of body.joints) {
+          j.x += dx;
+          j.y += dy;
+        }
+      }
+    }
     body.update(dt, cmd, senses.bounds, this.time);
     // Companions and live food mind the fish's snout: they dart off, stand their ground, or jerk away.
     if (fish.alive && body.z <= 1 && ((s.companions?.length ?? 0) > 0 || s.pellets.some((p) => p.live))) {
