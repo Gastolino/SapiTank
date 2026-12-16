@@ -37,7 +37,8 @@ const toCanvas = (r: Raster, scale: number, label: string): HTMLCanvasElement =>
 /** The fish's words in the pixel font, wrapped to the sheet's width, a blank line kept between paragraphs. */
 export const pixelLetter = (text: string, maxWidthPx: number): HTMLCanvasElement => {
   const scale = fontPixel();
-  const cols = Math.max(12, Math.floor((maxWidthPx / scale + 1) / CHAR_W));
+  // The widest the letter may be: its columns and a pixel's margin each side, inside the room it has.
+  const cols = Math.max(8, Math.floor((maxWidthPx / scale - 1) / CHAR_W));
   const lines: string[] = [];
   for (const para of text.split('\n')) lines.push(...(para.trim() ? wrap(para, cols * CHAR_W - 1) : ['']));
   const step = 8;
@@ -152,6 +153,21 @@ export class BottleSheet {
     const name = s.fish?.name || 'your fish';
     this.reading = { world: s, t: msg.t };
     const width = Math.min(640, window.innerWidth - 24) - 40;
+    // Once the sheet is open, the letter is laid out again to the width its box has, and again
+    // whenever the window changes size, so no line runs past the edge of the box.
+    const fit = (el: HTMLElement): void => {
+      if (!msg.text || msg.mark) return;
+      const lay = (): void => {
+        if (!el.isConnected) {
+          window.removeEventListener('resize', lay);
+          return;
+        }
+        const room = el.clientWidth;
+        if (room > 0) el.replaceChildren(pixelLetter(msg.text ?? '', room));
+      };
+      window.addEventListener('resize', lay);
+      requestAnimationFrame(lay);
+    };
     const body = (): HTMLElement => {
       const wrapEl = document.createElement('div');
       wrapEl.style.cssText = 'padding:10px 0';
@@ -162,6 +178,7 @@ export class BottleSheet {
         cap.textContent = `${name} drew this.`;
         wrapEl.append(cap);
       } else wrapEl.append(pixelLetter(msg.text ?? '', width));
+      fit(wrapEl);
       return wrapEl;
     };
     const title = msg.unprompted ? `${name} left you a message` : `A message from ${name}`;

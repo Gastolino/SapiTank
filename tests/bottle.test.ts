@@ -164,6 +164,24 @@ describe('what each mind stage can write', () => {
     expect(cleanReply('hello there', 2)).toBe('HELLO THERE');
   });
 
+  it('ends a note that ran over at its last whole sentence, and leaves a fragment and a note that fits as they are', () => {
+    const over = 'The water was warm today. I swam round the castle twice. ' + 'Then a snail came along the glass and it did not move for a very long time at all, and I watched it and watched it until the light went down and the room went quiet and dark around me';
+    const t = cleanReply(over, 3)!;
+    // The last sentence end would keep less than half of what fits, so the note trails off instead.
+    expect(t.endsWith('...')).toBe(true);
+    expect(t.length).toBeLessThanOrEqual(limitsFor(3).chars);
+    expect(t.startsWith('THE WATER WAS WARM TODAY. I SWAM ROUND THE CASTLE TWICE. THEN A SNAIL')).toBe(true);
+    const late = cleanReply('The water was warm today and the light was soft and kind. I swam round the castle twice and back again. Then a snail came along the glass and it did not move for a very long time at all, and I watched it', 3)!;
+    expect(late).toBe('THE WATER WAS WARM TODAY AND THE LIGHT WAS SOFT AND KIND. I SWAM ROUND THE CASTLE TWICE AND BACK AGAIN.');
+    // One long sentence with no end inside the limit is cut at a word, as before.
+    const one = cleanReply('and the snail went on and on along the glass '.repeat(8), 3)!;
+    expect(one.length).toBeGreaterThan(limitsFor(3).chars * 0.6);
+    expect(one.endsWith('...')).toBe(true);
+    // A fragment is never cut back to a sentence.
+    expect(cleanReply('warm water. bright light here', 2)).toBe('WARM WATER. BRIGHT LIGHT');
+    expect(cleanReply('I am here. You are there', 3)).toBe('I AM HERE. YOU ARE THERE');
+  });
+
   it('keeps to the stage’s length, trimming at a word boundary', () => {
     const words = cleanReply('the water is warm and the light is kind today', 2)!;
     expect(words.split(' ').length).toBeLessThanOrEqual(limitsFor(2).words);

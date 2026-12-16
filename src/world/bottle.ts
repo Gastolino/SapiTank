@@ -212,6 +212,7 @@ export const cleanReply = (raw: unknown, stage: number): string | null => {
   if (!t) return null;
   for (const ch of t) if (ch !== '\n' && !DRAWN.has(ch)) return null;
   // At most the stage's words: the first ones.
+  const whole = t;
   const words = t.split(/(\s+)/);
   let kept = 0;
   let out = '';
@@ -229,6 +230,19 @@ export const cleanReply = (raw: unknown, stage: number): string | null => {
     const cut = t.slice(0, lim.chars + 1);
     const at = Math.max(cut.lastIndexOf(' '), cut.lastIndexOf('\n'));
     t = (at > lim.chars * 0.4 ? cut.slice(0, at) : t.slice(0, lim.chars)).trim();
+  }
+  // A note in sentences that ran over ends at its last whole sentence, if that keeps at least half of
+  // what fits, so the owner never reads one broken off mid-thought. A fragment of a few words stays as it is.
+  if (t.length < whole.length && lim.words > 4) {
+    const ends = [...t.matchAll(/[.!?]["')]?(?=\s|$)/g)];
+    const last = ends.length ? ends[ends.length - 1] : null;
+    if (last && last.index + last[0].length >= t.length * 0.5) t = t.slice(0, last.index + last[0].length);
+    else {
+      // No sentence ends late enough: the note trails off with an ellipsis, within the limit.
+      t = t.replace(/[\s,;:\-.]+$/, '');
+      while (t.length + 3 > lim.chars && /\s/.test(t)) t = t.replace(/\s+\S+$/, '').replace(/[\s,;:\-.]+$/, '');
+      t += '...';
+    }
   }
   // A trimmed note does not end on a comma or a dash.
   t = t.replace(/[\s,;:\-]+$/, '');
