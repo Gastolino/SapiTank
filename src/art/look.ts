@@ -13,7 +13,7 @@ import { lengthFor } from '../world/biology';
 import { drawRows, fitRows, rowsSize } from '../render/sprite';
 import { INK, PAPER } from '../render/raster';
 import type { Pixel, Raster } from '../render/raster';
-import { rasterise } from './shapes';
+import { MOVE_STEPS, moveStep, posed, rasterise } from './shapes';
 import type { Drawing } from './shapes';
 
 /**
@@ -62,28 +62,61 @@ const coralWithin = (look: Look, size: number): string[] | null => {
   return n >= ART_SIZE.decor ? coralThumb(type, look.id, n) : fitRows(coralThumb(type, look.id, ART_SIZE.decor), n);
 };
 
-const cache = new WeakMap<Drawing, Map<string, string[]>>();
+const cache = new WeakMap<Drawing, Map<string, string[][]>>();
 
-/** A drawing's rows at a size, kept for the next frame. A doorway is one only in a decoration. */
-export const drawingRows = (d: Drawing, size: number, doors: boolean): string[] => {
+/** Seconds on the page's own clock. */
+const pageSeconds = (): number => (globalThis.performance?.now() ?? 0) / 1000;
+
+/**
+ * Every pose of a moving drawing at a size, each cut to the box that holds
+ * them all, so the thing keeps its size and its place on the floor while its
+ * part moves. A drawing that stands still has one pose, trimmed as always.
+ */
+const poses = (d: Drawing, size: number, doors: boolean): string[][] => {
+  if (!d.move) return [rasterise(d, size, { doors })];
+  const all = Array.from({ length: MOVE_STEPS[d.move.kind] }, (_, i) => rasterise(posed(d, i), size, { doors, trim: false }));
+  let x0 = Infinity;
+  let x1 = -1;
+  let y0 = Infinity;
+  let y1 = -1;
+  for (const rows of all)
+    rows.forEach((row, y) => {
+      for (let x = 0; x < row.length; x++)
+        if (row[x] !== '.') {
+          x0 = Math.min(x0, x);
+          x1 = Math.max(x1, x);
+          y0 = Math.min(y0, y);
+          y1 = Math.max(y1, y);
+        }
+    });
+  if (x1 < 0) return [rasterise(d, size, { doors })];
+  return all.map((rows) => rows.slice(y0, y1 + 1).map((row) => row.slice(x0, x1 + 1)));
+};
+
+/**
+ * A drawing's rows at a size, in pose `step` where it moves, kept for the next
+ * frame. A doorway is one only in a decoration.
+ */
+export const drawingRows = (d: Drawing, size: number, doors: boolean, step = 0): string[] => {
   let sizes = cache.get(d);
   if (!sizes) cache.set(d, (sizes = new Map()));
   const key = `${Math.round(size)}:${doors ? 1 : 0}`;
-  let rows = sizes.get(key);
-  if (!rows) {
-    rows = rasterise(d, size, { doors });
+  let set = sizes.get(key);
+  if (!set) {
+    set = poses(d, size, doors);
     // A few sizes a drawing: a home that grows with the fish asks for a new one now and then.
     if (sizes.size > 8) sizes.delete(sizes.keys().next().value!);
-    sizes.set(key, rows);
+    sizes.set(key, set);
   }
-  return rows;
+  return set[((step % set.length) + set.length) % set.length];
 };
 
 /** A thing's rows at most `max` cells each way: its drawing rasterised to fit, or its sprite, shrunk where it is bigger. */
 export const rowsWithin = (look: Look, max: number, frame = 0): string[] => {
   const coral = coralWithin(look, Math.min(max, ART_SIZE[look.kind] * 2));
   if (coral) return coral;
-  if (look.drawing) return drawingRows(look.drawing, Math.min(max, ART_SIZE[look.kind] * 2), look.kind === 'decor');
+  // A moving thing moves on the page's clock wherever it is shown small: a toy in play, a button in the shop.
+  if (look.drawing) return drawingRows(look.drawing, Math.min(max, ART_SIZE[look.kind] * 2), look.kind === 'decor', look.drawing.move ? moveStep(look.drawing, pageSeconds()) : 0);
   return fitRows(frame && look.frame2 ? look.frame2 : look.sprite, max);
 };
 

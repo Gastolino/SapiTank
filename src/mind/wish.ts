@@ -63,7 +63,7 @@ const size = (k: WishKind): string => `${SPRITE_MAX[k].w} wide and ${SPRITE_MAX[
 
 /** A drawing as the prompt shows it: compact JSON with whole numbers, so no fraction appears in the question. */
 const shownDrawing = (d: Drawing): string =>
-  JSON.stringify({ h: d.h, shapes: d.shapes }, (key, v) => (typeof v === 'number' && key !== 'h' ? Math.round(v) : v));
+  JSON.stringify({ h: d.h, shapes: d.shapes, ...(d.move ? { move: d.move } : {}) }, (key, v) => (typeof v === 'number' && key !== 'h' ? Math.round(v) : v));
 
 /** The library, one entry a line: its id and the words it goes by. */
 const libraryLines = (): string[] => LIBRARY.map((e) => `  ${e.id} (${e.kind}): ${e.words.join(', ')}`);
@@ -74,6 +74,7 @@ const styleLines = (ask: WishAsk): string[] => [
   '  {"e": [cx, cy, rx, ry, turn]} an ellipse, turned by turn degrees if given; {"r": [x, y, w, h]} a rectangle; {"p": [[x, y], ...]} a polygon; {"l": [[x, y], ...]} a line one pixel wide, or with "w": a width, a thick stroke filled like a shape, for a tentacle, a branch or a worm; {"d": [x, y]} a single dot.',
   '  "f" is the fill: "light"; "dark"; a pattern, "hatch" (diagonal lines), "checker", "dots" or "lines" (across); "door", a home\'s doorway; or "clear", a screen or a picture. Lines and dots are "light", or "dark" to cut into what lies beneath.',
   '  Every filled shape gets a one-pixel light outline of its own ("edge": false leaves it off), so parts that overlap read as separate pieces: a shrimp\'s segments, a chest\'s lid and bands.',
+  '  A thing with a part that moves gets "move" beside "shapes": {"kind": "spin"} turns the part round and round, as a windmill\'s sails, a fan, a propeller or a wheel; "sway" swings it to and fro, as a pendulum, a flag or a sign on a chain; "bob" lifts and lowers it, as a float or a spring. "at": [x, y] is the point it turns about, in the box (a spin\'s hub, a sway\'s hinge), and "speed": 2 or 3 makes it two or three times as fast; leave speed out for the usual pace. Mark each shape of the moving part with "m": true; the rest stays still. A thing that stands still has no "move".',
   'The house style, as in old 1-bit phone icons:',
   '- Crisp and intentional: few shapes, each placed on purpose; no noise, no stray bits; symmetrical where the thing is.',
   '- A solid silhouette with its details cut out: a light shape with dark lines and dots for segments, holes, eyes and seams, or a dark body inside its light outline.',
@@ -115,7 +116,7 @@ export const buildWishPrompt = (ask: WishAsk): string => {
     '- name: one to three words for the thing, taken from the offer.',
     '- base: the thing itself in one or two plain everyday English words in capital letters, whatever language the offer is in; singular, and without how many there are, their size, colour or other describing words: "HOT DOG" for "two big hot dogs", but "8 BALL" for "an 8 ball", where the number is part of the name. It is never shown; the game uses it to tell when two offers are the same thing.',
     '- art: the id of the drawing in the LIBRARY below that is this very thing, or "none". Choose one only when it is the thing offered, not merely like it: "salmon sushi" is "nigiri", a "living shrimp" is "shrimp", "shrimp to eat" is "cooked-shrimp"; a submarine is "none".',
-    '- shapes: only when art is "none", the thing drawn in shapes in the house style below; and h, the height of its box, if it is not 100.',
+    '- shapes: only when art is "none", the thing drawn in shapes in the house style below; h, the height of its box, if it is not 100; and move, if a part of it moves, as the owner asked or as the thing does by nature (a windmill turns, a pendulum swings).',
     '- home: for a decor, true if the fish could swim into it, as into a castle, a hut or a skull; otherwise false.',
     `- sprite: only if you cannot draw the thing in shapes, rows of equal length in the codes "#" light, "-" dark, ":" a checker, "+" dots and "." empty, with "o" for a home's doorway. Food at most ${size('food')}, a game ${size('game')}, a decor ${size('decor')}, a thing ${size('thing')}.`,
     '- sound: how the thing sounds in the water, as {"preset": ...} with any of its numbers as whole numbers in their ranges. Choose only one of these presets; food, and most things, are "none":',
