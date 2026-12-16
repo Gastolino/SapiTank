@@ -465,7 +465,7 @@ const pictureFor = (o: Record<string, unknown>, kind: WishKind, offer: string): 
   const home = kind === 'decor' && o.home === true;
   const id = artId(o.art);
   if (id) return { ...fitDrawing(ART_BY_ID.get(id)!.art, kind, home), art: id };
-  const drawn = validDrawing(o.shapes, o.h);
+  const drawn = validDrawing(o.shapes, o.h, o.move);
   if (drawn) return fitDrawing(drawn, kind, home);
   const frames = cleanFrames(o.sprite, o.frame2, kind);
   if (frames) {

@@ -105,7 +105,7 @@ export const fallbackArt = (offer: string, kind: WishKind): ArtEntry => {
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 /** The drawing with every doorway drawn dark, for a thing that is no home. */
-export const withoutDoors = (d: Drawing): Drawing => (hasDoor(d) ? { h: d.h, shapes: d.shapes.map((s) => (s.f === 'door' ? { ...s, f: 'dark' } : s)) } : d);
+export const withoutDoors = (d: Drawing): Drawing => (hasDoor(d) ? { ...d, shapes: d.shapes.map((s) => (s.f === 'door' ? { ...s, f: 'dark' } : s)) } : d);
 
 /**
  * The drawing with a doorway cut at its foot, in the middle, for a home a
@@ -124,7 +124,7 @@ export const carveDoor = (d: Drawing, size: number): Drawing => {
   const h = Math.max(box.h * 0.42, 5.2 * cellH);
   if (w > box.w - 2 * cellW || h > box.h - cellH) return d;
   const door: Shape = { r: [round1(box.x + (box.w - w) / 2), round1(box.y + box.h - h), round1(w), round1(h)], f: 'door' };
-  return { h: d.h, shapes: [...d.shapes, door] };
+  return { ...d, shapes: [...d.shapes, door] };
 };
 
 /**
@@ -171,5 +171,5 @@ export const carveScreen = (d: Drawing, size: number): Drawing => {
   const cellW = 100 / W;
   const cellH = d.h / H;
   const screen: Shape = { r: [round1((r.x + 2) * cellW), round1((r.y + 2) * cellH), round1((r.w - 4) * cellW), round1((r.h - 4) * cellH)], f: 'clear' };
-  return { h: d.h, shapes: [...d.shapes, screen] };
+  return { ...d, shapes: [...d.shapes, screen] };
 };

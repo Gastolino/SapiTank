@@ -46,12 +46,28 @@ export interface Shape {
   f?: Fill;
   /** A filled shape's one-pixel light outline, on by default. */
   edge?: boolean;
+  /** Part of what moves, where the drawing has a move: a windmill's sails, a pendulum, a bobbing float. */
+  m?: boolean;
+}
+
+/** How a drawing's moving part moves: spun round, swung to and fro, or bobbed up and down. */
+export const MOVES = ['spin', 'sway', 'bob'] as const;
+export type MoveKind = (typeof MOVES)[number];
+
+/** A drawing's movement: its kind, the point it turns about, and how fast, 1 being the usual pace. */
+export interface Move {
+  kind: MoveKind;
+  /** The point the part turns about, in the drawing's box; for a bob, unused. */
+  at: number[];
+  speed: number;
 }
 
 /** A drawing: shapes in a box 100 wide and `h` tall, painted in order. */
 export interface Drawing {
   h: number;
   shapes: Shape[];
+  /** The movement of the shapes marked `m`; a drawing without one stands still. */
+  move?: Move;
 }
 
 /** Bounds a drawing keeps to, so a saved or answered drawing stays small and cheap to draw. */
@@ -148,7 +164,21 @@ const readShape = (raw: unknown): { shape: Shape; points: number } | null => {
     shape.f = fill;
   }
   if (!line && o.edge === false) shape.edge = false;
+  if (o.m === true) shape.m = true;
   return { shape, points };
+};
+
+/** A movement as code accepts it, or null: a known kind, a point in range, a speed from a quarter to three times the usual. */
+const readMove = (raw: unknown, boxH: number): Move | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const kind = typeof o.kind === 'string' ? o.kind.trim().toLowerCase() : '';
+  if (!(MOVES as readonly string[]).includes(kind)) return null;
+  const at = o.at === undefined ? [50, Math.round(boxH / 2)] : readPoint(o.at);
+  if (!at) return null;
+  const speed = o.speed === undefined ? 1 : num(o.speed);
+  if (speed === null || speed < 0.25 || speed > 3) return null;
+  return { kind: kind as MoveKind, at, speed };
 };
 
 /**
@@ -156,13 +186,15 @@ const readShape = (raw: unknown): { shape: Shape; points: number } | null => {
  * all, every number finite and in range, every fill known. `h` is the box's
  * height (20 to 100, 100 when absent); shapes may be a list on its own.
  */
-export const validDrawing = (raw: unknown, h?: unknown): Drawing | null => {
+export const validDrawing = (raw: unknown, h?: unknown, move?: unknown): Drawing | null => {
   let list: unknown = raw;
   let height: unknown = h;
+  let moving: unknown = move;
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const o = raw as Record<string, unknown>;
     list = o.shapes;
     height = o.h;
+    moving = o.move;
   }
   if (!Array.isArray(list) || !list.length || list.length > DRAWING_LIMITS.shapes) return null;
   let boxH = 100;
@@ -182,7 +214,73 @@ export const validDrawing = (raw: unknown, h?: unknown): Drawing | null => {
   }
   // A drawing of nothing but lines and dots, or of nothing but holes, is not a thing.
   if (!shapes.some((s) => (s.e || s.r || s.p || (s.l && s.w)) && s.f !== 'clear' && s.f !== 'door')) return null;
-  return { h: boxH, shapes };
+  // A movement counts only with a part to move and a part that stays; a mark without a movement is dropped.
+  const mv = moving === undefined || moving === null ? null : readMove(moving, boxH);
+  const marked = shapes.filter((s) => s.m).length;
+  if (mv && marked > 0 && marked < shapes.length) return { h: boxH, shapes, move: mv };
+  return { h: boxH, shapes: shapes.map(({ m: _m, ...rest }) => rest) };
+};
+
+// ------------------------------------------------------------ moving a drawing
+
+/** How many poses a movement is drawn in, over one turn, swing or bob. */
+export const MOVE_STEPS: Record<MoveKind, number> = { spin: 16, sway: 12, bob: 12 };
+
+/** Seconds a turn, swing or bob takes at the usual pace. */
+const MOVE_PERIOD: Record<MoveKind, number> = { spin: 3, sway: 2.4, bob: 2.4 };
+
+/** Degrees a swaying part swings each way, and box units a bobbing part rises and falls. */
+const SWAY_DEG = 18;
+const BOB_UNITS = 5;
+
+/** The pose a moving drawing shows at `t` seconds; 0 for a drawing that stands still. */
+export const moveStep = (d: Drawing, t: number): number => {
+  if (!d.move) return 0;
+  const n = MOVE_STEPS[d.move.kind];
+  const k = Math.floor((t * d.move.speed * n) / MOVE_PERIOD[d.move.kind]);
+  return ((k % n) + n) % n;
+};
+
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * The drawing in one pose of its movement: the marked shapes turned about the
+ * movement's point, or raised and lowered for a bob. A turned rectangle
+ * becomes the polygon of its corners. Pose 0 is the drawing as drawn.
+ */
+export const posed = (d: Drawing, step: number): Drawing => {
+  const mv = d.move;
+  if (!mv || step === 0) return d;
+  const phase = step / MOVE_STEPS[mv.kind];
+  const wave = Math.sin(2 * Math.PI * phase);
+  const deg = mv.kind === 'spin' ? phase * 360 : mv.kind === 'sway' ? SWAY_DEG * wave : 0;
+  const dy = mv.kind === 'bob' ? -BOB_UNITS * wave : 0;
+  const a = (deg * Math.PI) / 180;
+  const [cx, cy] = mv.at;
+  const pt = ([x, y]: number[]): number[] => {
+    const u = x - cx;
+    const v = y - cy;
+    return [r1(cx + u * Math.cos(a) - v * Math.sin(a)), r1(cy + u * Math.sin(a) + v * Math.cos(a) + dy)];
+  };
+  const shapes = d.shapes.map((sh): Shape => {
+    if (!sh.m) return sh;
+    const out: Shape = { ...sh };
+    if (sh.e) {
+      const [x, y] = pt([sh.e[0], sh.e[1]]);
+      const turn = (sh.e[4] ?? 0) + deg;
+      out.e = turn ? [x, y, sh.e[2], sh.e[3], r1(turn)] : [x, y, sh.e[2], sh.e[3]];
+    } else if (sh.r) {
+      const [x, y, w, h] = sh.r;
+      if (deg) {
+        delete out.r;
+        out.p = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(pt);
+      } else out.r = [x, r1(y + dy), w, h];
+    } else if (sh.p) out.p = sh.p.map(pt);
+    else if (sh.l) out.l = sh.l.map(pt);
+    else if (sh.d) out.d = pt(sh.d);
+    return out;
+  });
+  return { ...d, shapes };
 };
 
 // ------------------------------------------------------------ rasterising

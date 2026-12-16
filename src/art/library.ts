@@ -7,7 +7,7 @@
  * kind of thing it usually is, and its drawing.
  */
 import type { WishKind } from '../world/types';
-import type { Drawing, Shape } from './shapes';
+import type { Drawing, Move, Shape } from './shapes';
 
 export interface ArtEntry {
   id: string;
@@ -40,7 +40,25 @@ const onGrid = (n: number, shapes: Shape[]): Shape[] => {
   });
 };
 
-const entry = (id: string, kind: WishKind, words: string[], n: number, shapes: Shape[]): ArtEntry => ({ id, kind, words, art: { h: 100, shapes: onGrid(n, shapes) } });
+const entry = (id: string, kind: WishKind, words: string[], n: number, shapes: Shape[], move?: Move): ArtEntry => ({
+  id,
+  kind,
+  words,
+  art: { h: 100, shapes: onGrid(n, shapes), ...(move ? { move } : {}) },
+});
+
+/** A windmill's four sails, each a blade beside its spar, turned a quarter round from the last about the hub at (12, 9). */
+const SAILS: Shape[] = [0, 1, 2, 3].map((k): Shape[] => {
+  const quarter = ([x, y]: number[]): number[] => {
+    let [u, v] = [x - 12, y - 9];
+    for (let i = 0; i < k; i++) [u, v] = [-v, u];
+    return [12 + u, 9 + v];
+  };
+  return [
+    { p: [[12.4, 6.4], [12.4, 0.6], [16, 1], [16, 6.4]].map(quarter), f: 'dark' as const, m: true },
+    { l: [[12, 7], [12, 0.6]].map(quarter), f: 'light' as const, m: true },
+  ];
+}).flat();
 
 export const LIBRARY: ArtEntry[] = [
   // ------------------------------------------------------------ food, on a 16 grid
@@ -441,6 +459,21 @@ export const LIBRARY: ArtEntry[] = [
     { l: [[7.5, 3.5], [3.5, 2.5]] },
     { l: [[16.5, 3.5], [20.5, 2.5]] },
   ]),
+  entry(
+    'windmill',
+    'decor',
+    ['windmill', 'wind mill', 'mill', 'pinwheel', 'wind turbine'],
+    24,
+    [
+      { p: [[9.6, 10], [14.4, 10], [17, 23.6], [7, 23.6]], f: 'dark' },
+      { p: [[8.6, 10.4], [12, 6.6], [15.4, 10.4]], f: 'light' },
+      { r: [10.6, 18, 2.8, 5.6], f: 'light' },
+      { d: [12, 14], f: 'light' },
+      ...SAILS,
+      { e: [12, 9, 1.6, 1.6], f: 'light' },
+    ],
+    { kind: 'spin', at: [50, 37.5], speed: 1 },
+  ),
   entry('sunken-car', 'decor', ['car', 'sunken car', 'old car', 'vintage car', 'automobile', 'truck'], 24, [
     { p: [[0.6, 18], [1, 13.4], [6, 12.4], [8, 7.6], [17, 7.6], [19.6, 12.4], [23.4, 13.6], [23.4, 18]], f: 'dark' },
     { p: [[9, 8.8], [12.4, 8.8], [12.4, 12.4], [7.4, 12.4]], f: 'light' },

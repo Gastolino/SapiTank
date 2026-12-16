@@ -264,12 +264,15 @@ export const openingCells = (rows: string[]): { x0: number; y0: number; w: numbe
  * the tank has. A thing drawn in shapes is rasterised afresh at the size it
  * stands at, one cell a pixel, so a home that grows stays crisp; a thing drawn
  * as rows only takes two pixels a cell at the old sizes, and one when finer.
+ * A moving drawing is drawn in pose `step`; every pose has the same box, so
+ * the thing stands in the same place whatever its pose.
  */
 export const wishShape = (
   g: TankGeom,
   d: Decor,
   item: { sprite: string[]; drawing?: Drawing; kind?: WishKind; id?: number; coral?: WishCoral },
   need: { rx: number; ry: number } | null = null,
+  step = 0,
 ): WishShape => {
   const grown = coralShape(g, d, item);
   if (grown) return grown;
@@ -282,7 +285,7 @@ export const wishShape = (
     const kind = item.kind ?? 'decor';
     const doors = kind === 'decor';
     const base = Math.max(4, Math.round(ART_SIZE[kind] * sizeOf(d)));
-    rows = drawingRows(item.drawing, base, doors);
+    rows = drawingRows(item.drawing, base, doors, step);
     px = 1;
     const open = openingCells(rows);
     if (open && need) {
@@ -291,7 +294,7 @@ export const wishShape = (
       const scale = clamp(Math.max((2 * need.ry) / open.h, (2 * need.rx) / open.w), 1, most);
       // The doorway grows with the drawing, near enough: a pixel more at a time until the fish fits or the room runs out.
       for (let size = Math.ceil(base * scale), i = 0; scale > 1 && i < 12; size++, i++) {
-        rows = drawingRows(item.drawing, size, doors);
+        rows = drawingRows(item.drawing, size, doors, step);
         const o = openingCells(rows);
         if (!o || (o.h >= 2 * need.ry && o.w >= 2 * need.rx) || size + 1 > base * most) break;
       }

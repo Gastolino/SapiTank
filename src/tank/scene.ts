@@ -21,6 +21,7 @@ import { drawHalo, drawRows, rowsSize, solidCell } from '../render/sprite';
 import { bottleOf } from '../world/bottle';
 import { drawingRows, foodArtSize } from '../art/look';
 import { drawCompanions, drawLive } from './companions';
+import { moveStep } from '../art/shapes';
 import { drawCoralArt, frontStands, markCoralLines } from './coral';
 
 /** A raster drawn into only between two columns, so a snail is never drawn through the side glass. */
@@ -785,14 +786,15 @@ export class TankScene {
   }
 
   private drawWishDecor(r: Raster, g: TankGeom, d: Decor, item: WishItem, s: WorldState): void {
-    const shape = wishShape(g, d, item, openingNeed(s.fish));
+    // A drawing with a movement takes the pose of the moment, on the scene's clock.
+    const shape = wishShape(g, d, item, openingNeed(s.fish), item.drawing ? moveStep(item.drawing, this.time) : 0);
     if (shape.coral) {
       // A coral has a dark rim too; at the back its one-pixel lines, kept with it, stay whole through the haze.
       drawCoralArt(r, shape.coral, shape.x0, shape.y0);
       if (r === this.scratch) markCoralLines(this.lines, r.w, r.h, shape.coral, shape.x0, shape.y0);
       return;
     }
-    // A thing drawn as rows with a second frame moves between them; one drawn in shapes stands as it is.
+    // A thing drawn as rows with a second frame moves between them; one drawn in shapes moves by its own movement, if it has one.
     const second = item.frame2 && !item.drawing && Math.floor(this.time * 1.5) % 2 ? item.frame2 : null;
     const frame = second ? (Math.abs(d.angle ?? 0) > 1e-3 ? turnRows(second, d.angle ?? 0, item.kind !== 'thing') : second) : shape.rows;
     // A thing drawn in shapes has a dark rim, so its light outline reads against the gravel and the plants.
