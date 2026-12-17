@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
@@ -12,9 +13,14 @@ const commit = (() => {
   }
 })();
 
+// BENCH=1 builds the movement bench (bench.html: versions of the fish overlaid, with the live fish's
+// settings) into dist/bench, apart from the tank's build, so nothing of it reaches the game.
+const bench = process.env.BENCH === '1';
+
 export default defineConfig({
   // Relative asset paths, so the built tank runs from any folder or static host.
   base: './',
+  build: bench ? { outDir: 'dist/bench', rollupOptions: { input: fileURLToPath(new URL('./bench.html', import.meta.url)) } } : {},
   // Build identifiers for the developer report.
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),

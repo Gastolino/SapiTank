@@ -1,0 +1,7 @@
+[
+  { "id": "live", "sha": "WORKTREE", "name": "Live: version B", "note": "What goes live next: version B's swimming with the fish kept out of the gravel. The settings below act on this fish.", "color": "#ffffff" },
+  { "id": "a", "sha": "2594014", "name": "A: 7 to 16 Dec", "note": "The movement live before today's revert: the floor rule, the level start, the narrowing eye.", "color": "#ff5252" },
+  { "id": "c", "sha": "c34c435", "name": "C: 5 to 6 Dec", "note": "The first site's movement, before the abilities and habits.", "color": "#4be36a" },
+  { "id": "parked", "sha": "c60e70e", "name": "Parked drawing", "note": "The parked view model: the fish drawn level and compact, with the open face.", "color": "#4fb4ff" },
+  { "id": "spine", "sha": "d523691", "name": "A with spine fix", "note": "Version A with the whole body rising and sinking with the head.", "color": "#ffd23f" }
+]

@@ -3,6 +3,7 @@
  * body-space coordinates (distance along the body, offset across it), so the
  * scales and markings move with the fish instead of shimmering over it.
  */
+import { TUNE } from './tune';
 import { clamp, hash2 } from '../util/math';
 import { noise2 } from '../util/noise';
 import { INK, PAPER, dither, hazeDrops } from '../render/raster';
@@ -282,7 +283,7 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
   const j = body.joints;
   const waves = stage === 'fry' ? 0.8 : stage === 'behemoth' ? 1.4 : 1.1;
   // Each fish beats its tail its own way: wider or narrower, quicker or slower, in the drawing only.
-  const ampPx = Math.min(W * 1.1, 1.2 + body.length * 0.045) * body.tailAmp * shape.beat;
+  const ampPx = Math.min(W * 1.1, TUNE.waveAmpBase + body.length * TUNE.waveAmpLen) * body.tailAmp * shape.beat;
   const phase = body.tailPhase * shape.beatSpeed;
   for (let i = 0; i < JOINTS; i++) {
     const a = j[Math.max(0, i - 1)];
@@ -294,7 +295,7 @@ const frameOf = (body: FishView, stage: Stage, shape: Shape, fed = 0): Frame => 
   }
   for (let i = 0; i < JOINTS; i++) {
     const t = i / (JOINTS - 1);
-    const off = Math.sin(phase - t * waves * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
+    const off = Math.sin(phase - t * waves * TUNE.waveCount * Math.PI * 2) * ampPx * Math.pow(t, 1.6);
     q.push({ x: j[i].x + n[i].x * off, y: j[i].y + n[i].y * off });
     w.push(W * shape.depth * profile(t, stage, shape));
   }

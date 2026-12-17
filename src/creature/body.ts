@@ -9,12 +9,12 @@
  * it turns through the depth in a few stepped views, from side-on to head-on
  * and round again.
  */
+import { TUNE as T } from './tune';
 import { TAU, angleDiff, clamp } from '../util/math';
 import { noise1 } from '../util/noise';
 import type { Pt } from '../render/raster';
 
 export const JOINTS = 40;
-const MAX_BEND = 0.32;
 /** The joint a fish turning in open water pivots about, a third of the way back. */
 export const MID_PIVOT = Math.round(JOINTS * 0.35);
 
@@ -90,7 +90,7 @@ export interface Bounds {
   glassRight: number;
 }
 
-export const cruiseSpeedFor = (length: number): number => 5 + 0.45 * Math.pow(length, 0.9);
+export const cruiseSpeedFor = (length: number): number => T.cruiseBase + T.cruiseScale * Math.pow(length, 0.9);
 
 /** Lays the spine out behind the head at (x, y), each joint a segment from the last, shaking out `relax` of its bend. */
 const layChain = (j: Pt[], x: number, y: number, heading: number, segLen: number, relax: number): void => {
@@ -101,7 +101,7 @@ const layChain = (j: Pt[], x: number, y: number, heading: number, segLen: number
     const a0 = Math.atan2(j[i].y - prev.y, j[i].x - prev.x);
     const ref = i === 1 ? heading + Math.PI : Math.atan2(prev.y - j[i - 2].y, prev.x - j[i - 2].x);
     let diff = angleDiff(a0, ref) * (1 - relax);
-    if (Math.abs(diff) > MAX_BEND) diff = Math.sign(diff) * MAX_BEND;
+    if (Math.abs(diff) > T.maxBend) diff = Math.sign(diff) * T.maxBend;
     const a = ref + diff;
     j[i].x = prev.x + Math.cos(a) * segLen;
     j[i].y = prev.y + Math.sin(a) * segLen;
@@ -298,7 +298,7 @@ export class FishBody {
 
   /** Seconds each stepped view of a turn lasts, on average: a long body turns more slowly, a startled one fast. */
   private get meanStep(): number {
-    return this.flipFast ? 0.035 : Math.min(0.12, 0.055 + this.length * 0.0011);
+    return this.flipFast ? 0.035 : Math.min(T.stepMax, T.stepMeanBase + this.length * T.stepMeanLen);
   }
 
   /** Seconds the next stepped view of a turn lasts. */
@@ -583,9 +583,9 @@ export class FishBody {
     }
     // Just turned and not yet free to turn again, it carries on its way for now and comes round later.
     if (wantsRound) dx = this.facing * Math.max(Math.abs(dx), this.length);
-    if (!cmd.steep && Math.abs(dx) < Math.abs(dy) * 0.6 && dist > 6) {
+    if (!cmd.steep && Math.abs(dx) < Math.abs(dy) * T.slantTrigger && dist > 6) {
       // Fish rarely swim straight up or down; it rises or sinks on a slant.
-      dx = facing * Math.abs(dy) * 0.8;
+      dx = facing * Math.abs(dy) * T.slantRatio;
     }
     let desired = Math.atan2(dy, dx);
     if (hovering && dist < near) {
@@ -596,16 +596,16 @@ export class FishBody {
     desired += noise1(time * 0.35 + this.seed * 0.01, this.seed) * cmd.wander;
 
     // Avoid the walls, looking further ahead the faster and longer the fish is.
-    const margin = 4 + this.length * 0.12 + this.speed * 0.25;
+    const margin = T.wallBase + this.length * T.wallLen + this.speed * T.wallSpeed;
     let ax = Math.cos(desired);
     let ay = Math.sin(desired);
     const push = (d: number) => clamp((margin - d) / margin, 0, 1);
-    ax += push(this.x - b.left) * 2.2 - push(b.right - this.x) * 2.2;
-    ay += (cmd.breach ? 0 : push(this.y - b.top) * 2.2) - push(b.bottom - this.y) * 2.2;
+    ax += push(this.x - b.left) * T.wallPush - push(b.right - this.x) * T.wallPush;
+    ay += (cmd.breach ? 0 : push(this.y - b.top) * T.wallPush) - push(b.bottom - this.y) * T.wallPush;
     desired = Math.atan2(ay, ax);
-    desired += this.headDown * 0.6;
+    desired += this.headDown * T.headDownTilt;
     // The heading keeps its facing: it may point up or down, never back over the top.
-    const limit = cmd.steep ? 1.2 : 0.8;
+    const limit = cmd.steep ? T.steepLimit : T.pitchLimit;
     const pitchOf = (a: number) => clamp(Math.atan2(Math.sin(a), Math.cos(a) * facing), -limit, limit);
     const fromPitch = (p: number) => (facing > 0 ? p : Math.PI - p);
     desired = fromPitch(pitchOf(desired));
@@ -613,25 +613,25 @@ export class FishBody {
     // Pectoral fins let a small fish turn on the spot; a long body cannot, so
     // it turns in wide arcs instead of wrapping itself around its head.
     const slow = 1 - Math.min(1, this.speed / Math.max(1, this.cruise));
-    const maxTurn = 2.4 / (1 + this.length / 45) + (1.3 * slow) / (1 + this.length / 30);
-    const maxTurnSlow = 2.4 / (1 + this.length / 45) + 1.3 / (1 + this.length / 30);
+    const maxTurn = T.turnBase / (1 + this.length / T.turnLenRef) + (T.turnSlowBonus * slow) / (1 + this.length / T.turnSlowLenRef);
+    const maxTurnSlow = T.turnBase / (1 + this.length / T.turnLenRef) + T.turnSlowBonus / (1 + this.length / T.turnSlowLenRef);
     // Like the snake, the head turns only as it goes, along a curve no tighter than about a third of
     // its length across; a head that cannot swing round where it is cannot coil the body behind it.
-    let turnNow = Math.min(maxTurn, 0.3 + this.speed / (0.3 * this.length));
+    let turnNow = Math.min(maxTurn, T.turnNowBase + this.speed / (T.turnPathFrac * this.length));
     // An agile fish in a burst turns tighter at speed, though never tighter than its body can follow unfolded.
     if (cmd.turn && cmd.turn > 1) turnNow = Math.max(turnNow, Math.min(turnNow * cmd.turn, (FOLD_SAFE * this.speed) / this.length));
     const before = this.heading;
     this.heading += clamp(angleDiff(desired, this.heading), -turnNow * dt, turnNow * dt);
     this.heading = fromPitch(pitchOf(this.heading));
     // Come to a halt, it turns as one, about its middle, so its head never bends against its body.
-    this.rotateAbout(MID_PIVOT, angleDiff(this.heading, before) * clamp(1 - this.speed / (0.25 * Math.max(1, this.cruise)), 0, 1));
+    this.rotateAbout(MID_PIVOT, angleDiff(this.heading, before) * clamp(1 - this.speed / (T.haltFrac * Math.max(1, this.cruise)), 0, 1));
 
     let want = cmd.speed * clamp(dist / Math.max(1, cmd.arrive), 0, 1);
     if (cmd.stop) want = Math.min(want, 0.7 * dist);
     // A target steeper than the fish may point is reached by rising or sinking on the fins.
     let lift = 0;
     if (!hovering && dist > near && Math.abs(Math.atan2(dy, Math.abs(dx))) > limit) {
-      lift = Math.sign(dy) * Math.min(0.3 * this.cruise, 0.8 * Math.abs(dy));
+      lift = Math.sign(dy) * Math.min(T.finLift * this.cruise, 0.8 * Math.abs(dy));
       want = Math.min(want, (Math.abs(lift) * Math.max(0, dx * facing)) / Math.max(1, Math.abs(dy)));
     }
     // Brake only for a target inside the turning circle, which the fish would otherwise orbit.
@@ -647,17 +647,17 @@ export class FishBody {
       this.speed += (cmd.speed - this.speed) * (1 - Math.exp(-dt * 2));
     } else if (this.burst > 0) {
       this.burst -= dt;
-      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * 5 * (cmd.accel ?? 1)));
+      this.speed += (this.burstTarget - this.speed) * (1 - Math.exp(-dt * T.burstAccel * (cmd.accel ?? 1)));
     } else {
-      this.speed *= Math.exp(-dt * 1.1);
+      this.speed *= Math.exp(-dt * T.coastDecay);
       if (want > 0.4 && this.speed < want * this.coastThreshold) {
         // A burst of a few tail beats; the thresholds vary so that no two bursts match.
-        this.burst = 0.22 + Math.random() * 0.3 + cmd.urgency * 0.15;
-        this.burstTarget = want * (1.2 + Math.random() * 0.35 + cmd.urgency * 0.6);
-        this.coastThreshold = 0.5 + Math.random() * 0.35;
+        this.burst = T.burstMin + Math.random() * T.burstSpread + cmd.urgency * 0.15;
+        this.burstTarget = want * (T.burstBoost + Math.random() * T.burstBoostSpread + cmd.urgency * 0.6);
+        this.coastThreshold = T.coastMin + Math.random() * T.coastSpread;
       } else if (want <= 0.4) {
         // Hovering: the pectoral fins hold the fish nearly still.
-        this.speed += (want - this.speed) * (1 - Math.exp(-dt * 2));
+        this.speed += (want - this.speed) * (1 - Math.exp(-dt * T.hoverEase));
       }
     }
 
@@ -783,18 +783,18 @@ export class FishBody {
     // Swimming, the body follows the path its head takes, like the snake in the old game. Come to a
     // halt, it straightens itself about its middle, a small fish briskly and a big one slowly, so it
     // never rests coiled; a body folded back past a right angle straightens even while it moves.
-    const halted = clamp(1 - this.speed / (0.25 * Math.max(1, this.cruise)), 0, 1);
+    const halted = clamp(1 - this.speed / (T.haltFrac * Math.max(1, this.cruise)), 0, 1);
     let fold = 0;
     for (let i = 1; i < JOINTS; i++) {
       const a = Math.atan2(j[i - 1].y - j[i].y, j[i - 1].x - j[i].x);
       fold = Math.max(fold, Math.abs(angleDiff(a, this.heading)));
     }
-    const rate = halted * 3 * Math.sqrt(15 / Math.max(15, this.length)) + 4 * Math.max(0, fold - Math.PI / 2);
+    const rate = halted * T.straightenRate * Math.sqrt(15 / Math.max(15, this.length)) + T.foldRate * Math.max(0, fold - T.foldStart);
     if (rate > 0) this.straightenAbout(MID_PIVOT, Math.exp(-dt * rate));
     // At rest it also levels out, the whole fish tilting about its middle, rather than hang on a slant.
     if (halted > 0 && !this.nosing) {
       const level = this.facing > 0 ? 0 : Math.PI;
-      const turn = clamp(angleDiff(level, this.heading), -0.6 * halted * dt, 0.6 * halted * dt);
+      const turn = clamp(angleDiff(level, this.heading), -T.levelRate * halted * dt, T.levelRate * halted * dt);
       this.heading += turn;
       this.rotateAbout(MID_PIVOT, turn);
     }
@@ -878,19 +878,19 @@ export class FishBody {
     const slow = 1 - Math.min(1, speed / Math.max(1, this.cruise));
     // In the air a leaping fish holds itself stiff, so its body does not trace the whole arc its head flies.
     if (this.airborne) return 1 - Math.exp(-dt * 3);
-    return this.limp ? 0 : 1 - Math.exp(-dt * (0.6 + 2.4 * slow));
+    return this.limp ? 0 : 1 - Math.exp(-dt * (T.relaxBase + T.relaxSlow * slow));
   }
 
   private updateRhythm(dt: number, cmd: MoveCommand): void {
     const size = Math.pow(30 / Math.max(10, this.length), 0.3);
     const bursting = this.burst > 0 && !this.limp;
-    const freq = bursting ? (2.2 + 2 * cmd.urgency) * size : (0.8 + 0.6 * Math.min(1, this.speed / this.cruise)) * size;
+    const freq = bursting ? (T.beatBurstBase + T.beatUrgency * cmd.urgency) * size : (T.beatCruiseBase + T.beatCruiseSpeed * Math.min(1, this.speed / this.cruise)) * size;
     this.tailFreq += (freq - this.tailFreq) * (1 - Math.exp(-dt * 6));
     const turning = Math.min(1, Math.abs(this.turnRate) * 0.4);
-    const amp = this.limp ? 0 : bursting ? 1 : 0.16 + 0.3 * Math.min(1, this.speed / this.cruise) + turning * 0.3;
+    const amp = this.limp ? 0 : bursting ? 1 : T.ampBase + T.ampSpeed * Math.min(1, this.speed / this.cruise) + turning * T.ampTurn;
     this.tailAmp += (amp - this.tailAmp) * (1 - Math.exp(-dt * (bursting ? 8 : 2.2)));
     this.tailPhase = (this.tailPhase + TAU * this.tailFreq * dt) % (TAU * 1000);
-    const paddle = cmd.speed <= 0.4 || this.speed < this.cruise * 0.3 ? 3.2 : 1.2;
+    const paddle = cmd.speed <= 0.4 || this.speed < this.cruise * 0.3 ? T.paddleSlow : T.paddleFast;
     if (!this.limp) this.finPhase += TAU * paddle * dt;
   }
 }

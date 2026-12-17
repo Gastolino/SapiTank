@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movement bench</title>
+<meta name="claude:search" content="A developer's bench for a 1-bit pixel aquarium fish: several versions of the fish swim live in one tank, each drawn in its own colour, white for the live one, and each can be switched off. Every number that shapes the live fish's swimming has a slider, and the changes can be copied. Looks like an old handheld screen with a control panel beside it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#14141f;--panel:#1e1e2c;--line:#33334a;--ink:#dce6d2;--muted:#9aa394;--acc:#ff6b5e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Atkinson Hyperlegible",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.pix,button,summary{font-family:Silkscreen,monospace;font-weight:400}
+main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr);gap:16px;max-width:1400px;margin:0 auto;padding:16px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+h1{font-size:clamp(24px,3vw,34px);line-height:1.05;margin:0 0 8px}
+h2{font-size:17px;margin:18px 0 8px}
+p{margin:0 0 10px;max-width:68ch}
+.note{color:var(--muted);font-size:13px}
+canvas{display:block;width:100%;image-rendering:pixelated;background:#0b0b12;border:2px solid var(--line);cursor:crosshair}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+button{font-size:13px;min-height:40px;padding:0 12px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.vers{display:grid;gap:6px}
+.ver{display:grid;grid-template-columns:auto 22px minmax(0,1fr) auto;gap:8px;align-items:center;background:var(--panel);padding:8px 10px;border-left:6px solid var(--c)}
+.ver input{width:22px;height:22px;accent-color:var(--c)}
+.ver b{font-family:Silkscreen,monospace;font-weight:400;font-size:13px}
+.ver .sw{width:22px;height:22px;background:var(--c)}
+.ver .rd{font-size:12px;color:var(--muted);text-align:right;white-space:nowrap}
+.ver.off{opacity:.5}
+aside{background:var(--panel);padding:12px;align-self:start}
+details{border-top:1px solid var(--line)}
+summary{cursor:pointer;padding:10px 0;font-size:14px;list-style-position:inside}
+.p{display:grid;grid-template-columns:minmax(0,1fr) 78px 34px;gap:6px;align-items:center;margin:4px 0 10px}
+.p label{grid-column:1/-1;font-size:13px}
+.p.ch label{color:var(--acc)}
+.p input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.p input[type=number]{font:inherit;font-size:14px;width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:4px}
+.p button{min-height:30px;padding:0;font-size:12px}
+textarea{width:100%;min-height:90px;font:13px/1.4 ui-monospace,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:6px}
+#count{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+<section>
+  <h1>Movement bench</h1>
+  <p>Each version of the fish swims live in the same tank, drawn in its own colour; white is the one that goes live. The settings act on the white fish while it swims. Click the tank to drop food into every version's tank at that spot.</p>
+  <canvas id="tank" width="225" height="160" aria-label="The tank with the fish of each version switched on"></canvas>
+  <div class="row">
+    <button id="play" aria-pressed="true">Pause</button>
+    <button id="speed">Speed 1×</button>
+    <button id="restart">Restart</button>
+    <button id="feed">Drop food</button>
+  </div>
+  <div class="row" id="stages" role="group" aria-label="Stage"></div>
+  <div class="row" id="shapes" role="group" aria-label="Tank shape"></div>
+  <h2>Versions</h2>
+  <div class="vers" id="vers"></div>
+  <p class="note" style="margin-top:10px">Every version starts from the same tank and the same seed and is run by its own code; each makes its own choices, so the fish soon go their own ways. The figures beside each name are how far its spine turns from the way its snout points, and what it is doing.</p>
+</section>
+<aside>
+  <h2 style="margin-top:0">Settings for the white fish</h2>
+  <p class="note"><span id="count">0 changed</span>. Changes keep in this browser.</p>
+  <div class="row"><button id="copy">Copy changes</button><button id="resetAll">Reset all</button></div>
+  <textarea id="out" readonly aria-label="The changed settings, to copy"></textarea>
+  <div id="params"></div>
+</aside>
+</main>
+<script type="module" src="/src/lab/bench.ts"></script>
+</body>
+</html>
